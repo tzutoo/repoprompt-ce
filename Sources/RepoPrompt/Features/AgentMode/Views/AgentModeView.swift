@@ -119,7 +119,8 @@ struct AgentModeView: View {
                     },
                     onNewSession: {
                         navigationController.requestNewSession(agentModeVM: agentModeVM)
-                    }
+                    },
+                    workspaceSticker: windowState.workspaceSticker
                 )
                 .navigationSplitViewColumnWidth(
                     min: sidebarMinWidth,
@@ -2382,8 +2383,12 @@ struct AgentModeChatDetailView: View {
             emptyStateView
         case .restoring:
             restoringPaneView
+        case .resolving, .sendingFirstMessage:
+            EmptyView()
         case let .unavailable(reason, retry):
             unavailablePaneView(reason: reason, retry: retry)
+        case let .workspaceActivationFailed(owner):
+            workspaceActivationFailureView(owner: owner)
         case .runningOrWaiting:
             // The existing run indicator and interaction cards below present current run facts; show
             // fallback copy only when neither is visible.
@@ -5666,6 +5671,18 @@ struct AgentModeChatDetailView: View {
         }
     }
 
+    private func workspaceActivationFailureView(owner: AgentWorkspaceSessionIndexStore.SessionIndexOwner) -> some View {
+        VStack(spacing: 10) {
+            Text(AgentModeViewModel.workspaceActivationFailureMessage)
+                .font(fontPreset.swiftUIFont(sizeAtNormal: 14, weight: .medium))
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+            Button("Retry") {
+                Task { await agentModeVM.retryWorkspaceActivation(owner) }
+            }
+        }
+    }
+
     private var emptyStateView: some View {
         VStack(spacing: 20) {
             HStack(spacing: 10) {
@@ -5756,47 +5773,55 @@ private struct AgentSessionRestorationRecoveryView: View {
     let viewModel: AgentModeViewModel
 
     var body: some View {
-        if let failure = session.qualifiedRestorationReadiness.terminalFailure {
+        let terminalFailure = session.qualifiedRestorationReadiness.terminalFailure
+        if terminalFailure != nil || session.qualifiedRestorationReadiness.isInterrupted {
+            let recoveryMessage = if terminalFailure == .missingPayload {
+                "This session's saved conversation is unavailable. Its identity has been preserved."
+            } else if terminalFailure != nil {
+                "This session could not be restored. Its saved data has not been replaced."
+            } else {
+                "This session's restoration was interrupted. Its saved data has not been replaced."
+            }
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(
-                    failure == .missingPayload
-                        ? "This session's saved conversation is unavailable. Its identity has been preserved."
-                        : "This session could not be restored. Its saved data has not been replaced."
-                )
-                .font(.callout)
+                Text(recoveryMessage)
+                    .font(.callout)
                 Spacer(minLength: 8)
                 Button("Retry Loading") {
                     let expectedSession = session
                     Task { await viewModel.retrySessionRestoration(tabID: expectedSession.tabID, expectedSession: expectedSession) }
                 }
                 Button("New Session") {
-                    Task { await viewModel.createAndActivateSessionTab() }
+                    Task { await viewModel.openNewAgentComposer() }
                 }
             }
             .padding(12)
             .background(Color.orange.opacity(0.1))
-        } else if let creation = session.creationState {
-            HStack(spacing: 12) {
-                switch creation.phase {
-                case .preparing:
-                    Text("This new session is being prepared.").font(.callout)
-                case .readyToPersist:
-                    Text("This prepared session has not been saved yet.").font(.callout)
-                    Spacer(minLength: 8)
-                    Button("Retry Saving") {
-                        guard let handle = viewModel.captureSessionCreationRetry(for: session) else { return }
-                        Task { await viewModel.retrySessionInitialSave(handle) }
-                    }
-                case let .failedBeforeConfiguration(message):
-                    Text(message).font(.callout)
-                    Spacer(minLength: 8)
-                    Button("New Session") {
-                        Task { await viewModel.createAndActivateSessionTab() }
-                    }
+        } else if let creation = session.creationState, !session.isSavingInitialConfiguration,
+                  session.composerStartCancellation == nil
+        {
+            switch creation.phase {
+            case .preparing:
+                EmptyView()
+            case .readyToPersist:
+                recoveryRow("Couldn’t save this chat.", actionTitle: "Retry Saving") {
+                    guard let handle = viewModel.captureSessionCreationRetry(for: session) else { return }
+                    Task { await viewModel.retrySessionInitialSave(handle) }
+                }
+            case let .failedBeforeConfiguration(message):
+                recoveryRow(message, actionTitle: "New Session") {
+                    Task { await viewModel.openNewAgentComposer() }
                 }
             }
-            .padding(12)
-            .background(Color.orange.opacity(0.1))
         }
+    }
+
+    private func recoveryRow(_ message: String, actionTitle: String, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 12) {
+            Text(message).font(.callout)
+            Spacer(minLength: 8)
+            Button(actionTitle, action: action)
+        }
+        .padding(12)
+        .background(Color.orange.opacity(0.1))
     }
 }

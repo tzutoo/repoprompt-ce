@@ -326,10 +326,7 @@ extension AgentSessionLinkExecutionRuntime {
               let writer = providerSwitchWriter(for: session, proof: staged) else { return }
         // Physical acceptance acknowledges an already-dispatched effect. Retirement blocks a new
         // dispatch, not this originating acknowledgement or its final durable clear.
-        let sending = session.pendingHandoff
-        let binding = session.currentRestorationBindingToken
         session.pendingHandoff.clearAfterSend()
-        let cleared = session.pendingHandoff
         let model = commands.modelDisplayName(session)
         let text = "Handover sent to \(session.selectedAgent.displayName) / \(model)."
         session.appendItem(.system(text, sequenceIndex: session.nextSequenceIndex, recoveryDiagnostic: .init(
@@ -345,21 +342,11 @@ extension AgentSessionLinkExecutionRuntime {
             // Admission and the scheduled write are separate actor turns. Do not let a replaced
             // claim persist this acknowledgement through the successor's tab slot.
             guard writer.isCurrent else { return }
-            // A returned frozen clear must survive later save-token drift. The ordinary fresh-save
-            // owner carries it forward; only an unacknowledged write restores uncertainty.
-            var saverReturned = false
-            let result = await flushSaveRequired(writer: writer, observingSavePhase: {
-                if case .writeReturned = $0 { saverReturned = true }
-            })
-            if case .failure = result, !saverReturned, writer.isCurrent,
-               sessions[session.tabID] === session, session.currentRestorationBindingToken == binding,
-               session.pendingHandoff == cleared
-            {
-                session.pendingHandoff = sending
-                session.pendingHandoff.isStagedForSend = false
-                session.pendingHandoff.providerSwitchDispatch = nil
-                session.isDirty = true
-                scheduleSave(for: session.tabID)
+            // The provider acknowledgement is final. The cleared handover and notice are already
+            // part of this writer's dirty payload. A failed write transfers only persistence to
+            // the existing owner; neither a prewrite rejection nor a possible write licenses replay.
+            if case .failure = await flushSaveRequired(writer: writer), writer.isCurrent, session.isDirty {
+                writer.scope.persistence.scheduleSave(for: session)
             }
         }
         pendingSendEffects[effectID] = PendingSendEffect(sessionIdentity: ObjectIdentifier(session), task: task)
@@ -520,7 +507,8 @@ extension AgentSessionLinkExecutionRuntime {
             workflow: request.workflow,
             attribution: request.attribution,
             stopFence: stopFence,
-            providerSwitchPreparation: switchPreparation
+            providerSwitchPreparation: switchPreparation,
+            linkReference: .init(linkID: request.linkID, generation: request.linkGeneration)
         ) {
             let dispatchLiveness = liveness()
             guard self.agentSessionLinkLiveSession(matching: candidate) === liveSession,
@@ -554,6 +542,10 @@ extension AgentSessionLinkExecutionRuntime {
         stopFence: AgentRunStartStopFence,
         attachments: [AgentFileAttachment] = [],
         providerSwitchPreparation: ProviderSwitchSendPreparation? = nil,
+        linkReference: DomainAgentSessionLinkReference? = nil,
+        directStartOptions: AgentDirectRunStartOptions? = nil,
+        audit: (@MainActor (AgentChatItem) -> AgentAutomationTurnAudit)? = nil,
+        revalidateBeforeDispatch: (@MainActor () async throws -> Void)? = nil,
         dispatchIsCurrent: @MainActor () -> Bool
     ) async -> AgentSessionLinkSendTransactionOutcome {
         guard let owner = scope, !owner.hasReleasedWriterClaims, !owner.isRetiring else {
@@ -574,12 +566,32 @@ extension AgentSessionLinkExecutionRuntime {
             let reason = AgentSessionLinkDeliveryReadiness.restorationBlockReason(liveSession.qualifiedRestorationReadiness)
             return .blocked(AgentSessionLinkSendFailure(reason ?? .targetLoading))
         }
+        guard !liveSession.subscriptionAccountBinding.blocksProviderOperations else {
+            releaseComposerSubmitClaim(claim)
+            return .blocked(.targetSubscriptionReadOnly)
+        }
         guard let command = try? owner.admit(session: liveSession, expectedWorkspaceID: workspaceID) else {
             releaseComposerSubmitClaim(claim)
             return .blocked(.endpointSession)
         }
         defer { withExtendedLifetime(command) {} }
         let writer = command.writer
+        // Committed input remains the target's durable row. On a visible canonical host the
+        // link generation owns only its pending provider start and the attempt it actually makes.
+        let managedStart: LinkStartedAttempt?
+        if let linkReference, owner.executableHost?.route.identity.kind == .independent,
+           let activation = owner.executableHost?.workspaceActivation, activation.savedCarrierSessionID == nil
+        {
+            managedStart = LinkStartedAttempt(reference: linkReference, writer: command.identity)
+            liveSession.linkStartedAttempt = managedStart
+        } else {
+            managedStart = nil
+        }
+        defer {
+            if let managedStart, managedStart.ownership == nil, liveSession.linkStartedAttempt === managedStart {
+                liveSession.linkStartedAttempt = nil
+            }
+        }
         var switchPreparation = providerSwitchPreparation
         if liveSession.pendingHandoff.providerSwitchDelivery != nil, switchPreparation == nil {
             let input = liveSession.isCodexComputerUseArmed
@@ -601,6 +613,10 @@ extension AgentSessionLinkExecutionRuntime {
             releaseComposerSubmitClaim(claim)
             return .blocked(.endpointPostSession)
         }
+        guard !liveSession.subscriptionAccountBinding.blocksProviderOperations else {
+            releaseComposerSubmitClaim(claim)
+            return .blocked(.targetSubscriptionReadOnly)
+        }
         liveSession.noteAcceptedTaskInput()
         // 6. Durable acceptance. The bubble keeps raw words; the exact provider payload is metadata.
         var userItem = AgentChatItem.user(
@@ -618,6 +634,7 @@ extension AgentSessionLinkExecutionRuntime {
         let anchorRollback = owner.turnTiming.recordAgentTurnUserAnchor(for: liveSession, userItem: userItem)
         switchPreparation = switchPreparation?.accepting(userItem.id, session: liveSession)
         liveSession.appendItem(userItem)
+        if let audit { liveSession.appendAutomationAudit(audit(userItem)) }
         updateBindingsFromSession(liveSession)
         requestUIRefresh(tabID: tabID, urgent: true)
 
@@ -650,9 +667,9 @@ extension AgentSessionLinkExecutionRuntime {
         return await startPersistedNoncomposerTurn(
             session: liveSession, tabID: tabID, claim: claim, savedItemID: userItem.id,
             acceptedAt: Date(), providerMessage: providerMessage, stopFence: stopFence,
-            attachments: attachments,
-            providerSwitchPreparation: switchPreparation,
-            dispatchIsCurrent: dispatchIsCurrent
+            attachments: attachments, providerSwitchPreparation: switchPreparation,
+            managedStart: managedStart, directStartOptions: directStartOptions,
+            revalidateBeforeDispatch: revalidateBeforeDispatch, dispatchIsCurrent: dispatchIsCurrent
         )
     }
 
@@ -662,6 +679,9 @@ extension AgentSessionLinkExecutionRuntime {
         stopFence: AgentRunStartStopFence,
         attachments: [AgentFileAttachment] = [],
         providerSwitchPreparation: ProviderSwitchSendPreparation? = nil,
+        managedStart: LinkStartedAttempt? = nil,
+        directStartOptions: AgentDirectRunStartOptions? = nil,
+        revalidateBeforeDispatch: (@MainActor () async throws -> Void)? = nil,
         dispatchIsCurrent: @MainActor () -> Bool
     ) async -> AgentSessionLinkSendTransactionOutcome {
         let persistedOnly = AgentSessionLinkSendDelivery(
@@ -682,14 +702,24 @@ extension AgentSessionLinkExecutionRuntime {
             return .delivered(persistedOnly)
         }
 
+        // A canonical external session start must re-read its originating carrier after the
+        // write, not merely keep its live writer. Refusal here preserves the accepted input.
+        do {
+            try await revalidateBeforeDispatch?()
+            try Task.checkCancellation()
+        } catch {
+            releaseComposerSubmitClaim(claim)
+            return .delivered(persistedOnly)
+        }
+
         // The flush awaited, so every admission fact must be re-proven before a provider is started.
         // A window teardown, an observer rebind/close, an in-place rebind that keeps the same session
         // UUID, a workspace switch, a lost composer claim, or a locally started run during that await
         // would otherwise let a tab-resolved start dispatch this turn against whatever now occupies
         // the tab — possibly a replacement binding the grant never covered.
         //
-        // The probe is deliberately endpoint/window liveness only and never link liveness: manual
-        // revocation is *intended* to lose once the commit fence has been won.
+        // Endpoint liveness and provider-start authority are separate. An explicit revocation
+        // on this canonical host can withdraw a pending start without rolling back the row.
         //
         // Drift retains the durable delivery and withholds only the provider start: the row is
         // already the target's, so rolling it back here would contradict the linearization point and
@@ -701,7 +731,7 @@ extension AgentSessionLinkExecutionRuntime {
               liveSession.permitsBoundOperationAndSave,
               providerSwitchPreparation.map({ providerSwitchPreparationIsCurrent($0, session: liveSession) })
               ?? (liveSession.pendingHandoff.providerSwitchDelivery == nil),
-              dispatchIsCurrent()
+              managedStart?.isRevoked != true, dispatchIsCurrent()
         else {
             releaseComposerSubmitClaim(claim)
             return .delivered(persistedOnly)
@@ -735,16 +765,18 @@ extension AgentSessionLinkExecutionRuntime {
         }
         // The run service's `nil` return is "not a Codex native send", not "started", so the
         // recorder is what distinguishes a Claude/ACP/headless pre-start failure from success.
-        let startRecorder = AgentRunStartOutcomeRecorder()
+        let startRecorder = AgentRunStartOutcomeRecorder(
+            allowsStartup: { managedStart?.isRevoked != true },
+            attemptStarted: { managedStart?.ownership = $0 }
+        )
+        var options = directStartOptions ?? AgentDirectRunStartOptions(ignoresPendingHandoff: true)
+        options.stopFence = stopFence
+        if directStartOptions != nil || !attachments.isEmpty { options.initialUserItemID = savedItemID }
         _ = await startAgentRun(
             command: command,
             initialMessage: dispatchedProviderMessage,
             attachments: attachments,
-            directStartOptions: AgentDirectRunStartOptions(
-                ignoresPendingHandoff: true,
-                stopFence: stopFence,
-                initialUserItemID: attachments.isEmpty ? nil : savedItemID
-            ),
+            directStartOptions: options,
             startOutcome: startRecorder,
             providerSwitchPreparation: providerSwitchPreparation
         )
@@ -758,6 +790,7 @@ extension AgentSessionLinkExecutionRuntime {
             scheduleSave(for: tabID)
         }
 
+        if managedStart?.isRevoked == true, managedStart?.ownership == nil { return .delivered(persistedOnly) }
         let resultingRunState = sessions[tabID]?.runState ?? liveSession.runState
         return .delivered(AgentSessionLinkSendDelivery(
             targetItemID: savedItemID,
@@ -765,6 +798,38 @@ extension AgentSessionLinkExecutionRuntime {
             deliveryState: startRecorder.outcome.didStart ? .runStarted : .runStartFailed,
             resultingRunState: resultingRunState.rawValue
         ))
+    }
+
+    @MainActor
+    final class LinkStartedAttempt {
+        let reference: DomainAgentSessionLinkReference
+        let writer: AgentSessionRuntimeStore.WriterIdentity
+        var ownership: AgentRunOwnership?
+        var isRevoked = false
+
+        init(reference: DomainAgentSessionLinkReference, writer: AgentSessionRuntimeStore.WriterIdentity) {
+            self.reference = reference
+            self.writer = writer
+        }
+    }
+
+    /// The authority has already withdrawn this link generation. Cancel only a turn that it
+    /// started, not a local run it observed or steered. The cleanup effect outlives the caller.
+    static func cancelRunStartedByRevokedLink(_ notice: DomainAgentSessionLinkRevocationNotice) {
+        guard notice.reason == .userRequested, let endpoint = notice.targetEndpoint,
+              case let .unique(writer) = AgentSessionRuntimeStore.shared.resolveWriter(sessionID: endpoint.sessionID, expectedWorkspaceID: endpoint.workspaceID),
+              let executor = writer.scope.linkExecution, executor.routeID == endpoint.windowID,
+              let execution = writer.scope.execution,
+              let receipt = writer.session.linkStartedAttempt, receipt.writer == writer.identity,
+              receipt.reference == .init(linkID: notice.linkID, generation: notice.generation) else { return }
+        let session = writer.session
+        receipt.isRevoked = true
+        session.linkStartedAttempt = nil
+        guard let ownership = receipt.ownership, session.activeRunOwnership == ownership else { return }
+        writer.scope.retainMessageEffect(for: session) {
+            guard writer.ownsPersistentClaim, session.activeRunOwnership == ownership else { return }
+            await execution.cancelRun(tabID: session.tabID, session: session, completion: .terminalTeardownCompleted)
+        }
     }
 
     func agentSessionLinkLiveSession(

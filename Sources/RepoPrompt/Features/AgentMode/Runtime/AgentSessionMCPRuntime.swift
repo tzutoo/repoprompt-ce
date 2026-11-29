@@ -569,6 +569,14 @@ final class AgentSessionMCPRuntime {
 
     weak var codexCoordinator: CodexAgentModeCoordinator?
     weak var claudeCoordinator: ClaudeAgentModeCoordinator?
+    /// Pi runs on a second instance of `ClaudeAgentModeCoordinator`, so any provider-scoped
+    /// pending-work query has to resolve the coordinator that actually owns the session.
+    weak var piCoordinator: ClaudeAgentModeCoordinator?
+
+    /// The native coordinator that owns `session`, matching `AgentSessionRuntimeHost`.
+    func nativeCoordinator(for session: AgentTabSession) -> ClaudeAgentModeCoordinator? {
+        session.selectedAgent.usesPiNativeRuntime ? piCoordinator : claudeCoordinator
+    }
     var pendingAgentRunOracleReviewContextsBySessionID: [UUID: PendingAgentRunOracleReviewContext] = [:]
     var delegatedAgentRunOracleReviewContextsByKey: [AgentRunOracleReviewKey: DelegatedAgentRunOracleReviewContext] = [:]
     #if DEBUG
@@ -602,11 +610,16 @@ final class AgentSessionMCPRuntime {
             }
     }
 
-    func makeBindingObservationHooks() -> AgentModeRunService.RunBindingObservationHooks {
-        .init(updateBindings: { [self] session in
-            scope?.presentation.bindingChanged(session)
-            handleObservedMCPStateChange(for: session)
-        })
+    func makeBindingObservationHooks(
+        providerResolvedDefaultModel: @escaping (AgentTabSession, UUID, String, AgentRunOwnership) -> Void
+    ) -> AgentModeRunService.RunBindingObservationHooks {
+        .init(
+            updateBindings: { [self] session in
+                scope?.presentation.bindingChanged(session)
+                handleObservedMCPStateChange(for: session)
+            },
+            providerResolvedDefaultModel: providerResolvedDefaultModel
+        )
     }
 
     static func snapshotModelParameterSelections(for session: AgentTabSession) -> [AgentRunMCPSnapshot.ModelParameterSelection] {
@@ -713,7 +726,7 @@ final class AgentSessionMCPRuntime {
                session.pendingInstructions.isEmpty,
                session.claudeSteeringFlushTask == nil,
                session.acpSteeringFlushTask == nil,
-               claudeCoordinator?.hasPendingProviderWork(for: session) == false
+               nativeCoordinator(for: session)?.hasPendingProviderWork(for: session) == false
             {
                 Self.steeringDebugLog("[AgentRunSteeringWake] clearing stale MCP running mask sessionID=\(context.sessionID) tab=\(session.tabID) runState=\(session.runState.rawValue) terminal=\(terminalStatus.rawValue) followUp=\(session.mcpFollowUpRunPending) superseding=\(session.pendingSupersedingTurnCompletions)")
                 session.mcpFollowUpRunPending = false
@@ -1447,6 +1460,33 @@ final class AgentSessionMCPRuntime {
     struct AgentRunOracleReviewKey: Hashable {
         let sessionID: UUID
         let runID: UUID
+    }
+
+    /// Stages immutable launch data for this exact control activation. A later review never
+    /// falls back to the child's own selection if provenance was unavailable at launch.
+    func stageAgentRunOracleReviewSource(
+        _ source: AgentRunOracleReviewSource, session: AgentTabSession,
+        sessionID: UUID, workspaceID: UUID, expectedParentSessionID: UUID?
+    ) throws {
+        guard scope?.sessions[session.tabID] === session, session.activeAgentSessionID == sessionID,
+              let context = session.mcpControlContext, context.sessionID == sessionID
+        else { throw AgentRunOracleReviewUnavailableReason.targetActivationMismatch }
+        let failure: AgentRunOracleReviewUnavailableReason? = if source.workspaceID != workspaceID {
+            .targetWorkspaceMismatch
+        } else if session.parentSessionID != expectedParentSessionID {
+            .parentSessionMismatch
+        } else {
+            nil
+        }
+        mcpRemoveAgentRunOracleReviewContexts(sessionID: sessionID)
+        pendingAgentRunOracleReviewContextsBySessionID[sessionID] = PendingAgentRunOracleReviewContext(
+            source: source,
+            target: AgentRunOracleReviewTargetSnapshot(
+                tabID: session.tabID, workspaceID: workspaceID, agentSessionID: sessionID,
+                activationID: context.activationID, expectedParentSessionID: expectedParentSessionID,
+                worktreeBindings: session.worktreeBindings, validationFailure: failure
+            )
+        )
     }
 
     @discardableResult

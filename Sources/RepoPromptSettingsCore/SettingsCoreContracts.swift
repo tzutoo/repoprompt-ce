@@ -21,6 +21,9 @@ package enum SettingsAgentKind: String, CaseIterable, Hashable {
     case claudeCodeGLM
     case kimiCode
     case customClaudeCompatible
+    /// Local fork addition: pi is a first-class provider in the app, so its settings identity
+    /// must round-trip through `RepoPromptSettingsCore` like every upstream provider.
+    case piAgent
 
     package var acpProviderID: ACPProviderID? {
         switch self {
@@ -30,6 +33,7 @@ package enum SettingsAgentKind: String, CaseIterable, Hashable {
         case .antigravity: .antigravity
         case .devin: .devin
         case .claudeCode, .codexExec, .claudeCodeGLM, .kimiCode, .customClaudeCompatible: nil
+        case .piAgent: nil
         }
     }
 }

@@ -86,6 +86,7 @@ struct AgentSessionLinkMCPToolService {
             _ operation: @escaping HeartbeatOperation
         ) async throws -> Value
 
+    var resolveCanonicalObserverEndpoint: ((RequestMetadata) async -> DomainAgentSessionLinkEndpointIdentity?)?
     var captureWaitInput: () -> DomainAgentSessionLinkWaitInput? = { AgentSessionLinkWaitCallOrigin.current }
     // Deliberately fail-closed by default: never fall back to the generic recovery resolver.
     var resolveModelObserverEndpoint: (RequestMetadata) async -> DomainAgentSessionLinkEndpointIdentity? = { _ in nil }
@@ -559,6 +560,10 @@ struct AgentSessionLinkMCPToolService {
         -> DomainAgentSessionLinkEndpointIdentity
     {
         let metadata = await captureRequestMetadata()
+        if let resolveCanonicalObserverEndpoint {
+            guard let endpoint = await resolveCanonicalObserverEndpoint(metadata) else { throw Self.unavailableError }
+            return endpoint
+        }
         let targetWindow = try requireTargetWindow()
         guard let endpoint = await AgentSessionTargetOperationGuard.resolveObserverEndpoint(
             metadata: metadata,
@@ -2266,7 +2271,7 @@ enum AgentSessionLinkResponseRenderer {
     /// Stable delivery receipt. Identical for a duplicate retry except for `duplicate: true`.
     static func sendReceiptValue(_ receipt: DomainAgentSessionLinkSendReceipt) -> Value {
         .object([
-            "result": .string("delivered"),
+            "result": .string(receipt.deliveryState == .providerPromptWritten ? "submitted" : "delivered"),
             "session_id": .string(receipt.targetSessionID.uuidString),
             "target_session_id": .string(receipt.targetSessionID.uuidString),
             "target_item_id": .string(receipt.targetItemID),
@@ -2351,7 +2356,8 @@ enum AgentSessionLinkResponseRenderer {
              .endpointMissingWorkspace, .endpointReadiness, .endpointStopFence,
              .endpointPostSession, .endpointPostObserver, .endpointPostTarget,
              .endpointPostWindow, .endpointPostReadiness,
-             .targetLoading, .targetRestoreUnavailable, .targetCreationIncomplete, .targetNotIdle, .shuttingDown, .notSupported,
+             .targetLoading, .targetRestoreUnavailable, .targetCreationIncomplete, .targetSubscriptionReadOnly,
+             .targetNotIdle, .shuttingDown, .notSupported,
              .noProviderSession, .managementRevoked, .targetAwaitingInteraction, .targetBusy, .targetStopped,
              .steerUnavailable, .steerNotAccepted, .steerUnconfirmed,
              .providerSwitchUnconfirmed, .providerHandoverDoesNotFit, .providerHandoverNeedsReview:

@@ -263,11 +263,6 @@ phase "Acquiring pinned Codex $CODEX_VERSION package artifacts"
 run python3 "$CODEX_ARTIFACT_TOOL" --manifest "$CODEX_MANIFEST" acquire \
     --arch "$CODEX_BUNDLE_ARCH" --cache-root "$CODEX_CACHE_ROOT"
 
-IROH_FETCH_TOOL="$ROOT_DIR/Packages/RepoPromptIrohTransport/Scripts/fetch-xcframework.sh"
-if [[ -x "$IROH_FETCH_TOOL" ]]; then
-    phase "Ensuring pinned IrohTransportFFI XCFramework"
-    run "$IROH_FETCH_TOOL"
-fi
 
 # KeyboardShortcuts' default Bundle.module lookup does not match RepoPrompt's
 # packaged resource layout. Host-native builds patch the default checkout below;
@@ -314,6 +309,12 @@ generate_sentry_debug_symbols(){
         [[ -f "$BUILD_DIR/$exe" ]] || fail "Missing built executable for dSYM generation: $BUILD_DIR/$exe"
         run xcrun dsymutil "$BUILD_DIR/$exe" -o "$SENTRY_SYMBOLS_DIR/$exe.dSYM"
     done
+    if (( PUBLIC_UNIVERSAL_RELEASE )); then
+        local sparkle_dsym="$ROOT_DIR/Vendor/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/dSYMs/Sparkle.framework.dSYM"
+        [[ -f "$sparkle_dsym/Contents/Resources/DWARF/Sparkle" ]] ||
+            fail "Missing vendored Sparkle framework dSYM payload: $sparkle_dsym"
+        run ditto "$sparkle_dsym" "$SENTRY_SYMBOLS_DIR/Sparkle.framework.dSYM"
+    fi
     printf 'Sentry debug symbols: %s\n' "$SENTRY_SYMBOLS_DIR"
 }
 generate_sentry_debug_symbols

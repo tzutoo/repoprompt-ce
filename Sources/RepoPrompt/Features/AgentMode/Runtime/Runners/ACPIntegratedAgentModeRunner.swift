@@ -226,7 +226,8 @@ final class ACPIntegratedAgentModeRunner {
         providerControlCommand: AgentProviderControlCommand? = nil,
         makeLease: @escaping (_ runID: UUID) -> MCPBootstrapLease,
         stopFence: AgentRunStartStopFence? = nil,
-        localComposerCandidate: UUID? = nil
+        localComposerCandidate: UUID? = nil,
+        initialUserItemID: UUID? = nil
     ) async -> AgentRunResourceRequest? {
         var candidateTransferred = false
         defer { if !candidateTransferred, origin.writer.session === session, origin.writer.ownsPersistentClaim { session.settleLocalComposerOrigin(localComposerCandidate, disposition: .retained) } }
@@ -250,6 +251,7 @@ final class ACPIntegratedAgentModeRunner {
         guard stopFence?.permitsStart(of: session) ?? true else { return nil }
         let binding = session.currentRestorationBindingToken
         let ownership = session.beginRunAttempt(source: "acp")
+        startOutcome?.recordNewAttempt(ownership)
         session.acpWorkspaceAdmission = AgentACPWorkspaceAdmission(input: workspace, ownership: ownership, session: session)
         let runAttemptID = ownership.attemptID
         session.recordRunProgress(ownership: ownership, kind: .stageTransition, stage: .preparingRuntime)
@@ -504,7 +506,8 @@ final class ACPIntegratedAgentModeRunner {
                                         lease: lease,
                                         receipt: receipt, providerLaunchInput: providerLaunchInput,
                                         attachmentReservationID: attachmentReservationID,
-                                        localComposerCandidate: localComposerCandidate
+                                        localComposerCandidate: localComposerCandidate,
+                                        initialUserItemID: initialUserItemID
                                     )
                                 }
                                 candidateTransferred = true
@@ -1079,7 +1082,8 @@ final class ACPIntegratedAgentModeRunner {
         receipt: AgentSessionRuntimeStore.WriterReceipt,
         providerLaunchInput: AgentProviderLaunchInput?,
         attachmentReservationID: UUID?,
-        localComposerCandidate: UUID? = nil
+        localComposerCandidate: UUID? = nil,
+        initialUserItemID: UUID?
     ) async {
         let isPeriodic = session.oversight.pendingAutoWake?.isPeriodic == true
         let modelDescription = runRequest.modelString ?? "default"
@@ -1159,7 +1163,12 @@ final class ACPIntegratedAgentModeRunner {
                     invalidatedResumeSessionID: bootstrap.invalidatedResumeSessionID,
                     session: session
                 )
-                _ = syncACPSelectedModelFromRegistryIfNeeded(agentKind: runRequest.agentKind, session: session)
+                let previousModel = session.selectedModelRaw
+                if syncACPSelectedModelFromRegistryIfNeeded(agentKind: runRequest.agentKind, session: session),
+                   let initialUserItemID
+                {
+                    hooks.bindingObservation.providerResolvedDefaultModel(session, initialUserItemID, previousModel, ingressOwner)
+                }
                 session.isDirty = true
                 hooks.persistence.scheduleSave(session)
                 hooks.bindingObservation.updateBindings(session)
@@ -1358,7 +1367,29 @@ final class ACPIntegratedAgentModeRunner {
                     log("deferred MCP routing until ACP follow-up prompt", runID: runID)
                 }
 
+                let originatingHost = receipt.currentExecutableHost(for: session)
+                let retainedProcess = if originatingHost?.route.identity.kind == .independent {
+                    await controller.routingProcessRegistration()
+                } else {
+                    nil as MCPRunRoutingProcessRegistration?
+                }
                 guard await admitReused(.routingReleased) else { return .superseded }
+                if let originatingHost, originatingHost.route.identity.kind == .independent,
+                   originatingHost.route.runRouteBindings.connectionID(forRunID: runID) != nil
+                {
+                    // Reuse keeps the process and run ID, not the previous attempt's tool
+                    // admission. The controller's exact cleanup receipt is the only renewal.
+                    guard receipt.currentExecutableHost(for: session) === originatingHost,
+                          let retainedProcess, let command = try? originatingHost.scope.admit(session: session),
+                          originatingHost.route.renewAdoptedProviderAttempt(
+                              runID: runID, tabID: session.tabID, writer: command.identity,
+                              attemptID: runAttemptID, receipts: [retainedProcess.receipt]
+                          )
+                    else {
+                        let message = "The retained ACP process no longer owns its RepoPrompt MCP route."
+                        return providerControlCommand == nil ? .failed(errorText: message) : .refusedBeforeSend(errorText: message)
+                    }
+                }
                 if let providerControlCommand {
                     phase = .entered
                     return await runProviderControlCommandTurn(

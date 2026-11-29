@@ -176,6 +176,16 @@ protocol CodexSessionControlling: AnyObject {
     ) async throws -> CodexNativeSessionController.ThreadSnapshot
     func outstandingBlockingNativeToolCallNames() async -> [String]
     func setThreadName(_ name: String, threadID: String?) async throws
+    /// Complete permission-store I/O before the caller proves and releases provider input.
+    func prepareUserTurnPermissions() async
+    /// Submit already-released provider input without another permission-store suspension.
+    func startUserTurnWithPreparedPermissions(
+        text: String,
+        attachments: [AgentFileAttachment],
+        model: String?,
+        reasoningEffort: String?,
+        serviceTier: String?
+    ) async throws -> CodexTurnStartReceipt
     func startUserTurn(
         text: String,
         attachments: [AgentFileAttachment],
@@ -228,6 +238,21 @@ enum CodexServerResponseDelivery: Equatable {
 }
 
 extension CodexSessionControlling {
+    func prepareUserTurnPermissions() async {}
+
+    func startUserTurnWithPreparedPermissions(
+        text: String,
+        attachments: [AgentFileAttachment],
+        model: String?,
+        reasoningEffort: String?,
+        serviceTier: String?
+    ) async throws -> CodexTurnStartReceipt {
+        try await startUserTurn(
+            text: text, attachments: attachments, model: model,
+            reasoningEffort: reasoningEffort, serviceTier: serviceTier
+        )
+    }
+
     /// Legacy/test controllers cannot silently accept an independently owned routing resource.
     func retainRoutingCleanup(_: MCPRunRoutingCleanupReceipt) -> Bool {
         false
@@ -552,19 +577,27 @@ final class CodexNativeSessionController {
         let threadID: String?
         let turnID: String?
         let itemID: String?
+        /// Codex's underlying error text, e.g. the provider's capacity message on a retry notice.
+        let additionalDetails: String?
+        /// Codex's structured error classification, rendered as text (JSON for object payloads).
+        let codexErrorInfo: String?
 
         init(
             message: String,
             willRetry: Bool?,
             threadID: String?,
             turnID: String?,
-            itemID: String? = nil
+            itemID: String? = nil,
+            additionalDetails: String? = nil,
+            codexErrorInfo: String? = nil
         ) {
             self.message = message
             self.willRetry = willRetry
             self.threadID = threadID
             self.turnID = turnID
             self.itemID = itemID
+            self.additionalDetails = additionalDetails
+            self.codexErrorInfo = codexErrorInfo
         }
     }
 
@@ -752,6 +785,7 @@ final class CodexNativeSessionController {
         var approvalPolicyProvider: () -> CodexAgentToolPreferences.ApprovalPolicy
         var sandboxModeProvider: () -> CodexAgentToolPreferences.SandboxMode
         var approvalReviewerProvider: () -> CodexAgentToolPreferences.ApprovalReviewer = { CodexAgentToolPreferences.approvalReviewer() }
+        var userConfiguredPermissionReader: CodexAgentToolPreferences.SecurePermissionReader?
         var authTokensRefreshHandler: ChatgptAuthTokensRefreshHandler?
         /// Process-level reasoning summary override for app-server launch.
         /// Nil preserves Codex process defaults; non-nil values are explicit process overrides.
@@ -798,7 +832,9 @@ final class CodexNativeSessionController {
             computerUseEnabledProvider: @escaping @MainActor () -> Bool = { false },
             computerUseClientPathProvider: @escaping () -> String? = { CodexNativeSessionController.computerUseClientPath() },
             mcpServerEntriesProvider: @escaping () -> [MCPIntegrationHelper.CodexServerEntry] = { MCPIntegrationHelper.codexMCPServerEntries() },
-            contextWindowSelection: CodexContextWindowPreferences.Selection = .codexDefault
+            contextWindowSelection: CodexContextWindowPreferences.Selection = .codexDefault,
+            permissionReader: CodexAgentToolPreferences.SecurePermissionReader = .init(),
+            readsUserConfiguredRequestPermissions: Bool = false
         ) -> Options {
             Options(
                 requestTimeout: 120,
@@ -812,6 +848,8 @@ final class CodexNativeSessionController {
                             computerUseEnabled: computerUseEnabledProvider()
                         )
                     }
+                    let entries = mcpServerEntriesProvider()
+                    let permissions = await permissionReader.snapshot(for: entries)
                     return CodexNativeSessionController.defaultAppServerConfigOverrides(
                         shellToolEnabled: shellToolEnabled,
                         suppressThirdPartyMCPServers: suppressThirdPartyMCPServers,
@@ -821,13 +859,15 @@ final class CodexNativeSessionController {
                         memoriesEnabled: featurePolicy.memoriesEnabled,
                         computerUseEnabled: featurePolicy.computerUseEnabled,
                         computerUseClientPath: computerUseClientPathProvider(),
-                        serverEntries: mcpServerEntriesProvider(),
-                        contextWindowSelection: contextWindowSelection
+                        serverEntries: entries,
+                        contextWindowSelection: contextWindowSelection,
+                        permissionSnapshot: permissions
                     )
                 },
                 approvalPolicyProvider: approvalPolicyProvider,
                 sandboxModeProvider: sandboxModeProvider,
                 approvalReviewerProvider: approvalReviewerProvider,
+                userConfiguredPermissionReader: readsUserConfiguredRequestPermissions ? permissionReader : nil,
                 authTokensRefreshHandler: nil,
                 processModelReasoningSummary: nil,
                 capabilitiesProvider: capabilitiesProvider,
@@ -1170,13 +1210,15 @@ final class CodexNativeSessionController {
         method: String,
         timeout: TimeInterval?,
         useDefaultTimeout: Bool = true,
-        paramsBuilder: (CodexAgentToolPreferences.AppServerRequestValueStyle) async -> [String: Any]
+        paramsBuilder: (CodexAgentToolPreferences.AppServerRequestValueStyle) -> [String: Any]
     ) async throws -> [String: Any] {
         let attemptedStyle = appServerRequestValueStyle
         do {
+            let params = paramsBuilder(attemptedStyle)
+            try Task.checkCancellation()
             return try await performRequest(
                 method: method,
-                params: paramsBuilder(attemptedStyle),
+                params: params,
                 timeout: timeout,
                 useDefaultTimeout: useDefaultTimeout
             )
@@ -1188,9 +1230,11 @@ final class CodexNativeSessionController {
             Self.logCodexDebug(
                 "[CodexNativeController] retrying \(method) with alternate request value style=\(String(describing: fallbackStyle)) after error=\(error.localizedDescription)"
             )
+            let params = paramsBuilder(fallbackStyle)
+            try Task.checkCancellation()
             let result = try await performRequest(
                 method: method,
-                params: paramsBuilder(fallbackStyle),
+                params: params,
                 timeout: timeout,
                 useDefaultTimeout: useDefaultTimeout
             )
@@ -1970,14 +2014,16 @@ final class CodexNativeSessionController {
             // tests: resume_switches_models_preserves_base_instructions). Resending them
             // wastes ~5-6k tokens on every reconnect for no benefit.
             let deadline = ProcessInfo.processInfo.systemUptime + (timeout ?? options.requestTimeout ?? 5)
+            await prepareUserTurnPermissions()
             var result = try await requestWithCompatibleAppServerRequestValueStyle(
                 method: "thread/resume",
                 timeout: timeout
             ) { requestValueStyle in
                 var requestParams = params
-                requestParams["approvalPolicy"] = effectiveApprovalPolicy.appServerRequestValue(style: requestValueStyle)
-                requestParams["sandbox"] = options.sandboxModeProvider().appServerRequestValue(style: requestValueStyle)
-                requestParams["approvalsReviewer"] = effectiveApprovalReviewer.appServerRequestValue
+                let permissions = currentRequestPermissions()
+                requestParams["approvalPolicy"] = permissions.approvalPolicy.appServerRequestValue(style: requestValueStyle)
+                requestParams["sandbox"] = permissions.sandboxMode.appServerRequestValue(style: requestValueStyle)
+                requestParams["approvalsReviewer"] = permissions.approvalReviewer.appServerRequestValue
                 return requestParams
             }
             try Task.checkCancellation()
@@ -2021,14 +2067,16 @@ final class CodexNativeSessionController {
         } else if !baseInstructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             params["baseInstructions"] = baseInstructions
         }
+        await prepareUserTurnPermissions()
         return try await requestWithCompatibleAppServerRequestValueStyle(
             method: "thread/start",
             timeout: timeout
         ) { requestValueStyle in
             var requestParams = params
-            requestParams["approvalPolicy"] = effectiveApprovalPolicy.appServerRequestValue(style: requestValueStyle)
-            requestParams["sandbox"] = options.sandboxModeProvider().appServerRequestValue(style: requestValueStyle)
-            requestParams["approvalsReviewer"] = effectiveApprovalReviewer.appServerRequestValue
+            let permissions = currentRequestPermissions()
+            requestParams["approvalPolicy"] = permissions.approvalPolicy.appServerRequestValue(style: requestValueStyle)
+            requestParams["sandbox"] = permissions.sandboxMode.appServerRequestValue(style: requestValueStyle)
+            requestParams["approvalsReviewer"] = permissions.approvalReviewer.appServerRequestValue
             return requestParams
         }
     }
@@ -2504,7 +2552,25 @@ final class CodexNativeSessionController {
         return resolvedThreadID
     }
 
+    func prepareUserTurnPermissions() async {
+        await options.userConfiguredPermissionReader?.prepareRequestPermissions()
+    }
+
     func startUserTurn(
+        text: String,
+        attachments: [AgentFileAttachment],
+        model: String?,
+        reasoningEffort: String?,
+        serviceTier: String?
+    ) async throws -> CodexTurnStartReceipt {
+        await prepareUserTurnPermissions()
+        return try await startUserTurnWithPreparedPermissions(
+            text: text, attachments: attachments, model: model,
+            reasoningEffort: reasoningEffort, serviceTier: serviceTier
+        )
+    }
+
+    func startUserTurnWithPreparedPermissions(
         text: String,
         attachments: [AgentFileAttachment],
         model: String?,
@@ -2531,7 +2597,6 @@ final class CodexNativeSessionController {
         #if DEBUG
             print("[CodexNativeSessionController] turn/start request model=\(String(describing: params["model"] ?? "default")) effort=\(String(describing: params["effort"] ?? "default")) serviceTier=\(String(describing: params["serviceTier"] ?? "missing")) threadID=\(threadID)")
         #endif
-        let sandboxMode = options.sandboxModeProvider()
         #if DEBUG
             let turnAcceptanceStartMS = perfRecorder.timestampMSIfEnabled()
         #endif
@@ -2543,10 +2608,11 @@ final class CodexNativeSessionController {
                 useDefaultTimeout: false
             ) { requestValueStyle in
                 var requestParams = params
-                requestParams["approvalPolicy"] = effectiveApprovalPolicy.appServerRequestValue(style: requestValueStyle)
-                requestParams["approvalsReviewer"] = effectiveApprovalReviewer.appServerRequestValue
+                let permissions = currentRequestPermissions()
+                requestParams["approvalPolicy"] = permissions.approvalPolicy.appServerRequestValue(style: requestValueStyle)
+                requestParams["approvalsReviewer"] = permissions.approvalReviewer.appServerRequestValue
                 requestParams["sandboxPolicy"] = Self.appServerTurnSandboxPolicyPayload(
-                    mode: sandboxMode,
+                    mode: permissions.sandboxMode,
                     executionDirectory: workspacePaths.executionDirectory
                 )
                 // app-server v2 turn/start does not accept a config override bag.
@@ -3421,12 +3487,24 @@ final class CodexNativeSessionController {
 
     private func runtimeConfigOverrides() async throws -> [String: Any] {
         let overrides = await options.configOverridesProvider()
+        try Task.checkCancellation()
         return try Self.computerUseRuntimeConfigOverrides(
             overrides,
             computerUseEnabled: computerUseRequiresUserReview,
             acceptedClientPath: computerUseAcceptedClientPath,
             effectiveServerNames: effectiveComputerUseServerNames
         )
+    }
+
+    private func currentRequestPermissions() -> CodexAgentToolPreferences.RequestPermissions {
+        if let permissions = options.userConfiguredPermissionReader?.cachedRequestPermissions() {
+            return (
+                computerUseRequiresUserReview ? .onRequest : permissions.approvalPolicy,
+                permissions.sandboxMode,
+                computerUseRequiresUserReview ? .user : permissions.approvalReviewer
+            )
+        }
+        return (effectiveApprovalPolicy, options.sandboxModeProvider(), effectiveApprovalReviewer)
     }
 
     private var effectiveApprovalPolicy: CodexAgentToolPreferences.ApprovalPolicy {
@@ -4786,12 +4864,21 @@ final class CodexNativeSessionController {
         let itemID = notificationItemID(from: params)
             ?? firstString(in: errorObject, keys: ["itemId", "item_id", "itemID", "callId", "call_id"])
             ?? detailsObject.flatMap { firstString(in: $0, keys: ["itemId", "item_id", "itemID", "callId", "call_id"]) }
+        func diagnostic(_ camelKey: String, _ snakeKey: String) -> String? {
+            diagnosticText(from: errorObject[camelKey])
+                ?? diagnosticText(from: errorObject[snakeKey])
+                ?? detailsObject.flatMap { diagnosticText(from: $0[camelKey]) ?? diagnosticText(from: $0[snakeKey]) }
+                ?? diagnosticText(from: params[camelKey])
+                ?? diagnosticText(from: params[snakeKey])
+        }
         return ErrorNotification(
             message: message,
             willRetry: willRetry,
             threadID: threadID,
             turnID: turnID,
-            itemID: itemID
+            itemID: itemID,
+            additionalDetails: diagnostic("additionalDetails", "additional_details"),
+            codexErrorInfo: diagnostic("codexErrorInfo", "codex_error_info")
         )
     }
 
@@ -9846,16 +9933,17 @@ final class CodexNativeSessionController {
         computerUseEnabled: Bool = false,
         computerUseClientPath: String? = computerUseClientPath(),
         serverEntries: [MCPIntegrationHelper.CodexServerEntry] = MCPIntegrationHelper.codexMCPServerEntries(),
-        contextWindowSelection: CodexContextWindowPreferences.Selection = .codexDefault
+        contextWindowSelection: CodexContextWindowPreferences.Selection = .codexDefault,
+        permissionSnapshot: CodexAgentToolPreferences.Snapshot? = nil
     ) -> [String: Any] {
         let readyComputerUse = computerUseEnabled && computerUseClientPath != nil && !hasReservedComputerUseEntry(serverEntries)
-        let preferences = CodexAgentToolPreferences.snapshot(for: serverEntries)
+        let permissions = permissionSnapshot ?? CodexAgentToolPreferences.snapshot(for: serverEntries)
         let modelReasoningSummary = reasoningSummariesEnabled.map {
             $0 ? CodexOverrides.ReasoningSummary.auto : .none
         }
         let toolPolicy = defaultAppServerToolPolicy(
-            shellToolEnabled: shellToolEnabled ?? preferences.bashToolEnabled,
-            webSearchRequestEnabled: preferences.searchToolEnabled,
+            shellToolEnabled: shellToolEnabled ?? permissions.bashToolEnabled,
+            webSearchRequestEnabled: permissions.searchToolEnabled,
             modelReasoningSummary: modelReasoningSummary
         )
         var overrides = CodexOverrides.appServerConfigMap(
@@ -9872,7 +9960,7 @@ final class CodexNativeSessionController {
         }
         let mcpOverrides = appServerMCPServerOverrides(
             serverEntries: serverEntries,
-            enabledMCPServerNames: preferences.enabledMCPServerNames,
+            enabledMCPServerNames: permissions.enabledMCPServerNames,
             suppressThirdPartyMCPServers: suppressThirdPartyMCPServers,
             computerUseEnabled: readyComputerUse,
             computerUseClientPath: computerUseClientPath

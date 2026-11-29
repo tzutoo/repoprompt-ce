@@ -193,6 +193,8 @@ extension PreparedAgentSessionRuntimeRegistry {
 
 @MainActor
 protocol AgentSessionLinkEndpointHost: AnyObject {
+    func retryRetainedAgentHostDrain(warningID: String) async
+
     /// Exact bounded retained-input lookup. Metadata-only lifecycle calls never copy text.
     func agentSessionLinkLocalInputSnapshot(for endpoint: DomainAgentSessionLinkEndpointIdentity, includeRecords: Bool) -> AgentSessionLinkRetainedLocalInputIndex.Snapshot?
 
@@ -615,6 +617,8 @@ protocol AgentSessionLinkEndpointHost: AnyObject {
 /// topology at all. The defaults are the conservative ones: no descriptors, no discovery level, and a
 /// pending topology, which together mean automatic restoration never runs against such a host.
 extension AgentSessionLinkEndpointHost {
+    func retryRetainedAgentHostDrain(warningID _: String) async {}
+
     func agentSessionLinkWillActivate(_: DomainAgentSessionLinkEndpointIdentity) async {}
 
     /// Full choice discovery remains rich by default; cheap topology discovery is explicit.
@@ -1853,6 +1857,9 @@ final class AgentSessionLinkRuntimeBridge {
             for chain in Array(chains.values) {
                 await chain.tail?.value
             }
+            // Tests that inspect projected rows or passive notices join the downstream work
+            // explicitly. Agent reads join the target publication alone.
+            await refreshTask?.value
         }
 
         func test_refreshStatus(sessionIDs: Set<UUID>) async {
@@ -2026,8 +2033,8 @@ final class AgentSessionLinkRuntimeBridge {
     }
 
     /// Records a bounded, identifier-free warning and repaints every window.
-    func reportPersistenceWarning(id: String, message: String) {
-        guard persistencePresentation.appendWarning(id: id, message: message) else {
+    func reportPersistenceWarning(id: String, message: String, canRetrySessionSettlement: Bool = false) {
+        guard persistencePresentation.appendWarning(id: id, message: message, canRetrySessionSettlement: canRetrySessionSettlement) else {
             publishPersistencePresentation()
             return
         }
@@ -2041,6 +2048,12 @@ final class AgentSessionLinkRuntimeBridge {
     func dismissPersistenceWarnings(ids: Set<String>) {
         guard persistencePresentation.dismissWarnings(ids: ids) else { return }
         publishPersistencePresentation()
+    }
+
+    func retrySessionSettlement(warningID: String) async {
+        guard !isFrozenForTermination,
+              persistencePresentation.warnings.contains(where: { $0.id == warningID && $0.canRetrySessionSettlement }) else { return }
+        await host?.retryRetainedAgentHostDrain(warningID: warningID)
     }
 
     /// One of the few permitted cleanup retry triggers.
@@ -4595,6 +4608,7 @@ final class AgentSessionLinkRuntimeBridge {
             // Seen state is generation-qualified: a fresh re-add of the same pair baselines against
             // current activity instead of inheriting an acknowledgement made under removed authority.
             monitorSeenByReference.removeValue(forKey: reference)
+            AgentSessionLinkExecutionRuntime.cancelRunStartedByRevokedLink(notice)
             // The exact grant already ended. A saved relationship's history ends only when
             // its token-qualified retirement succeeds.
             let hasDurableIntent = capturedBookkeeping[reference]?.token != nil
@@ -4773,9 +4787,13 @@ final class AgentSessionLinkRuntimeBridge {
         if chain.scheduledFrame == nil, facts == nil, lastPublishedSnapshotBySession[sessionID] == snapshot { return }
         // Deduplicate the pair. Private settlement advancement is not public activity/readiness.
         guard chain.scheduledFrame?.snapshot != snapshot || chain.scheduledFrame?.runFacts != facts else { return }
-        let publicChanged = lastPublishedSnapshotBySession[sessionID]?.hasSamePublishedState(as: snapshot) != true
+        let previousSnapshot = lastPublishedSnapshotBySession[sessionID]
+        let publicChanged = previousSnapshot?.hasSamePublishedState(as: snapshot) != true
         lastPublishedSnapshotBySession[sessionID] = snapshot
-        if publicChanged, snapshot.idleForSend {
+        let readOnlyBlocker = AgentSessionLinkDeliveryReadiness.BlockReason.targetSubscriptionReadOnly.rawValue
+        let becameReadOnly = snapshot.board.sendBlockers.contains(readOnlyBlocker)
+            && previousSnapshot?.board.sendBlockers.contains(readOnlyBlocker) != true
+        if publicChanged, snapshot.idleForSend || becameReadOnly {
             notePendingSendReadiness(forTargetSession: sessionID)
         }
         let sequence = allocateSourcePublicationSequence(for: sessionID)
@@ -4816,7 +4834,9 @@ final class AgentSessionLinkRuntimeBridge {
             guard chains[sessionID] === chain, chain.scheduledFrame?.sourceSequence == sequence,
                   chain.endpoint == endpoint, self.host === host,
                   !isFrozenForTermination else { return }
-            await requestProjectionRefresh(.sessions(Set(observers)))
+            // Readiness and status are already committed. UI and prompt projections may
+            // converge independently of the next target publication and of wait callers.
+            _ = enqueueProjectionRefresh(.sessions(Set(observers)))
         }
     }
 
@@ -4833,11 +4853,12 @@ final class AgentSessionLinkRuntimeBridge {
     /// Scopes merge rather than overwrite: a status-only refresh queued behind a membership change
     /// must not narrow that pending full rebuild.
     private func requestProjectionRefresh(_ scope: ProjectionRefreshScope = .full) async {
+        await enqueueProjectionRefresh(scope).value
+    }
+
+    private func enqueueProjectionRefresh(_ scope: ProjectionRefreshScope) -> Task<Void, Never> {
         pendingRefreshScope = pendingRefreshScope?.merged(with: scope) ?? scope
-        if let refreshTask {
-            await refreshTask.value
-            return
-        }
+        if let refreshTask { return refreshTask }
         let task = Task { [weak self] in
             guard let self else { return }
             while let scope = pendingRefreshScope {
@@ -4847,7 +4868,7 @@ final class AgentSessionLinkRuntimeBridge {
             refreshTask = nil
         }
         refreshTask = task
-        await task.value
+        return task
     }
 
     private func performProjectionRefresh(_ scope: ProjectionRefreshScope) async {
@@ -7065,6 +7086,16 @@ final class AgentSessionLinkRuntimeBridge {
         await reconcile(after: notices, capturedBookkeeping: capturedBookkeeping)
     }
 
+    /// Synchronous endpoint fence for preparation and commits that already own consent.
+    func exactOverseeRequesterIsCurrent(_ endpoint: DomainAgentSessionLinkEndpointIdentity) -> Bool {
+        guard !isFrozenForTermination, !Task.isCancelled,
+              let candidate = host?.agentSessionLinkCandidate(for: endpoint, includeLocation: false),
+              candidate.domainEndpoint == endpoint else { return false }
+        return AgentSessionLinkEndpointEligibility.addDisabledReason(
+            candidate.eligibilityInput, roleAllowsOutboundMonitoring: candidate.roleAllowsOutboundMonitoring
+        ) == nil
+    }
+
     /// Resolves and re-checks the caller for a targetless operation.
     ///
     /// `list` presents no per-target proof, so without this it would remain callable by an observer
@@ -7160,14 +7191,15 @@ final class AgentSessionLinkRuntimeBridge {
             return chain
         }
         await host.agentSessionLinkRefreshSubagentCensus(for: targets.map(\.candidate))
-        for chain in owners {
-            guard chains[chain.endpoint.sessionID] === chain else { continue }
+        let publications = owners.compactMap { chain -> Task<Void, Never>? in
+            guard chains[chain.endpoint.sessionID] === chain else { return nil }
             let candidate = host.agentSessionLinkCandidate(for: chain.endpoint, includeLocation: false)
             // No suspension between the exact host read and ownership-guarded sampling.
             publishTargetSnapshot(endpoint: chain.endpoint, originatingChain: chain, lookup: .resolved(candidate))
+            return chain.tail
         }
-        for chain in owners {
-            await chain.tail?.value
+        for publication in publications {
+            await publication.value
         }
     }
 
@@ -8228,7 +8260,7 @@ final class AgentSessionLinkRuntimeBridge {
                 // waits for the next accepted readiness publication rather than retrying on a timer.
                 park(.targetReadiness, failure: failure)
             case .persistenceFailed, .persistenceIndeterminate, .targetRestoreUnavailable, .targetCreationIncomplete,
-                 .providerHandoverDoesNotFit, .providerHandoverNeedsReview:
+                 .providerHandoverDoesNotFit, .providerHandoverNeedsReview, .targetSubscriptionReadOnly:
                 // Terminal for this entry. `persistence_failed` is retryable by the caller, but only
                 // by explicitly queuing again — never by a background loop over failing storage.
                 clear(.failed(failure))
@@ -8307,10 +8339,7 @@ final class AgentSessionLinkRuntimeBridge {
 
     // MARK: Drain triggers
 
-    /// Readiness trigger: an accepted publication reporting this target will now take a send.
-    ///
-    /// Event-driven by construction — it runs only from an accepted (deduplicated) target
-    /// publication, so an unchanged target produces no drains at all and nothing polls.
+    /// A changed target publication can resume delivery or settle input when a target becomes read-only.
     private func notePendingSendReadiness(forTargetSession sessionID: UUID) {
         let references = pendingSendsByReference
             .filter { $0.value.targetSessionID == sessionID }
@@ -8800,7 +8829,8 @@ final class AgentSessionLinkRuntimeBridge {
         // No suspension from the stable inventory/authorization fence through count and reserve.
         let ticket = UUID()
         let admittedCount = admittedLaneCount(creatorSessionID: creatorID, linkedIDs: linkedIDs)
-        guard delegationScopes.authorization.admitsAdditionalLane(admittedLaneCount: admittedCount)
+        let laneAdmission = delegationScopes.authorization.laneAdmissionDecision(admittedLaneCount: admittedCount)
+        guard laneAdmission.admitted
         else { return .refused(.laneLimitReached, laneCount: admittedCount) }
         laneCreationCapReservations[creatorID, default: [:]][ticket] = .pending
         laneCreationCapGeneration[creatorID, default: 0] &+= 1
@@ -8814,7 +8844,8 @@ final class AgentSessionLinkRuntimeBridge {
         return await performLaneCreation(
             observerEndpoint: observerEndpoint, callerBasis: callerBasis, request: request, selection: selection,
             destinationWindowID: destination.windowID, workspaceID: destination.workspaceID,
-            workspaceName: destination.workspaceName, reservationTicket: ticket
+            workspaceName: destination.workspaceName, reservationTicket: ticket,
+            laneQuotaWaived: laneAdmission.quotaWaived
         )
     }
 
@@ -8826,7 +8857,8 @@ final class AgentSessionLinkRuntimeBridge {
         destinationWindowID: Int,
         workspaceID: UUID,
         workspaceName: String,
-        reservationTicket: UUID
+        reservationTicket: UUID,
+        laneQuotaWaived: Bool
     ) async -> AgentSessionLaneCreateReceipt {
         guard !isFrozenForTermination, !Task.isCancelled, let host else {
             return .refused(.shuttingDown)
@@ -8872,6 +8904,7 @@ final class AgentSessionLinkRuntimeBridge {
                     sessionName: request.sessionName, linked: false, reason: reason, firstTask: .none,
                     laneCount: linkedCreatedLaneIDs(creatorSessionID: observerEndpoint.sessionID).ids.count
                 )
+                receipt.laneQuotaWaived = laneQuotaWaived
                 receipt.workspaceName = workspaceName
             } else {
                 receipt = .refused(reason)
@@ -8924,6 +8957,7 @@ final class AgentSessionLinkRuntimeBridge {
                 reason: reason, firstTask: firstTask, laneCount: count
             )
             value.firstTaskReason = firstTaskReason
+            value.laneQuotaWaived = laneQuotaWaived
             value.workspaceName = workspaceName
             return value
         }

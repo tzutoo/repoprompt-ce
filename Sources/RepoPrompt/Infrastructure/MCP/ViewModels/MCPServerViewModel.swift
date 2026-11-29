@@ -1742,10 +1742,10 @@ final class MCPServerViewModel: ObservableObject {
         MCPAppPhysicalCapabilityAdapters.Selection(
             workspaceSearch: workspaceSearch,
             parseManageSelectionInputs: { [weak self] rawPaths, slicesValue in
-                guard let self else {
-                    return MCPServerViewModel.ManageSelectionInputs(paths: [], sliceInputs: [], sliceErrors: [], hadExplicitSliceSpec: false)
+                guard self != nil else {
+                    return MCPSelectionArguments.Inputs(paths: [], sliceInputs: [], sliceErrors: [], hadExplicitSliceSpec: false)
                 }
-                return parseManageSelectionInputs(rawPaths: rawPaths, slicesValue: slicesValue)
+                return MCPSelectionArguments.parse(rawPaths: rawPaths, slicesValue: slicesValue)
             },
             resolveFileToolLookupContext: { [weak self] metadata in
                 guard let self else { return .visibleWorkspace }
@@ -2051,19 +2051,33 @@ final class MCPServerViewModel: ObservableObject {
                 guard let self else { return ToolResultDTOs.CopyPresetDescriptorDTO(id: preset.id.uuidString, name: preset.name, kind: preset.builtInKind?.rawValue, isBuiltIn: preset.isBuiltIn) }
                 return toDescriptorDTO(preset)
             },
-            buildExportSelectedFileInfos: { [weak self] resolvedContext, cfg, selectionOverride, display in
+            buildExportSelectedFileInfos: { [weak self] resolvedContext, cfg, selectionOverride, display, lookupContextOverride in
                 guard let self else { throw MCPError.internalError("Window deallocated while building export file info") }
-                return try await buildExportSelectedFileInfos(route: routeResources, resolvedContext: resolvedContext, cfg: cfg, selectionOverride: selectionOverride, display: display)
+                return try await buildExportSelectedFileInfos(
+                    route: routeResources,
+                    resolvedContext: resolvedContext,
+                    cfg: cfg,
+                    selectionOverride: selectionOverride,
+                    display: display,
+                    lookupContextOverride: lookupContextOverride
+                )
             },
-            buildTabClipboardContent: { [weak self] cfg, context in
-                guard let self else { return "" }
-                return await buildTabClipboardContent(cfg: cfg, context: context)
+            buildTabClipboardContent: { [weak self] cfg, context, lookupContextOverride in
+                guard let self else {
+                    throw MCPError.internalError("Window deallocated while assembling prompt export content")
+                }
+                return try await buildTabClipboardContent(
+                    cfg: cfg,
+                    context: context,
+                    lookupContextOverride: lookupContextOverride
+                )
             },
-            writePromptExportFile: { [weak self] path, content, mutationRootMappings in
+            writePromptExportFile: { [weak self] path, content, lookupRootScope, mutationRootMappings in
                 guard let self else { throw MCPError.internalError("Window deallocated while exporting prompt") }
                 return try await writePromptExportFile(
                     path: path,
                     content: content,
+                    lookupRootScope: lookupRootScope,
                     mutationRootMappings: mutationRootMappings
                 )
             },
@@ -2264,7 +2278,7 @@ final class MCPServerViewModel: ObservableObject {
     @MainActor
     func makeToolCatalog(route routeResources: MCPHostRouteResources, fileReads: MCPFileReadResources? = nil) -> MCPAppToolCatalogRegistration {
         precondition(fileReads == nil || routeResources.identity.kind == .independent)
-        let runtime = makeWindowToolRuntime(route: routeResources, independentFileReads: fileReads == nil ? [] : MCPFileReadResources.toolNames)
+        let runtime = makeWindowToolRuntime(route: routeResources, independentFileReads: fileReads?.boundToolNames ?? [])
         let context = makeWindowToolContextCapabilities(route: routeResources)
         let selection = makeWindowToolSelectionCapabilities(route: routeResources)
         let files = makeWindowToolFileCapabilities(route: routeResources)
@@ -4139,10 +4153,12 @@ final class MCPServerViewModel: ObservableObject {
                 guard let workspace = targetWindow.workspaceManager.workspaces.first(where: { $0.id == workspaceID }) else {
                     throw MCPError.invalidParams("The inactive Context Builder workspace is no longer available.")
                 }
-                let canonicalPaths = Set(workspace.repoPaths.map(StandardizedPath.absolute))
+                let canonicalPaths = Set(StandardizedPath.canonicalWorkspaceRootPaths(
+                    workspace.isSystemWorkspace ? [] : workspace.repoPaths
+                ))
                 let loadedPaths = await Set(
                     targetWindow.promptManager.workspaceFileContextStore.rootRefs(scope: .allLoaded)
-                        .map(\.standardizedFullPath)
+                        .compactMap { StandardizedPath.canonicalWorkspaceRootPath($0.fullPath) }
                 )
                 guard !canonicalPaths.isEmpty, canonicalPaths.isSubset(of: loadedPaths) else {
                     throw MCPError.invalidParams(
@@ -4248,30 +4264,11 @@ final class MCPServerViewModel: ObservableObject {
         interval: Duration = .seconds(30),
         operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
-        let invocationContext = try service.captureInvocationContext(toolName: tool)
-        guard let connectionID else {
-            return try await operation()
-        }
-        let shouldSendProgress = await ServerNetworkManager.shared.supportsProgressNotifications(connectionID: connectionID)
-        guard shouldSendProgress else {
-            return try await operation()
-        }
-
-        return try await MCPToolHeartbeat.run(interval: interval) {
-            await MCPInvocationContextBridge.withInvocation(invocationContext) {
-                await ServerNetworkManager.shared.sendProgress(
-                    for: connectionID,
-                    tool: tool,
-                    kind: .heartbeat,
-                    stage: stage,
-                    message: message
-                )
-            }
-        } operation: {
-            try await MCPInvocationContextBridge.withInvocation(invocationContext) {
-                try await operation()
-            }
-        }
+        try await MCPToolHeartbeat.runProgress(
+            connectionID: connectionID, tool: tool, stage: stage, message: message,
+            invocation: service.captureInvocationContext(toolName: tool), interval: interval,
+            operation: operation
+        )
     }
 
     #if DEBUG
@@ -5354,7 +5351,7 @@ final class MCPServerViewModel: ObservableObject {
         var fullPaths: [String] = []
         for path in selectedPaths {
             guard !slicedPaths.contains(path), let file = resolved[path] else { continue }
-            await fullPaths.append(prefixedRelativePath(for: file))
+            await fullPaths.append(prefixedRelativePath(for: file, rootScope: lookupRootScope))
         }
         return fullPaths
     }
@@ -5567,8 +5564,11 @@ final class MCPServerViewModel: ObservableObject {
     }
 
     /// Root-aware path helpers (useful for multi-root disambiguation)
-    func prefixedRelativePath(for file: WorkspaceFileRecord) async -> String {
-        let roots = await promptVM.workspaceFileContextStore.rootRefs(scope: .allLoaded)
+    func prefixedRelativePath(
+        for file: WorkspaceFileRecord,
+        rootScope: WorkspaceLookupRootScope = .visibleWorkspace
+    ) async -> String {
+        let roots = await promptVM.workspaceFileContextStore.rootRefs(scope: rootScope)
         guard let root = roots.first(where: { $0.id == file.rootID }) else { return file.standardizedFullPath }
         return ClientPathFormatter.displayPath(root: root, relativePath: file.standardizedRelativePath, visibleRoots: roots)
     }
@@ -5846,187 +5846,14 @@ final class MCPServerViewModel: ObservableObject {
         lineCount: Int? = nil,
         lookupContext: WorkspaceLookupContext = .visibleWorkspace
     ) async throws -> MCPAppFileReadResult {
-        try await MCPToolWorkCountDiagnostics.withReadFileInvocation { [self] in
-            try await readFileBody(
-                input: input,
-                startLine1Based: startLine1Based,
-                lineCount: lineCount,
-                lookupContext: lookupContext
-            )
-        }
-    }
-
-    static func resolveReadFileRequestAfterFreshness(
-        _ input: WorkspaceExactFileInput,
-        readableService: WorkspaceReadableFileService,
-        rootScope: WorkspaceLookupRootScope,
-        rootRefs: [WorkspaceRootRef],
-        namespace: WorkspaceExactFileNamespace,
-        timeout: Duration = MCPTimeoutPolicy.workspaceFreshnessWaitTimeout
-    ) async throws -> WorkspaceReadableFileResolution {
-        try await readableService.awaitFreshnessForExplicitRequest(
-            input,
-            namespace: namespace,
-            timeout: timeout
-        )
-        try Task.checkCancellation()
-        let resolution = try await EditFlowPerf.measure(EditFlowPerf.Stage.ReadFile.resolveReadableFile) {
-            try await readableService.resolveReadFileRequest(
-                input,
-                rootScope: rootScope,
-                rootRefs: rootRefs,
-                namespace: namespace
-            )
-        }
-        try Task.checkCancellation()
-        return resolution
-    }
-
-    private func readFileBody(
-        input: WorkspaceExactFileInput,
-        startLine1Based: Int? = nil,
-        lineCount: Int? = nil,
-        lookupContext: WorkspaceLookupContext = .visibleWorkspace
-    ) async throws -> MCPAppFileReadResult {
-        try Task.checkCancellation()
-        let store = promptVM.workspaceFileContextStore
-        let readableService = WorkspaceReadableFileService(store: store)
-        let roots = await store.rootRefs(scope: lookupContext.rootScope)
-        let namespace = lookupContext.exactFileNamespace(storeRoots: roots)
-        let requestedPath = input.renderedPath
-        let resolution = try await Self.resolveReadFileRequestAfterFreshness(
-            input,
-            readableService: readableService,
-            rootScope: lookupContext.rootScope,
-            rootRefs: roots,
-            namespace: namespace
-        )
-
-        let readableFile: WorkspaceReadableFileHandle
-        let displayPath: String
-        switch resolution {
-        case let .workspace(match):
-            readableFile = .workspace(match.file)
-            displayPath = match.canonicalPath
-        case let .external(file):
-            readableFile = .external(file)
-            displayPath = file.displayPath
-        case let .folder(folderDisplayPath):
-            throw MCPError.invalidParams("'\(folderDisplayPath)' is a folder; read_file requires a file path. Use get_file_tree or file_search to find specific files.")
-        case let .issue(issue):
-            throw MCPError.invalidParams(PathResolutionIssueRenderer.message(for: issue))
-        case .noCandidate:
-            if readableService.isAlwaysReadableExternalPath(requestedPath) {
-                throw MCPError.invalidParams("File not found: '\(readableService.displayPath(forExternalPath: requestedPath))'.")
+        try await MCPWorkspaceFileRead.readStoreFile(
+            input: input, startLine1Based: startLine1Based, lineCount: lineCount,
+            lookupContext: lookupContext, store: promptVM.workspaceFileContextStore,
+            workspaceMessage: { [weak self] path in
+                await self?.workspaceContextMessage(forOperation: "read file", path: path) ?? "Workspace authority unavailable."
             }
-            let msg = await workspaceContextMessage(forOperation: "read file", path: requestedPath)
-            throw MCPError.invalidParams("Cannot read '\(requestedPath)'. \(msg)")
-        }
-
-        let preparedContent: WorkspaceInteractiveReadPreparedContent
-        let cacheHit: Bool
-        switch readableFile {
-        case let .workspace(file):
-            guard let snapshot = try await Self.workspaceContentLoad(store: store, file: file)
-            else { throw MCPError.internalError("content unavailable") }
-            preparedContent = snapshot.preparedContent
-            cacheHit = snapshot.cacheHit
-        case let .external(externalFile):
-            preparedContent = try await Self.prepareAlwaysReadableExternalFile(
-                externalFile,
-                readableService: readableService
-            )
-            cacheHit = false
-        }
-        try Task.checkCancellation()
-
-        let preparedReply: MCPReadFileToolProjection.PreparedReply
-        do {
-            preparedReply = try await MCPReadFileToolProjection.makeBaseReply(
-                preparedContent: preparedContent,
-                startLine1Based: startLine1Based,
-                lineCount: lineCount,
-                displayPath: displayPath
-            )
-        } catch WorkspaceInteractiveReadRangeError.limitWithNegativeStart {
-            throw MCPError.invalidParams("limit parameter is not allowed with negative start_line. Use start_line=-N to read the last N lines.")
-        } catch WorkspaceInteractiveReadRangeError.zeroStart {
-            throw MCPError.invalidParams("start_line must be positive (1-based) or negative (tail-like behavior)")
-        }
-
-        MCPToolWorkCountDiagnostics.recordReadFileResult(
-            returnedBytes: preparedReply.reply.content.utf8.count,
-            returnedLines: preparedReply.returnedLineCount,
-            cacheHit: cacheHit
         )
-        switch readableFile {
-        case let .workspace(file):
-            return .workspace(reply: preparedReply.reply, absolutePhysicalPath: file.standardizedFullPath)
-        case .external:
-            return .nonSelecting(reply: preparedReply.reply)
-        }
     }
-
-    private static func workspaceContentLoad(
-        store: WorkspaceFileContextStore,
-        file: WorkspaceFileRecord
-    ) async throws -> WorkspaceInteractiveReadSnapshot? {
-        EditFlowPerf.lifecycleEvent(EditFlowPerf.Lifecycle.ReadFile.contentLoadBegan)
-        do {
-            let snapshot = try await EditFlowPerf.measure(
-                EditFlowPerf.Stage.ReadFile.workspaceContentLoad,
-                operation: { try await store.interactiveReadSnapshot(for: file) }
-            )
-            EditFlowPerf.lifecycleEvent(
-                EditFlowPerf.Lifecycle.ReadFile.contentLoadEnded,
-                EditFlowPerf.Dimensions(
-                    outcome: snapshot == nil ? "unavailable" : "returned",
-                    cacheHit: snapshot?.cacheHit
-                )
-            )
-            return snapshot
-        } catch {
-            EditFlowPerf.lifecycleEvent(
-                EditFlowPerf.Lifecycle.ReadFile.contentLoadEnded,
-                EditFlowPerf.Dimensions(outcome: error is CancellationError ? "cancelled" : "error")
-            )
-            throw error
-        }
-    }
-
-    #if DEBUG
-        static func workspaceContentLoadForTesting(
-            store: WorkspaceFileContextStore,
-            file: WorkspaceFileRecord
-        ) async throws -> WorkspaceInteractiveReadSnapshot? {
-            try await workspaceContentLoad(store: store, file: file)
-        }
-    #endif
-
-    private nonisolated static func prepareAlwaysReadableExternalFile(
-        _ externalFile: WorkspaceExternalReadableFile,
-        readableService: WorkspaceReadableFileService
-    ) async throws -> WorkspaceInteractiveReadPreparedContent {
-        do {
-            let full = try await readableService.readAlwaysReadableExternalFile(externalFile)
-            return await WorkspaceInteractiveReadProcessor.prepareOffActor(full)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch let error as ContentReadSchedulerError {
-            throw error
-        } catch {
-            throw MCPError.invalidParams("Cannot read '\(externalFile.displayPath)': \(error.localizedDescription)")
-        }
-    }
-
-    #if DEBUG
-        nonisolated static func prepareAlwaysReadableExternalFileThroughEnvelopeForTesting(
-            _ externalFile: WorkspaceExternalReadableFile,
-            readableService: WorkspaceReadableFileService
-        ) async throws -> WorkspaceInteractiveReadPreparedContent {
-            try await prepareAlwaysReadableExternalFile(externalFile, readableService: readableService)
-        }
-    #endif
 
     /// Performs a file action (create, delete, or move/rename)
     private func performFileAction(
@@ -6383,9 +6210,10 @@ final class MCPServerViewModel: ObservableObject {
     }
 
     /// Writes prompt export content inside an admitted workspace root; external destinations fail closed.
-    private func writePromptExportFile(
+    func writePromptExportFile(
         path rawPath: String,
         content: String,
+        lookupRootScope: WorkspaceLookupRootScope = .visibleWorkspace,
         mutationRootMappings: [DomainMutationPhysicalRootMapping]
     ) async throws -> String {
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -6400,12 +6228,13 @@ final class MCPServerViewModel: ObservableObject {
                 content: content,
                 overwrite: false,
                 addToSelection: false,
+                lookupRootScope: lookupRootScope,
                 mutationRootMappings: mutationRootMappings
             )
             return resolvedPath
         }
 
-        let roots = await promptVM.workspaceFileContextStore.rootRefs(scope: .allLoaded)
+        let roots = await promptVM.workspaceFileContextStore.rootRefs(scope: lookupRootScope)
         let isUnderRoot = roots.contains { root in
             resolvedPath == root.standardizedFullPath || StandardizedPath.isDescendant(resolvedPath, of: root.standardizedFullPath)
         }
@@ -6416,6 +6245,7 @@ final class MCPServerViewModel: ObservableObject {
                 content: content,
                 overwrite: false,
                 addToSelection: false,
+                lookupRootScope: lookupRootScope,
                 mutationRootMappings: mutationRootMappings
             )
             return resolvedPath

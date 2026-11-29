@@ -169,6 +169,9 @@ BUILD_CACHE_ENV_KEYS = (
     "ONLY_ACTIVE_ARCH",
     "OTHER_SWIFT_FLAGS",
     "REPOPROMPT_ENABLE_SENTRY",
+    "REPOPROMPT_REMOTE_NETWORKING_PATH",
+    "REPOPROMPT_IROH_LOCAL_ARTIFACT",
+    "REPOPROMPT_IROH_USE_LOCAL_ARTIFACT",
     "SDKROOT",
     "SWIFT_EXEC",
     "SWIFTFLAGS",
@@ -1447,6 +1450,7 @@ class BuildCacheManager:
         if (
             not self.eligible(operation, args)
             or self.env.get("REPOPROMPT_DEV_BUILD_CACHE_DISABLE") == "1"
+            or any(job_env.get(key) for key in OperationRegistry.REMOTE_NETWORKING_ENV_KEYS)
             or not (self.repo_root / "Package.swift").is_file()
         ):
             return None
@@ -3984,6 +3988,11 @@ class OperationRegistry:
         "REPOPROMPT_SENTRY_UPLOAD_WAIT",
         "SENTRY_URL",
     ]
+    REMOTE_NETWORKING_ENV_KEYS = [
+        "REPOPROMPT_REMOTE_NETWORKING_PATH",
+        "REPOPROMPT_IROH_LOCAL_ARTIFACT",
+        "REPOPROMPT_IROH_USE_LOCAL_ARTIFACT",
+    ]
     PASSTHROUGH_ENV_KEYS = sorted(
         set(
             SIGNING_ENV_KEYS
@@ -3993,6 +4002,7 @@ class OperationRegistry:
             + TEST_ENV_KEYS
             + CONDUCTOR_ENV_KEYS
             + TELEMETRY_ENV_KEYS
+            + REMOTE_NETWORKING_ENV_KEYS
         )
     )
 
@@ -5167,31 +5177,6 @@ class DaemonState:
                 global_heavy_slot = self._acquire_global_heavy_slot(job.ticket)
                 if global_heavy_slot is None:
                     return
-            if job.operation == "swift-build":
-                iroh_fetch = (
-                    self.paths.repo_root
-                    / "Packages"
-                    / "RepoPromptIrohTransport"
-                    / "Scripts"
-                    / "fetch-xcframework.sh"
-                )
-                if iroh_fetch.is_file():
-                    fetch_result = subprocess.run(
-                        [str(iroh_fetch)],
-                        cwd=str(self.paths.repo_root),
-                        env=env,
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
-                    fetch_output = (fetch_result.stdout or "") + (fetch_result.stderr or "")
-                    if fetch_output:
-                        with self.condition:
-                            self._append_system_line_locked(job, fetch_output)
-                    if fetch_result.returncode != 0:
-                        raise ConductorError(
-                            f"fetch-xcframework.sh failed with exit code {fetch_result.returncode}"
-                        )
             if job_builds_app_index(job.operation, job.args):
                 app_index_source_before = app_source_hashes(self.paths.repo_root)
                 with contextlib.suppress(FileNotFoundError):

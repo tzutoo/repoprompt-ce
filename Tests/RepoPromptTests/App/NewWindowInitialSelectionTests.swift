@@ -221,6 +221,99 @@ import XCTest
             }
         }
 
+        func testSavedHostVisitResumesLatestPresenterOnlyAfterExplicitFailedSaveRecovery() async throws {
+            let foreground = ComposeTabState(name: "Foreground")
+            let targetID = UUID()
+            let carrier = ComposeTabState(name: "Deferred saved visit", activeAgentSessionID: targetID)
+            var workspace = Fixture.model(id: Fixture.requestedID, name: "Saved visit workspace")
+            workspace.composeTabs = [foreground]
+            workspace.stashedTabs = [StashedTab(tab: carrier)]
+            workspace.activeComposeTabID = foreground.id
+            try await Fixture.run(seeds: [Fixture.model(id: Fixture.defaultID, name: "Default", isSystem: true), workspace]) { fixture in
+                try await AppDomainRuntimeComposition.shared.withRuntimeForTesting(fixture.runtime) {
+                    let manager = WindowStatesManager.shared
+                    let first = fixture.makeWindow(), latest = fixture.makeWindow()
+                    for window in [first, latest] {
+                        await window.workspaceManager.awaitInitialized()
+                        let result = await window.workspaceManager.requestWorkspaceSwitch(to: workspace, silent: true)
+                        XCTAssertTrue(result.didSwitch)
+                        window.agentModeViewModel.preparedSessionRuntimes = manager
+                        XCTAssertEqual(window.promptManager.activeComposeTabID, foreground.id)
+                    }
+                    let active = try XCTUnwrap(latest.workspaceManager.activeWorkspace)
+                    let file = try await AgentSessionDataService.shared.saveAgentSession(AgentSession(
+                        id: targetID, workspaceID: workspace.id, composeTabID: carrier.id, name: carrier.name,
+                        items: [AgentChatItemPersist(from: AgentChatItem(kind: .assistant, text: "Original durable transcript", sequenceIndex: 0))]
+                    ), for: active)
+                    manager.beginPreparedOversightPreparation(targetID)
+                    var holdingPreparation = true
+                    @MainActor func releasePreparation() {
+                        if holdingPreparation {
+                            holdingPreparation = false
+                            manager.endPreparedOversightPreparation(targetID)
+                        }
+                    }
+                    defer { releasePreparation() }
+                    let writer = try await manager.prepareSavedOversightTarget(targetID, isStillAuthorized: { true }).get()
+                    let host = try XCTUnwrap(writer.scope.executableHost)
+                    let parent = UUID()
+                    do {
+                        let firstVisit = await first.navigateAgentDeepLinkTab(carrier.id, sessionID: targetID, workspaceID: workspace.id)
+                        XCTAssertEqual(firstVisit, .blockedByActiveDifferentSession)
+                        XCTAssertTrue(writer.scope.executableHost === host)
+                        XCTAssertFalse(writer.scope.isRetiring, "A visit cannot retire an admitted preparation")
+                        XCTAssertNil(first.agentModeViewModel.sessions[carrier.id])
+                        try FileManager.default.removeItem(at: file)
+                        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+                        writer.session.organizationalParentID = parent
+                        writer.session.isDirty = true
+                        releasePreparation()
+                        try await AsyncTestWait.waitUntil("saved host drain reached retained failure") {
+                            if case .retained? = writer.scope.retainedDrain?.outcome { return true }
+                            return false
+                        }
+                        let drain = try XCTUnwrap(writer.scope.retainedDrain)
+                        XCTAssertFalse(host.route.isClosing)
+                        XCTAssertFalse(writer.scope.hasReleasedWriterClaims)
+                        let secondVisit = await latest.navigateAgentDeepLinkTab(carrier.id, sessionID: targetID, workspaceID: workspace.id)
+                        XCTAssertEqual(secondVisit, .blockedByActiveDifferentSession)
+                        XCTAssertTrue(writer.scope.retainedDrain === drain)
+                        XCTAssertEqual(first.promptManager.activeComposeTabID, foreground.id)
+                        XCTAssertEqual(latest.promptManager.activeComposeTabID, foreground.id)
+                        XCTAssertNil(latest.agentModeViewModel.sessions[carrier.id])
+                        try FileManager.default.removeItem(at: file)
+                        let warningID = WindowStatesManager.agentHostRecoveryWarningPrefix + drain.recoveryID.uuidString
+                        await manager.retryRetainedAgentHostDrain(warningID: warningID)
+                        try await AsyncTestWait.waitUntil("latest deferred visit attaches the durable transcript") {
+                            latest.promptManager.activeComposeTabID == carrier.id
+                                && latest.agentModeViewModel.sessions[carrier.id]?.permitsBoundOperationAndSave == true
+                        }
+                        XCTAssertEqual(first.promptManager.activeComposeTabID, foreground.id)
+                        XCTAssertNil(first.agentModeViewModel.sessions[carrier.id])
+                        let reattached = try XCTUnwrap(latest.agentModeViewModel.sessions[carrier.id])
+                        XCTAssertFalse(reattached === writer.session)
+                        XCTAssertEqual(reattached.activeAgentSessionID, targetID)
+                        XCTAssertEqual(reattached.organizationalParentID, parent)
+                        XCTAssertNil(reattached.activeRunOwnership)
+                        XCTAssertTrue(writer.scope.hasReleasedWriterClaims)
+                        XCTAssertTrue(host.route.isClosing)
+                        let saved = try await AgentSessionDataService.shared.loadAgentSession(id: targetID, for: active)
+                        XCTAssertEqual(saved?.organizationalParentID, parent)
+                        XCTAssertEqual(drain.outcome, .released)
+                    } catch {
+                        releasePreparation()
+                        if (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                            try? FileManager.default.removeItem(at: file)
+                        }
+                        let drain = host.beginFinalShutdown()
+                        drain.attemptRecovery()
+                        _ = await drain.wait(until: .now.advanced(by: .seconds(5)))
+                        throw error
+                    }
+                }
+            }
+        }
+
         // MARK: Off-main catalog preparation and its new suspension boundary
 
         func testInitialCatalogSurvivesRepeatedLocalWitnessChangesWithStaleLegacyIndex() async throws {
@@ -1488,6 +1581,72 @@ import XCTest
 
         // MARK: 6. Queued restore after startup
 
+        func testWorkspaceColorsRestoreAcrossThirtyFiveWindows() async throws {
+            let colors = WorkspaceColor.allCases.map { Optional($0.rawValue) } + [nil, "future-color"]
+            let coloredSeeds = colors.enumerated().map { index, color in
+                let suffix = String(format: "%012d", index + 100)
+                let id = UUID(uuidString: "C0100000-0000-0000-0000-" + suffix)!
+                var model = Fixture.model(id: id, name: "Color fixture \(index)")
+                model.color = color
+                return model
+            }
+            let seeds = Fixture.standardSeeds.filter(\.isSystemWorkspace) + coloredSeeds
+            let targets = coloredSeeds + coloredSeeds + [coloredSeeds[0], coloredSeeds[6], coloredSeeds[13]]
+            XCTAssertEqual(targets.count, 35)
+            try await Fixture.run(seeds: seeds) { f in
+                let restores = targets.map { target in
+                    let window = f.makeWindow()
+                    let completion = Signal("workspace color restore for window \(window.windowID)")
+                    window.applyWindowRestoreEntry(f.restoreEntry(for: target.id, window: window)) {
+                        completion.fire()
+                    }
+                    return (window, completion, target)
+                }
+                for (window, completion, target) in restores {
+                    try await f.wait(completion)
+                    try await f.acknowledgeWindowObservers(window)
+                    let resolved = Signal("coherent workspace color for window \(window.windowID)")
+                    if window.workspaceSticker.state.workspaceID != target.id {
+                        window.setWindowTitleResolutionDidCompleteHandlerForTesting {
+                            if window.workspaceSticker.state.workspaceID == target.id { resolved.fire() }
+                        }
+                        defer { window.setWindowTitleResolutionDidCompleteHandlerForTesting(nil) }
+                        try await f.wait(resolved)
+                    }
+                    XCTAssertEqual(window.workspaceManager.activeWorkspaceID, target.id)
+                    XCTAssertEqual(window.workspaceManager.activeWorkspace?.color, target.color)
+                    XCTAssertEqual(window.workspaceSticker.state, .init(workspaceID: target.id, color: target.workspaceColor))
+                    XCTAssertTrue(window.displayedWindowTitle.contains(target.name))
+                }
+                let (writer, _, edited) = try XCTUnwrap(restores.first)
+                let saved = Signal("workspace color saved")
+                let changes = NotificationCenter.default.publisher(for: .workspaceListDidChange)
+                    .filter { $0.userInfo?["managerID"] is UUID }
+                    .first().sink { _ in saved.fire() }
+                defer { changes.cancel() }
+                writer.workspaceManager.setWorkspaceColor(edited, color: .blue)
+                try await f.wait(saved)
+                for (window, _, target) in restores {
+                    try await f.awaitCaughtUpWithCatalogBaseline(window)
+                    let expected = target.id == edited.id ? WorkspaceColor.blue : target.workspaceColor
+                    let resolved = Signal("workspace color after peer save for window \(window.windowID)")
+                    if window.workspaceSticker.state.color != expected {
+                        window.setWindowTitleResolutionDidCompleteHandlerForTesting {
+                            if window.workspaceSticker.state.color == expected { resolved.fire() }
+                        }
+                        defer { window.setWindowTitleResolutionDidCompleteHandlerForTesting(nil) }
+                        try await f.wait(resolved)
+                    }
+                    XCTAssertEqual(window.workspaceSticker.state, .init(workspaceID: target.id, color: expected))
+                }
+                for target in coloredSeeds {
+                    let document = try Data(contentsOf: f.workspaceURL(for: target))
+                    let persisted = try JSONDecoder().decode(WorkspaceModel.self, from: document)
+                    XCTAssertEqual(persisted.color, target.id == edited.id ? "blue" : target.color)
+                }
+            }
+        }
+
         func testQueuedRestoreWaitsForAcceptedCatalogAfterInitializationWithRecoveryTwinInStaleIndex() async throws {
             var recovery = Fixture.model(id: Fixture.namesakeID, name: "Z requested")
             recovery.consolidatedIntoWorkspaceID = Fixture.requestedID
@@ -2678,6 +2837,41 @@ import XCTest
             }
         }
 
+        func testDeletedWorkspaceFolderLeavesChooserAndStaleRowCannotOpenIt() async throws {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Chooser-root-\(UUID())")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            var project = Fixture.model(id: UUID(), name: "Temporary project saved to the library")
+            project.repoPaths = [folder.path]
+            project.isSavedWorkspace = true
+
+            try await Fixture.run(seeds: Fixture.standardSeeds + [project]) { f in
+                let (window, manager, chooser, _) = await f.makeWindowWithHeldInitialProjection()
+                window.restartDomainWorkspaceProjectionForTesting()
+                try await f.awaitCaughtUpWithCatalogBaseline(window)
+                await manager.awaitWorkspaceOpeningAvailabilityForTesting()
+                let query = WorkspaceChooserQuery.expanded(collection: .saved, searchText: project.name)
+                XCTAssertEqual(try chooser.consume(query).orderedIDs, [project.id])
+                let staleRow = try XCTUnwrap(manager.workspace(withID: project.id))
+                let currentSelection = manager.activeWorkspaceID
+
+                try FileManager.default.removeItem(at: folder)
+                let result = await manager.openWorkspaceFromLibrary(staleRow)
+                let message = try XCTUnwrap(WorkspaceOpeningAvailability.foldersUnavailable.errorDescription)
+                XCTAssertEqual(result, .blocked(message))
+                await manager.awaitWorkspaceOpeningAvailabilityForTesting()
+                XCTAssertEqual(manager.activeWorkspaceID, currentSelection)
+                XCTAssertFalse(manager.isSwitchingWorkspace)
+                XCTAssertEqual(try chooser.consume(query).orderedIDs, [])
+                XCTAssertNotNil(manager.workspace(withID: project.id), "The saved workspace remains available for recovery")
+
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                manager.refreshWorkspaceOpeningAvailability()
+                await manager.awaitWorkspaceOpeningAvailabilityForTesting()
+                XCTAssertEqual(try chooser.consume(query).orderedIDs, [project.id])
+            }
+        }
+
         func testOffscreenLandingLayoutsInvalidateFromLoadingToAcceptedRows() async throws {
             for layout in [WorkspaceLandingView.LayoutStyle.compact, .expanded] {
                 try await Fixture.run { f in
@@ -2731,8 +2925,13 @@ import XCTest
         func testActualResultsQueriesPreserveIncompleteWarningEvenWithNoVisibleRows() async throws {
             let temporaryID = try XCTUnwrap(UUID(uuidString: "F0000000-0000-0000-0000-000000000005"))
             let hiddenID = try XCTUnwrap(UUID(uuidString: "F0000000-0000-0000-0000-000000000006"))
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Chooser-results-\(UUID())")
+            let folder = directory.appendingPathComponent("Folder-Path")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
             var saved = Fixture.model(id: Fixture.aardvarkID, name: "Z Alpha saved")
-            saved.repoPaths = ["/isolated/Folder-Path"]
+            saved.repoPaths = [folder.path]
+            saved.isSavedWorkspace = true
             saved.lastUsed = Date(timeIntervalSince1970: 100)
             var temporary = Fixture.model(id: temporaryID, name: "Temporary project")
             temporary.isSavedWorkspace = false
@@ -2748,6 +2947,7 @@ import XCTest
                 let receipt = try XCTUnwrap(try manager.applyDomainWorkspaceCatalog(
                     snapshot, projection: .full(f.decoded(snapshot)), preferredActiveWorkspaceID: nil, rootMapPolicy: .decodedModels
                 ).receipt)
+                await manager.awaitWorkspaceOpeningAvailabilityForTesting()
                 let failure = try XCTUnwrap(receipt.completeness.failure)
                 let cases: [(WorkspaceChooserQuery, [UUID], String)] = [
                     (.compact(maxRecent: 1), [Fixture.aardvarkID], ""),
@@ -2956,7 +3156,9 @@ import XCTest
                     unavailable: [Fixture.aardvarkID]
                 )
                 let (r13, c13, refresh13) = try accept(missingAardvark)
-                XCTAssertEqual(c13, c12, "retained last-complete rows and stamp")
+                XCTAssertEqual(c13.workspaces, c12.workspaces, "retain known members for recovery")
+                XCTAssertEqual(c13.source, c12.source)
+                XCTAssertFalse(c13.selectableWorkspaces.contains { $0.id == Fixture.aardvarkID })
                 XCTAssertTrue(manager.workspaces.contains { $0.id == Fixture.aardvarkID }, "unknown decode is not removal")
                 let failure13 = try XCTUnwrap(r13.completeness.failure)
                 XCTAssertEqual(refresh13, .failed(failure13))
@@ -3246,10 +3448,11 @@ import XCTest
                 guard case let .ready(previous, _) = acceptedChooser,
                       case let .ready(rows, .failed(failure)) = manager.workspaceChooserPresentation
                 else { return XCTFail("last complete rows must remain degraded") }
-                XCTAssertEqual(rows, previous)
+                XCTAssertEqual(rows.workspaces, previous.workspaces)
+                XCTAssertEqual(rows.source, previous.source)
                 for query in [WorkspaceChooserQuery.compact(maxRecent: 5), .expanded(collection: .saved, searchText: "")] {
                     let value = try chooser.consume(query)
-                    XCTAssertTrue(value.orderedIDs.contains(retained.id))
+                    XCTAssertFalse(value.orderedIDs.contains(retained.id))
                     XCTAssertEqual(value.failureID, failure.id)
                 }
                 let beforeRetry = attempts
@@ -5896,7 +6099,12 @@ import XCTest
             alphaLow.lastUsed = Date(timeIntervalSince1970: 1_780_000_010)
             alphaHigh.lastUsed = alphaLow.lastUsed
             beta.lastUsed = alphaLow.lastUsed
-            beta.repoPaths = ["/isolated/CaseNeedle"]
+            let parent = FileManager.default.temporaryDirectory.appendingPathComponent("Chooser-search-\(UUID())")
+            let folder = parent.appendingPathComponent("CaseNeedle")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: parent) }
+            beta.repoPaths = [folder.path]
+            beta.isSavedWorkspace = true
             var hidden = Fixture.model(id: UUID(), name: "Hidden")
             hidden.isHiddenInMenus = true
             hidden.lastUsed = Date(timeIntervalSince1970: 1_780_000_050)
@@ -5908,6 +6116,7 @@ import XCTest
                 let (window, manager, chooser, _) = await f.makeWindowWithHeldInitialProjection()
                 window.restartDomainWorkspaceProjectionForTesting()
                 try await f.awaitCaughtUpWithCatalogBaseline(window)
+                await manager.awaitWorkspaceOpeningAvailabilityForTesting()
                 let saved = WorkspaceChooserQuery.expanded(collection: .saved, searchText: "")
                 let temp = WorkspaceChooserQuery.expanded(collection: .temporary, searchText: "")
                 let ranked = [newest.id, alphaLow.id, alphaHigh.id, beta.id]
@@ -5965,7 +6174,7 @@ import XCTest
                     let failure = try XCTUnwrap(receipt.completeness.failure)
                     let saved = WorkspaceChooserQuery.expanded(collection: .saved, searchText: "")
                     let compact = WorkspaceChooserQuery.compact(maxRecent: 10)
-                    let expected = retainsComplete ? [Fixture.aardvarkID, Fixture.requestedID] : [Fixture.aardvarkID, introduced.id]
+                    let expected = retainsComplete ? [Fixture.aardvarkID] : [Fixture.aardvarkID, introduced.id]
                     let before = try chooser.consume(saved)
                     XCTAssertEqual(before.orderedIDs, expected)
                     XCTAssertEqual(before.failureID, failure.id)
@@ -5992,10 +6201,13 @@ import XCTest
                     let c = try XCTUnwrap(manager.workspaces.firstIndex { $0.id == introduced.id })
                     manager.workspaces[c].currentPromptText = "local edit to partial row"
                     manager.workspaces.removeAll { $0.id == Fixture.aardvarkID }
-                    let remaining = retainsComplete ? [Fixture.requestedID] : [introduced.id]
+                    let remaining = retainsComplete ? [] : [introduced.id]
+                    if case let .ready(catalog, _) = manager.workspaceChooserPresentation {
+                        XCTAssertEqual(catalog.workspaces.contains { $0.id == Fixture.requestedID }, retainsComplete)
+                    }
                     for query in [saved, compact] {
                         let consumed = try chooser.consume(query)
-                        XCTAssertEqual(consumed.orderedIDs, remaining, "remove only touched ID; preserve absent untouched retained row")
+                        XCTAssertEqual(consumed.orderedIDs, remaining, "a local removal leaves only available, accepted rows")
                         XCTAssertEqual(consumed.source, before.source)
                         XCTAssertEqual(consumed.failure, failure)
                     }
@@ -6092,6 +6304,9 @@ import XCTest
                 XCTAssertEqual(restored.activeAgentSessionID, sessionID)
                 XCTAssertTrue(restored.qualifiedRestorationReadiness.isAuthoritative)
                 XCTAssertEqual(owner.agentModeViewModel.ownerValidatedSessionIndex[sessionID]?.tabID, target.id)
+                let ownerHost = owner.agentModeViewModel.runtimeHost
+                XCTAssertTrue(ownerHost.scope.sessions[target.id] === restored)
+                XCTAssertFalse(mirror.agentModeViewModel.runtimeHost === ownerHost)
                 XCTAssertNotEqual(mirror.workspaceManager.activeWorkspaceID, selected.id)
                 XCTAssertEqual(mirror.workspaceManager.workspace(withID: selected.id)?.composeTabs.last?.isPinned, true)
                 let originalMirrorVersion = mirror.workspaceManager.debugStateVersionForWorkspace(selected.id)
@@ -6112,15 +6327,17 @@ import XCTest
                     let record = try XCTUnwrap(catalog.workspaces.first { $0.document.workspaceID == selected.id })
                     let canonical = try JSONDecoder().decode(WorkspaceModel.self, from: record.document.documentBytes)
                     let disk = try JSONDecoder().decode(WorkspaceModel.self, from: Data(contentsOf: record.document.fileURL))
-                    for workspace in try [canonical, disk, XCTUnwrap(owner.workspaceManager.workspace(withID: selected.id)), XCTUnwrap(mirror.workspaceManager.workspace(withID: selected.id))] {
-                        XCTAssertEqual(workspace.composeTabs.contains { $0.id == target.id }, !archived)
-                        XCTAssertEqual(workspace.stashedTabs.contains { $0.tab.id == target.id }, archived)
+                    let ownerProjection = try XCTUnwrap(owner.workspaceManager.workspace(withID: selected.id))
+                    let mirrorProjection = try XCTUnwrap(mirror.workspaceManager.workspace(withID: selected.id))
+                    for (source, workspace) in [("canonical", canonical), ("disk", disk), ("owner", ownerProjection), ("mirror", mirrorProjection)] {
+                        XCTAssertEqual(workspace.composeTabs.contains { $0.id == target.id }, !archived, source)
+                        XCTAssertEqual(workspace.stashedTabs.contains { $0.tab.id == target.id }, archived, source)
                         let carrier = try XCTUnwrap(
                             workspace.composeTabs.first { $0.id == target.id }
                                 ?? workspace.stashedTabs.first { $0.tab.id == target.id }?.tab
                         )
-                        XCTAssertFalse(carrier.isPinned)
-                        XCTAssertEqual(carrier.activeAgentSessionID, sessionID)
+                        XCTAssertFalse(carrier.isPinned, source)
+                        XCTAssertEqual(carrier.activeAgentSessionID, sessionID, source)
                     }
                     XCTAssertEqual(organizer.state(of: sessionID)?.isArchived, archived)
                     XCTAssertEqual(
@@ -6188,23 +6405,41 @@ import XCTest
                     await manager.awaitInitialized()
                     await manager.awaitInitialWorkspaceActivationCompletion()
                     try await f.awaitCaughtUpWithCatalogBaseline(window)
+                    let workspace = try XCTUnwrap(manager.workspace(withID: Fixture.aardvarkID))
+                    let vm = window.agentModeViewModel
                     if inactiveLiveSession {
-                        XCTAssertNotEqual(manager.activeWorkspaceID, Fixture.aardvarkID)
-                        let session = AgentTabSession(tabID: target.id)
-                        window.agentModeViewModel.test_installLiveSession(session)
-                        _ = try XCTUnwrap(window.agentModeViewModel.test_installPersistentSessionBinding(
-                            sessionID: sessionID, on: session
-                        ))
+                        let payload = AgentSession(
+                            id: sessionID, workspaceID: workspace.id, composeTabID: target.id, name: target.name,
+                            autoWakeOnOversightUpdates: false
+                        )
+                        _ = try await AgentSessionDataService.shared.saveAgentSession(payload, for: workspace)
+                    }
+                    let opened = await manager.requestWorkspaceSwitch(to: workspace, silent: true)
+                    XCTAssertTrue(opened.didSwitch)
+                    let adopted = await vm.awaitWorkspaceRuntimeAdoption(expectedWorkspaceID: workspace.id)
+                    let host = try XCTUnwrap(adopted ? vm.runtimeHost : nil)
+                    f.ownAgentHostForCleanup(host)
+                    if inactiveLiveSession {
+                        let session = await vm.ensureSessionReady(tabID: target.id, reconnectActiveProviders: false, expectedWorkspaceID: workspace.id)
+                        XCTAssertEqual(session.activeAgentSessionID, sessionID)
+                        XCTAssertTrue(session.permitsBoundOperationAndSave)
                         XCTAssertFalse(session.runState.isActive, "An idle live owner still needs protection during workspace teardown")
-                        XCTAssertTrue(try window.agentModeViewModel.authoritativeLiveSession(for: sessionID) === session)
+                        let other = try XCTUnwrap(manager.workspace(withID: Fixture.requestedID))
+                        let switched = await manager.requestWorkspaceSwitch(to: other, saveState: false, silent: true)
+                        XCTAssertTrue(switched.didSwitch)
+                        let otherReady = await vm.awaitWorkspaceRuntimeAdoption(expectedWorkspaceID: other.id)
+                        XCTAssertTrue(otherReady)
+                        XCTAssertNotEqual(manager.activeWorkspaceID, Fixture.aardvarkID)
+                        XCTAssertFalse(host === vm.runtimeHost)
+                        XCTAssertTrue(host.scope.sessions[target.id] === session)
+                        XCTAssertFalse(host.scope.presentation.hasPresenter(for: session))
                     } else {
-                        manager.activeWorkspace = manager.workspace(withID: Fixture.aardvarkID)
                         XCTAssertNotEqual(
                             manager.activeWorkspace?.activeComposeTabID,
                             target.id,
                             "Every cold pin in the owned workspace is protected, not only the selected tab"
                         )
-                        XCTAssertNil(try window.agentModeViewModel.authoritativeLiveSession(for: sessionID))
+                        XCTAssertNil(try vm.authoritativeLiveSession(for: sessionID))
                     }
                     let originalVersion = manager.debugStateVersionForWorkspace(Fixture.aardvarkID)
                     let before = await f.runtime.workspaceStore.snapshot()
@@ -6271,11 +6506,15 @@ import XCTest
                     let row = try XCTUnwrap(catalog.workspaces.first { $0.id == Fixture.aardvarkID })
                     XCTAssertEqual(row.repoPaths, expectedRoots)
                     XCTAssertEqual(row.composeTabs.first, protectedTab)
+                    await manager.awaitWorkspaceOpeningAvailabilityForTesting()
                     for query in [WorkspaceChooserQuery.compact(maxRecent: 10), .expanded(collection: .saved, searchText: "")] {
-                        XCTAssertEqual(try chooser.consume(query).orderedIDs, [Fixture.aardvarkID, Fixture.requestedID])
+                        XCTAssertEqual(
+                            try chooser.consume(query).orderedIDs,
+                            policy == .snapshotMetadata ? [Fixture.aardvarkID, Fixture.requestedID] : [Fixture.requestedID]
+                        )
                     }
                     let pathMatch = try chooser.consume(.expanded(collection: .saved, searchText: " cached-overlay "))
-                    XCTAssertEqual(pathMatch.orderedIDs, policy == .snapshotMetadata ? [] : [Fixture.aardvarkID])
+                    XCTAssertEqual(pathMatch.orderedIDs, [])
                 }
             }
         }
@@ -6313,7 +6552,7 @@ import XCTest
                 ).rejection, .fullProjectionRequired, "metadata cannot repair an import baseline")
                 for query in [saved, compact] {
                     let consumed = try chooser.consume(query)
-                    XCTAssertEqual(consumed.orderedIDs, before.orderedIDs)
+                    XCTAssertEqual(consumed.orderedIDs, [Fixture.requestedID])
                     XCTAssertEqual(consumed.source, before.source)
                     XCTAssertEqual(consumed.failureID, failure.id)
                 }
@@ -7356,6 +7595,15 @@ import XCTest
             let gate = Gate()
             gates.append(gate)
             return gate
+        }
+
+        func ownAgentHostForCleanup(_ host: AgentSessionRuntimeHost) {
+            ownedJoins.append {
+                guard !host.scope.hasReleasedWriterClaims else { return }
+                let drain = host.beginAuthorizedRetirement()
+                let result = await drain.wait(until: .now.advanced(by: .seconds(5)))
+                XCTAssertEqual(result, .released)
+            }
         }
 
         func startOwned<Value>(_ operation: @escaping @MainActor () async -> Value) -> Task<Value, Never> {

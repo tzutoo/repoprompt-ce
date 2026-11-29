@@ -53,8 +53,6 @@ final class AgentSessionLinkExecutionRuntime {
 
     var pendingSelfCompactEffects: [UUID: SelfCompactEffect] = [:]
     var pendingSendEffects: [UUID: PendingSendEffect] = [:]
-    /// Provider producers join separately from terminal-save effects to avoid a terminal cycle.
-    var pendingManagedInputEffects: [UUID: PendingSendEffect] = [:]
     var pendingStopEffects: [UUID: PendingSendEffect] = [:]
     let routeID: Int
     let commands: Commands
@@ -63,8 +61,6 @@ final class AgentSessionLinkExecutionRuntime {
     weak var codexCoordinator: CodexAgentModeCoordinator?
     /// Required host-owned drain probe. Absence blocks terminal dispatch.
     var activeMCPToolProbe: (@MainActor (UUID) -> Bool)?
-    /// Display labels are optional and never participate in authority or receipt qualification.
-    var displayProps: (@MainActor (DomainAgentSessionLinkEndpointIdentity) -> AgentMonitorPillProps?)?
 
     init(scope: AgentSessionRuntimeStore.Scope, routeID: Int, commands: Commands, diagnostics: any AgentSessionLinkCatalogEventSink) {
         self.scope = scope
@@ -131,6 +127,22 @@ final class AgentSessionLinkExecutionRuntime {
               agentSessionLinkObserverEndpoint(tabID: endpoint.tabID) == endpoint
         else { return nil }
         return try? writer.admitCommand().get()
+    }
+
+    func publishMonitorProjection(
+        _ props: AgentMonitorPillProps, to endpoint: DomainAgentSessionLinkEndpointIdentity
+    ) {
+        guard let scope, props.endpoint == endpoint,
+              agentSessionLinkObserverEndpoint(tabID: endpoint.tabID) == endpoint,
+              let session = scope.sessions[endpoint.tabID],
+              scope.presentation.storeMonitorProjection(props, for: endpoint)
+        else { return }
+        scope.presentation.oversightProjectionChanged(session)
+    }
+
+    func prepareForLinkActivation(_ endpoint: DomainAgentSessionLinkEndpointIdentity) async {
+        guard admit(endpoint: endpoint) != nil else { return }
+        await codexCoordinator?.awaitCodexComputerUseRetirement(for: endpoint.tabID)
     }
 
     func hasCurrentRunCatalogRouteTokenInCurrentMCPServer(_ token: AgentSessionLinkRunCatalogRouteToken, tabID: UUID) -> Bool {

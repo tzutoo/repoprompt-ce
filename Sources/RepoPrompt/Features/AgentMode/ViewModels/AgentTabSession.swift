@@ -508,7 +508,7 @@ final class AgentTabSession: ObservableObject {
 
     /// Runtime-only: an execution-worktree change this session requested for itself from its own
     /// live turn, applied at that turn's completed terminal boundary and then continued
-    /// automatically. Owned by `AgentModeViewModel+SelfWorktreeRelocation`.
+    /// automatically. Owned by `AgentSessionWorktreeRuntime`.
     var pendingSelfWorktreeRelocation: AgentSelfWorktreeRelocation? {
         didSet {
             if oldValue != pendingSelfWorktreeRelocation {
@@ -997,6 +997,7 @@ final class AgentTabSession: ObservableObject {
     /// below (`installRunID`, `clearRunID(ifCurrent:)`) or the
     /// host-authoritative `AgentModeProcessRunIdentity.clearProcessRunID(for:)`.
     let runLifecycle = AgentRunAttemptLifecycle()
+    var linkStartedAttempt: AgentSessionLinkExecutionRuntime.LinkStartedAttempt?
 
     var runID: UUID? {
         runLifecycle.currentRunID
@@ -1239,6 +1240,7 @@ final class AgentTabSession: ObservableObject {
     }
 
     var providerCleanupHandle: ProviderConversationCleanupHandle?
+    var subscriptionAccountBinding: AgentSessionSubscriptionBinding = .legacy
     var providerTokenUsageByTurn: [AgentTokenUsagePersist] = []
     var automationTurnAudit: [AgentAutomationTurnAudit] = []
 
@@ -1676,7 +1678,7 @@ final class AgentTabSession: ObservableObject {
     // In-memory authority for this chat, never written to AgentSession persistence. Runtime
     // reconnects and ownership transitions may reuse it; session shutdown and explicit off revoke it.
     var codexComputerUseArmingRequestID: UUID?
-    var pendingCodexComputerUseActivation: AgentModeViewModel.CodexComputerUseActivation?
+    var pendingCodexComputerUseActivation: CodexComputerUseActivation?
     var codexControllerFeatureState: CodexControllerFeatureState?
     var isCodexComputerUseArmed: Bool {
         pendingCodexComputerUseActivation != nil
@@ -1730,9 +1732,11 @@ final class AgentTabSession: ObservableObject {
         runLifecycle.lastTerminalPublicationResult
     }
 
-    var runAttemptTerminalResources: AgentRunAttemptTerminalResources? {
-        runLifecycle.terminalResources
-    }
+    #if DEBUG
+        var runAttemptTerminalResources: AgentRunAttemptTerminalResources? {
+            runLifecycle.test_terminalResources
+        }
+    #endif
 
     /// Handoff payload (injected into provider-facing text on first user send).
     /// Cleared only after the provider accepts the turn.
@@ -1755,7 +1759,7 @@ final class AgentTabSession: ObservableObject {
     /// Session-owned self-compaction state. No restored attempt is executable.
     var selfCompactState = AgentSelfCompactState() {
         didSet {
-            if oldValue != selfCompactState { isDirty = true }
+            if oldValue != selfCompactState, !subscriptionAccountBinding.blocksProviderOperations { isDirty = true }
             // Only correlated native/ACP completion enters the verified note boundary.
             if let active = selfCompactState.active, active.phase == .awaitingNoteBoundary,
                active.compactTurnSucceeded == true, active.acpCompletionUnverified != true
@@ -1881,6 +1885,7 @@ final class AgentTabSession: ObservableObject {
     }
 
     var persistedLoadTask: Task<Void, Never>?
+    var activePersistedLoadID: UUID?
     var lastActivityAt: Date = .init()
     var lastUserMessageAt: Date?
     var lastCommandOutputSaveAt: Date?
@@ -2137,11 +2142,52 @@ final class AgentTabSession: ObservableObject {
     /// Persisted handoff recovery remains its own blocker after payload restoration succeeds.
     var operationAdmissionFailureMessage: String? {
         if isAwaitingWorkspaceAdoption { return Self.loadingAdmissionFailureMessage }
+        if subscriptionAccountBinding.blocksProviderOperations { return AgentSessionSubscriptionBinding.notRunnableMessage }
         return restorationAdmissionFailureMessage ?? pendingHandoff.executionLocationFailure
+    }
+
+    enum LocalConversationOrigin: Equatable {
+        case unbound
+        case foregroundDraft
+        case createdBinding
+    }
+
+    private var unboundConversationOrigin: LocalConversationOrigin?
+
+    /// New Session opens a draft that the first accepted input binds in place.
+    var isUnsentForegroundComposer: Bool {
+        unboundConversationOrigin == .foregroundDraft
+    }
+
+    func initializeUnboundConversation(isForegroundDraft: Bool = false) {
+        precondition(currentRestorationBindingToken == nil)
+        unboundConversationOrigin = isForegroundDraft ? .foregroundDraft : .unbound
+        hasLoadedPersistedState = true
+    }
+
+    /// Creation provenance for the current binding survives the first configured save.
+    var localConversationOrigin: LocalConversationOrigin? {
+        switch qualifiedRestorationReadiness {
+        case .unbound: unboundConversationOrigin
+        case .creating, .authoritative(_, .freshBindingDurablyCreated): .createdBinding
+        case .pending, .interrupted, .authoritative, .terminal: nil
+        }
+    }
+
+    var isComposerStartPending: Bool {
+        guard let receipt = composerStartCancellation else { return false }
+        return !receipt.isWithdrawn && !receipt.isFinalized
     }
 
     var creationState: AgentSessionRestorationReadiness.CreationState? {
         qualifiedRestorationReadiness.creationState
+    }
+
+    @Published var activeCreationSaveOwnerID: UUID?
+
+    var isSavingInitialConfiguration: Bool {
+        guard let activeCreationSaveOwnerID else { return false }
+        return creationState?.ownerID == activeCreationSaveOwnerID
     }
 
     var creationConfigurationStamp: Data? {
@@ -2264,6 +2310,20 @@ final class AgentTabSession: ObservableObject {
         guard !qualifiedRestorationReadiness.isCreating,
               let current = currentRestorationBindingToken else { return }
         restorationReadiness = .terminal(current, failure)
+    }
+
+    func recordRestorationInterrupted() {
+        guard !bindingTransitionInProgress,
+              case let .pending(current) = qualifiedRestorationReadiness else { return }
+        restorationReadiness = .interrupted(current)
+    }
+
+    func resetInterruptedRestorationToPending() {
+        guard !bindingTransitionInProgress,
+              case let .interrupted(token) = qualifiedRestorationReadiness,
+              let current = currentRestorationBindingToken,
+              current == token else { return }
+        restorationReadiness = .pending(current)
     }
 
     func finishPersistentBindingTransition(generation: UInt64) {
