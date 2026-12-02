@@ -96,22 +96,35 @@ enum AppSavedAgentSessionExecution {
     }
 
     static func resolve(
-        _ sessionID: UUID, domain: MCPDomainRuntime,
+        _ sessionID: UUID, domain: MCPDomainRuntime, workspaceID: UUID? = nil,
         isStillAuthorized: @MainActor () -> Bool
     ) async throws -> Lookup {
-        try await resolve(sessionID, store: domain.workspaceStore, isStillAuthorized: isStillAuthorized)
+        try await resolve(sessionID, store: domain.workspaceStore, workspaceID: workspaceID, isStillAuthorized: isStillAuthorized)
     }
 
+    /// A caller with an already-proven workspace can resolve within it. The unscoped
+    /// lookup still requires a complete catalog before it can rule out duplicate targets.
     static func resolve(
-        _ sessionID: UUID, store: DomainWorkspaceStore,
+        _ sessionID: UUID, store: DomainWorkspaceStore, workspaceID: UUID? = nil,
         isStillAuthorized: @MainActor () -> Bool
     ) async throws -> Lookup {
-        let snapshot = await store.snapshot()
-        guard snapshot.isBootstrapped, snapshot.unavailableWorkspaceIDs.isEmpty,
-              !Task.isCancelled, isStillAuthorized() else { throw AgentSavedSessionTargetLoader.Failure.changed }
-        let workspaces = try snapshot.workspaces.filter { $0.health != .removed }.map {
-            try JSONDecoder().decode(WorkspaceModel.self, from: $0.document.documentBytes)
+        let snapshots: [DomainWorkspaceSnapshot]
+        let catalogRevision: UInt64?
+        if let workspaceID {
+            guard let exact = await store.canonicalWorkspaceSnapshot(workspaceID), exact.health.acceptsMutations else {
+                throw AgentSavedSessionTargetLoader.Failure.changed
+            }
+            snapshots = [exact]
+            catalogRevision = nil
+        } else {
+            let catalog = await store.snapshot()
+            guard catalog.isBootstrapped else { throw AgentSavedSessionTargetLoader.Failure.changed }
+            guard catalog.unavailableWorkspaceIDs.isEmpty else { throw AgentSavedSessionTargetLoader.Failure.catalogIncomplete }
+            snapshots = catalog.workspaces.filter { $0.health != .removed }
+            catalogRevision = catalog.catalogRevision
         }
+        guard !Task.isCancelled, isStillAuthorized() else { throw AgentSavedSessionTargetLoader.Failure.changed }
+        let workspaces = try snapshots.map { try JSONDecoder().decode(WorkspaceModel.self, from: $0.document.documentBytes) }
         func workspace(_ id: UUID) -> WorkspaceModel? {
             workspaces.first { $0.id == id }
         }
@@ -123,9 +136,14 @@ enum AppSavedAgentSessionExecution {
             isCurrent: { _ in isStillAuthorized() }
         ).get()
         let validate: (Target) async -> Bool = { candidate in
-            let latest = await store.snapshot()
-            guard latest.catalogRevision == snapshot.catalogRevision, latest.unavailableWorkspaceIDs.isEmpty,
+            if let catalogRevision {
+                let latest = await store.snapshot()
+                guard latest.catalogRevision == catalogRevision, latest.unavailableWorkspaceIDs.isEmpty else { return false }
+            }
+            guard let original = snapshots.first(where: { $0.document.workspaceID == candidate.workspace.id }),
                   let current = await store.canonicalWorkspaceSnapshot(candidate.workspace.id), current.health != .removed,
+                  current.document.fileURL == original.document.fileURL,
+                  workspaceID == nil || current.health.acceptsMutations,
                   let decoded = try? JSONDecoder().decode(WorkspaceModel.self, from: current.document.documentBytes) else { return false }
             return candidate.carrier(in: decoded) != nil
         }
@@ -319,11 +337,17 @@ extension AgentSessionRuntimeHost {
         perf: any AgentModePerfRecording, diagnostics: any AgentSessionLinkCatalogEventSink
     ) throws {
         let links = try installCanonicalLinkExecution(skillCatalog: AgentSkillCatalog(), perfRecorder: perf, diagnostics: diagnostics)
+        scope.mcp.installRunRoute(id: routeID, bindings: route.runRouteBindings)
         let enable: AgentRunExecutionContracts.MCPServerEnabler = { [route] in await route.ensureHostProviderTransport() }
         installCodexRuntime(codexCoordinator, routeID: routeID, approvalStore: .shared, links: links, mcpServerEnabler: enable, modelRouterSettingsStore: settings)
         let input = makeCanonicalInputEnvironment()
+        let hostCapabilities = makeClaudeCapabilities(links: links, inputEnvironmentForSession: input, sessionTitle: sessionTitle)
         claudeCoordinator.installHostCapabilities(
-            makeClaudeCapabilities(links: links, inputEnvironmentForSession: input, sessionTitle: sessionTitle),
+            hostCapabilities,
+            providerBindingService: providerBindingService
+        )
+        piCoordinator.installHostCapabilities(
+            hostCapabilities,
             providerBindingService: providerBindingService
         )
         let tools = route.toolExecutionRuntime

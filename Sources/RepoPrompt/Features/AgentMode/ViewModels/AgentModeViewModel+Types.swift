@@ -48,6 +48,9 @@ struct AgentSidebarRenderedActiveRow: Identifiable {
 }
 
 extension AgentModeViewModel {
+    /// Source-compatibility alias for the per-tab runtime session.
+    typealias TabSession = AgentTabSession
+
     enum UserTurnSubmissionResult: Equatable {
         case submitted
         case blocked(message: String)
@@ -332,7 +335,7 @@ extension AgentModeViewModel {
 
     enum MCPSessionCreationKind {
         case mcpControlled
-        case oversightLane(creatorSessionID: UUID)
+        case oversightLane(creatorSessionID: UUID, workflow: AgentWorkflowDefinition? = nil)
         case human
 
         /// User-visible top-level creation retains a published identity on partial failure.

@@ -66,6 +66,7 @@ extension AgentModeViewModel {
         creatorSessionID: UUID,
         sessionName: String?,
         selection: AgentSessionLanePolicy.RoleSelection,
+        workflow: AgentWorkflowDefinition? = nil,
         expectedWorkspaceID: UUID
     ) async throws -> MCPOversightLaneCreationOutcome {
         guard workspaceManager?.activeWorkspaceID == expectedWorkspaceID,
@@ -83,7 +84,7 @@ extension AgentModeViewModel {
         defer { DelegationSpawnAdmission.finish(spawnAdmission) }
         return try await createTopLevelSessionWithoutActivation(
             creatorSessionID: creatorSessionID, sessionName: sessionName, selection: selection,
-            expectedWorkspaceID: expectedWorkspaceID, creationKind: .oversightLane(creatorSessionID: creatorSessionID),
+            expectedWorkspaceID: expectedWorkspaceID, creationKind: .oversightLane(creatorSessionID: creatorSessionID, workflow: workflow),
             spawnAdmission: spawnAdmission
         )
     }
@@ -224,7 +225,7 @@ extension AgentModeViewModel {
                 selections: selection.modelParameterSelections,
                 creationHandle: target.creationHandle
             )
-            guard mcpOversightLaneSelectionMatches(selection, session: session)
+            guard AgentSessionLanePolicy.matches(selection, session: session)
             else {
                 failSessionCreation(target.creationHandle, message: "This lane's initial model selection could not be configured.")
                 return incomplete
@@ -256,26 +257,6 @@ extension AgentModeViewModel {
         guard case let .authoritative(bindingToken, .freshBindingDurablyCreated) = session.restorationReadiness
         else { return incomplete }
         return .created(sessionID: sessionID, tabID: target.tabID, bindingToken: bindingToken)
-    }
-
-    private func mcpOversightLaneSelectionMatches(
-        _ selection: AgentSessionLanePolicy.RoleSelection,
-        session: TabSession
-    ) -> Bool {
-        guard session.selectedAgent.rawValue == selection.agentRaw,
-              selection.reasoningEffortRaw.map({ session.selectedReasoningEffortRaw == $0 }) ?? true
-        else { return false }
-        if session.selectedAgent == .codexExec {
-            let requested = CodexModelSpecifier(raw: selection.modelRaw)
-            let installed = CodexModelSpecifier(raw: session.selectedModelRaw)
-            return requested.baseModel == installed.baseModel
-                && requested.serviceTier == installed.serviceTier
-        }
-        if session.selectedAgent.usesClaudeNativeRuntime {
-            return ClaudeModelSpecifier(raw: selection.modelRaw).baseModel
-                == ClaudeModelSpecifier(raw: session.selectedModelRaw).baseModel
-        }
-        return session.selectedModelRaw == selection.modelRaw
     }
 
     /// Exact-incarnation read for cap and retirement checks; a stale endpoint never inherits a

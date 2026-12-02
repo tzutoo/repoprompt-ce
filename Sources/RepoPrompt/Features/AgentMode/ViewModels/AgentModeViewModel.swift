@@ -2268,6 +2268,7 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
         let host = runtimeHost
         host.scope.installDetachedNotificationSink(routeID: host.routeID)
         for (tabID, session) in sessions where previous[tabID] !== session {
+            let workspaceOwner = sessionIndexOwner
             let sink = AgentSessionPresentationRuntime.Sink(
                 activityChanged: { [weak self] session, isActive in
                     guard let self, sessions[session.tabID] === session else { return }
@@ -2388,7 +2389,16 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
                           !hasDetachedClosingPresentation, !hasPreparedForWindowClose else { return }
                     publishSessionSave(session, receipt: receipt, canonicalItemCount: count)
                 },
-                isAvailable: { [weak self] in self != nil }
+                isAvailable: { [weak self, weak host, weak session] in
+                    guard let self, let host, let session, runtimeHost === host,
+                          !hasDetachedClosingPresentation,
+                          host.scope.sessions[tabID] === session else { return false }
+                    guard let activation = host.workspaceActivation else { return true }
+                    guard let workspaceOwner, workspaceOwner.workspaceID == activation.key.owner.workspaceID else { return false }
+                    return !hasPreparedForWindowClose && sessionIndexStore.isOwnerCurrent(workspaceOwner)
+                        && activation.owns(scope: host.scope, route: host.route)
+                },
+                admitsNewWork: { [weak self] in self?.hasPreparedForWindowClose == false }
             )
             let identity = ObjectIdentifier(session)
             if let activation = host.workspaceActivation, let sessionID = session.activeAgentSessionID {
@@ -3881,9 +3891,10 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
     /// No activation is published until consent and asynchronous eligibility both succeed.
     func armComputerUseForLocalUser(
         session: TabSession,
+        inputIsCurrent: @MainActor () -> Bool = { true },
         confirmOptIn: (() async -> Bool)? = nil
     ) async -> String? {
-        guard sessions[session.tabID] === session, currentTabID == session.tabID,
+        guard inputIsCurrent(), sessions[session.tabID] === session, currentTabID == session.tabID,
               computerUseComposerProps(session: session).isVisible else { return CodexComputerUseWorkflow.ineligibleMessage }
         if session.isCodexComputerUseArmed {
             return nil
@@ -3891,9 +3902,15 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
         guard session.codexComputerUseArmingRequestID == nil, !session.runState.isActive else {
             return "Wait for the current Codex operation to finish before enabling Computer Use."
         }
+        let host = runtimeHost
+        let presentation = host.scope.presentation
+        guard let attachment = runPresentationAttachments[ObjectIdentifier(session)],
+              presentation.admissionAttachment(for: session) == attachment else { return CodexComputerUseWorkflow.ineligibleMessage }
         let requestID = UUID()
         let binding = session.persistentSessionBindingIdentity
         let generation = session.bindingTransitionGeneration
+        let bindingToken = session.currentRestorationBindingToken
+        let focusGeneration = sessionActivationGeneration
         session.codexComputerUseArmingRequestID = requestID
         requestUIRefresh(tabID: session.tabID, urgent: true)
         defer {
@@ -3902,13 +3919,19 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
             }
             requestUIRefresh(tabID: session.tabID, urgent: true)
         }
-        func stillCurrent() -> Bool {
-            !Task.isCancelled && sessions[session.tabID] === session && currentTabID == session.tabID
-                && session.codexComputerUseArmingRequestID == requestID
-                && session.persistentSessionBindingIdentity == binding && session.bindingTransitionGeneration == generation
+        func originIsCurrent() -> Bool {
+            inputIsCurrent() && presentation.admissionAttachment(for: session) == attachment
+                && !Task.isCancelled && runtimeHost === host && !host.scope.isRetiring
+                && (host.workspaceActivation == nil || !isAwaitingWorkspaceAdoption)
+                && sessions[session.tabID] === session && currentTabID == session.tabID
+                && sessionActivationGeneration == focusGeneration && session.codexComputerUseArmingRequestID == requestID
                 && computerUseComposerProps(session: session).isVisible
         }
-        let runtimeMessage = await codexCoordinator.computerUseRuntimeRequirementMessage()
+        func stillCurrent() -> Bool {
+            originIsCurrent() && session.persistentSessionBindingIdentity == binding && session.bindingTransitionGeneration == generation
+        }
+        let coordinator = host.codexCoordinator
+        let runtimeMessage = await coordinator.computerUseRuntimeRequirementMessage()
         guard stillCurrent() else { return CodexComputerUseWorkflow.ineligibleMessage }
         if let runtimeMessage { return runtimeMessage }
         if !CodexComputerUseWorkflow.isEnabled {
@@ -3931,16 +3954,17 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
         guard ensureSessionBoundToTab(session, onCreated: { creation = $0 }) != nil else {
             return CodexComputerUseWorkflow.ineligibleMessage
         }
-        let armedBindingToken = session.currentRestorationBindingToken
+        // The request may adopt the binding it just created, never a replacement presenter.
+        let armedBindingToken = creation?.bindingToken ?? bindingToken
         if let creation, await !commitConfiguredSessionCreation(handle: creation) {
             return "This session could not be saved before enabling Computer Use. Retry Saving first."
         }
-        guard !Task.isCancelled, sessions[session.tabID] === session, currentTabID == session.tabID,
-              session.codexComputerUseArmingRequestID == requestID,
-              session.currentRestorationBindingToken == armedBindingToken,
-              session.operationAdmissionFailureMessage == nil else { return CodexComputerUseWorkflow.ineligibleMessage }
+        func canCommitActivation() -> Bool {
+            originIsCurrent() && session.currentRestorationBindingToken == armedBindingToken && session.operationAdmissionFailureMessage == nil
+        }
+        guard canCommitActivation() else { return CodexComputerUseWorkflow.ineligibleMessage }
         do {
-            try await codexCoordinator.armCodexComputerUse(session: session, requestID: requestID)
+            try await coordinator.armCodexComputerUse(session: session, requestID: requestID, requestIsCurrent: canCommitActivation)
             return nil
         } catch { return error.localizedDescription }
     }
@@ -4207,6 +4231,9 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
         return workspaces.flatMap { workspace in
             workspace.composeTabs.compactMap { tab in
                 let sessionID = tab.activeAgentSessionID
+                if let sessionID, runtimeSessionStore.hasLaneArchiveClaim(
+                    .init(workspaceID: workspace.id, tabID: tab.id, sessionID: sessionID)
+                ) { return nil }
                 if let sessionID, workspaceManager?.hasActiveProvisionalAgentSession(workspaceID: workspace.id, sessionID: sessionID) == true {
                     // A projection observed during first-save cannot repair an unpublished row
                     // after the initiating admission rolls it back.
@@ -9663,7 +9690,7 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
                 guard hydrated === publishedFreshSession.session,
                       freshSessionCreationIsCurrent(publishedFreshSession)
                 else { throw MCPError.invalidParams("The fresh Agent session binding changed during hydration.") }
-                if case let .oversightLane(creatorSessionID) = creationKind {
+                if case let .oversightLane(creatorSessionID, _) = creationKind {
                     // Set provenance before configuration can dirty or save this fresh session.
                     hydrated.createdByOverseerSessionID = creatorSessionID
                 }
@@ -9898,6 +9925,9 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
                 removePendingUIRefresh(for: creation.session.tabID)
             }
         }
+        if case let .oversightLane(_, workflow) = creationKind {
+            try AgentWorkflowAvailability.require(workflow, routeToolSupport: runtimeHost.effectiveWorkflowRouteToolSupport)
+        }
         let admissionResult = try await promptManager.createDurableBackgroundAgentSessionTab(
             name: name,
             sessionID: sessionID,
@@ -9943,21 +9973,8 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
                 freshSession: capturedFreshSession
             )
         case let .rejected(receipt, reason), let .recoveryRequired(_, receipt, reason, _):
-            let retainedAdmission: AgentSessionLaneAdmissionFailure.RetainedAdmission?
-            if case let .recoveryRequired(identity, _, _, recovery) = admissionResult {
-                let recoveryValue: AgentSessionLaneAdmissionFailure.RetainedAdmission.Recovery = switch recovery {
-                case .recovered: .recovered
-                case .alreadyRecovered: .alreadyRecovered
-                case .localOnly: .localOnly
-                case .ownershipChanged: .ownershipChanged
-                case .retryablePartial: .retryablePartial
-                case let .failed(category): .failed(category.rawValue)
-                case let .blockedManual(category): .blockedManual(category.rawValue)
-                }
-                retainedAdmission = .init(identity: identity, recovery: recoveryValue)
-            } else {
-                retainedAdmission = nil
-            }
+            let failure = AgentSessionLaneAdmissionFailure(result: admissionResult)
+            let retainedAdmission = failure?.retainedAdmission
             let retainedLifecycleIdentity = retainedAdmission.map {
                 AgentSessionLifecycleAuthority.Identity(
                     workspaceID: $0.identity.workspaceID,
@@ -9982,17 +9999,7 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
                 workspaceSaveResult: receipt.outcome.diagnosticCategory,
                 reason: reason.rawValue
             ))
-            if creationKind.retainsPublishedSession {
-                throw AgentSessionLaneAdmissionFailure(
-                    reason: reason.rawValue,
-                    saveResult: receipt.outcome.diagnosticCategory,
-                    category: receipt.outcome.normalizedFailureCategory?.rawValue ?? "none",
-                    domainDiagnostic: receipt.outcome.domainDiagnostic,
-                    domainErrorCode: receipt.outcome.domainErrorCode?.rawValue,
-                    workingCommitted: receipt.outcome.workingCommitted || receipt.commitEvidence != .none,
-                    retainedAdmission: retainedAdmission
-                )
-            }
+            if creationKind.retainsPublishedSession, let failure { throw failure }
             if retainedAdmission != nil, Task.isCancelled {
                 throw CancellationError()
             }
@@ -13346,26 +13353,11 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
         }
     }
 
-    nonisolated static func rebuildEphemeralToolResultPayloadMap(
-        from items: [AgentChatItem],
-        context: AgentToolResultProcessingContext? = nil,
-        diagnosticContext: String? = nil
-    ) -> [UUID: String] {
-        AgentSessionTranscriptBuilder.rebuildEphemeralToolResultPayloadMap(from: items, context: context, diagnosticContext: diagnosticContext)
-    }
-
-    static func makeDerivedTranscriptSyncState(
-        for session: TabSession,
-        projectionProtection: AgentTranscriptProjectionProtection
-    ) -> DerivedTranscriptSyncState {
-        AgentSessionTranscriptRuntime.syncState(for: session, projectionProtection: projectionProtection)
-    }
-
     private func markDerivedTranscriptSynchronized(
         for session: TabSession,
         projectionProtection: AgentTranscriptProjectionProtection
     ) {
-        session.derivedTranscriptSyncState = Self.makeDerivedTranscriptSyncState(
+        session.derivedTranscriptSyncState = AgentSessionTranscriptRuntime.syncState(
             for: session,
             projectionProtection: projectionProtection
         )
@@ -15573,7 +15565,7 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
            invocation.command == .computerUse,
            !CodexComputerUseWorkflow.isOffCommand(argumentsText: invocation.argumentsText)
         {
-            if let message = await armComputerUseForLocalUser(session: session) {
+            if let message = await armComputerUseForLocalUser(session: session, inputIsCurrent: { claim.ownsInput(to: session) }) {
                 return .blocked(message: message)
             }
             guard claim.ownsInput(to: session) else {
@@ -15725,6 +15717,11 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
             return .blocked(message: unavailableAgentMessage(for: session.selectedAgent))
         }
         let workflow = session.selectedWorkflow
+        if let workflow, resolvedNativeSlashCommand(in: trimmedText, session: session) == nil,
+           case let .unavailable(reason) = effectiveWorkflowAvailability(for: workflow, session: session)
+        {
+            return .blocked(message: reason.message)
+        }
         if let nativeSlashCommand = resolvedNativeSlashCommand(in: trimmedText, session: session),
            let validationFailure = validateNativeSlashCommandUsage(
                nativeSlashCommand,
@@ -15994,6 +15991,10 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
             guard let invocation = input.resolvedSlashSkillInvocations(in: trimmedText, agentKind: session.selectedAgent).first else { return nil }
             return invocation.definition.asBubbleWorkflowDefinition()
         }()
+
+        if let activeWorkflow, case let .unavailable(reason) = AgentWorkflowAvailability.current(
+            activeWorkflow, routeToolSupport: (originatingHost ?? runtimeHost).effectiveWorkflowRouteToolSupport, sessionPolicy: session.workflowSessionPolicy
+        ) { return .blocked(message: reason.message) }
 
         // An unloaded payload may restore a pending switch. Its composer remains untouched until
         // hydration and actual input admission finish.
@@ -16503,6 +16504,9 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
         preparedTaggedInput: String? = nil,
         scheduledProviderSwitchSubmission: ((Task<UserTurnSubmissionResult, Never>) -> Void)? = nil
     ) -> UserTurnSubmissionResult {
+        if let activeWorkflow, case let .unavailable(reason) = AgentWorkflowAvailability.current(
+            activeWorkflow, routeToolSupport: (providerSwitchClaim?.canonicalHost ?? runtimeHost).effectiveWorkflowRouteToolSupport, sessionPolicy: session.workflowSessionPolicy
+        ) { return .blocked(message: reason.message) }
         guard repromptedText == nil || (isLocalComposerInput && managedTurn == nil) else { return .blocked(message: "Re-prompt is local composer input only.") }
         let trimmedText = repromptedText ?? originalText
         let canonicalHost = providerSwitchClaim?.canonicalHost
@@ -17482,6 +17486,9 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
                     return .blocked(message: message)
                 }
                 if let activeWorkflow {
+                    if case let .unavailable(reason) = effectiveWorkflowAvailability(for: activeWorkflow, session: session) {
+                        return .blocked(message: reason.message)
+                    }
                     let includeBuiltInCleanupGuidance = GlobalSettingsStore.shared.showBuiltInWorkflowCleanupGuidance()
                     switch CodexAgentModeCoordinator.composeGoalObjective(
                         rawObjective: objective,

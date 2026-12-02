@@ -242,6 +242,10 @@ protocol AgentSessionLinkEndpointHost: AnyObject {
     /// Count independent compose-tab bindings without hydration.
     func agentSessionLinkBindingCount(sessionID: UUID) -> Int
 
+    func agentSessionLinkRetirementBindingIsUnique(endpoint: DomainAgentSessionLinkEndpointIdentity) -> Bool
+    func agentSessionLinkHasBlockingLiveLaneDescendants(endpoint: DomainAgentSessionLinkEndpointIdentity) -> Bool
+    func agentSessionLinkHasBlockingPersistedLaneDescendants(endpoint: DomainAgentSessionLinkEndpointIdentity) async -> Bool
+
     /// Fence workspace activation while an exact lane retirement may stash its binding.
     func agentSessionLinkClaimLaneRetirement(endpoint: DomainAgentSessionLinkEndpointIdentity) -> UUID?
     func agentSessionLinkReleaseLaneRetirement(endpoint: DomainAgentSessionLinkEndpointIdentity, claimID: UUID)
@@ -251,7 +255,18 @@ protocol AgentSessionLinkEndpointHost: AnyObject {
         workspaceID: UUID,
         creatorSessionID: UUID,
         sessionName: String?,
-        selection: AgentSessionLanePolicy.RoleSelection
+        selection: AgentSessionLanePolicy.RoleSelection,
+        workflow: AgentWorkflowDefinition?
+    ) async throws -> AgentSessionLaneHostCreationOutcome
+
+    func agentSessionLinkCreateLane(
+        destinationWindowID: Int,
+        workspaceID: UUID,
+        creatorSessionID: UUID,
+        sessionName: String?,
+        selection: AgentSessionLanePolicy.RoleSelection,
+        workflow: AgentWorkflowDefinition?,
+        authorizesPublication: @escaping @MainActor () async -> Bool
     ) async throws -> AgentSessionLaneHostCreationOutcome
 
     /// `commit: false` runs the full non-mutating retirement preflight (required flush, stash
@@ -509,6 +524,10 @@ protocol AgentSessionLinkEndpointHost: AnyObject {
         target: DomainAgentSessionLinkEndpointIdentity
     ) -> AgentSessionLinkSendLiveness
 
+    /// Checks the exact target's workflow eligibility before changing its pending send.
+    func agentSessionLinkAdmitsWorkflow(_ workflow: AgentWorkflowDefinition, for candidate: AgentSessionLinkEndpointCandidate) -> Bool
+    func agentSessionLinkStartStopFence(for candidate: AgentSessionLinkEndpointCandidate) -> AgentRunStartStopFence?
+
     /// Runs the whole cross-session send transaction on the target's MainActor.
     ///
     /// The host owns every step that must not be split across an actor hop: readiness admission, the
@@ -516,8 +535,6 @@ protocol AgentSessionLinkEndpointHost: AnyObject {
     /// dispatch. Returning a value outcome keeps the bridge free of view-model types.
     ///
     /// - Parameter liveness: host-backed probe re-read at every fence the transaction crosses.
-    func agentSessionLinkStartStopFence(for candidate: AgentSessionLinkEndpointCandidate) -> AgentRunStartStopFence?
-
     func agentSessionLinkPerformSend(
         to candidate: AgentSessionLinkEndpointCandidate,
         request: AgentSessionLinkSendRequest,
@@ -626,6 +643,18 @@ extension AgentSessionLinkEndpointHost {
         agentSessionLinkCandidates(includeLocation: true)
     }
 
+    func agentSessionLinkRetirementBindingIsUnique(endpoint: DomainAgentSessionLinkEndpointIdentity) -> Bool {
+        agentSessionLinkBindingCount(sessionID: endpoint.sessionID) == 1
+    }
+
+    func agentSessionLinkHasBlockingLiveLaneDescendants(endpoint: DomainAgentSessionLinkEndpointIdentity) -> Bool {
+        agentSessionLinkHasActiveChildSessions(parentSessionID: endpoint.sessionID)
+    }
+
+    func agentSessionLinkHasBlockingPersistedLaneDescendants(endpoint: DomainAgentSessionLinkEndpointIdentity) async -> Bool {
+        await agentSessionLinkHasPersistedActiveChildSessions(parentSessionID: endpoint.sessionID)
+    }
+
     func agentSessionLinkClaimLaneRetirement(endpoint _: DomainAgentSessionLinkEndpointIdentity) -> UUID? {
         nil
     }
@@ -634,9 +663,23 @@ extension AgentSessionLinkEndpointHost {
 
     func agentSessionLinkCreateLane(
         destinationWindowID _: Int, workspaceID _: UUID, creatorSessionID _: UUID,
-        sessionName _: String?, selection _: AgentSessionLanePolicy.RoleSelection
+        sessionName _: String?, selection _: AgentSessionLanePolicy.RoleSelection,
+        workflow _: AgentWorkflowDefinition? = nil
     ) async throws -> AgentSessionLaneHostCreationOutcome {
         throw AgentSessionLaneHostUnavailable.unavailable
+    }
+
+    func agentSessionLinkCreateLane(
+        destinationWindowID: Int, workspaceID: UUID, creatorSessionID: UUID,
+        sessionName: String?, selection: AgentSessionLanePolicy.RoleSelection,
+        workflow: AgentWorkflowDefinition?,
+        authorizesPublication: @escaping @MainActor () async -> Bool
+    ) async throws -> AgentSessionLaneHostCreationOutcome {
+        guard await authorizesPublication() else { throw AgentSessionLaneHostUnavailable.unavailable }
+        return try await agentSessionLinkCreateLane(
+            destinationWindowID: destinationWindowID, workspaceID: workspaceID, creatorSessionID: creatorSessionID,
+            sessionName: sessionName, selection: selection, workflow: workflow
+        )
     }
 
     func agentSessionLinkRetireLane(
@@ -699,6 +742,10 @@ extension AgentSessionLinkEndpointHost {
     ) async {}
 
     func agentSessionLinkForgetDeletedSubagent(_: UUID) {}
+
+    func agentSessionLinkAdmitsWorkflow(_ workflow: AgentWorkflowDefinition, for _: AgentSessionLinkEndpointCandidate) -> Bool {
+        workflow.builtInWorkflow == nil
+    }
 
     func agentSessionLinkStartStopFence(for _: AgentSessionLinkEndpointCandidate) -> AgentRunStartStopFence? {
         // A host without a live session cannot admit a queued send; reject before enqueuing.
@@ -1285,6 +1332,17 @@ final class AgentSessionLinkRuntimeBridge {
         // cached membership in the existing coalesced UI-only lane, never the authoritative lane.
         requestMonitorProjectionRefresh(forExactObserverEndpoints: creatorNames.liveEndpoints.intersection(menuCatalog?.endpoints ?? []))
         notifyCandidateAvailabilityChanged()
+    }
+
+    /// Titles already belong to the observation snapshot. Reuse its exact publication chain so
+    /// the next passive batch can name the lane without rewriting any existing transcript row.
+    func noteCanonicalOversightTitlesChanged(_ endpoints: Set<DomainAgentSessionLinkEndpointIdentity>) {
+        guard !isFrozenForTermination, let host else { return }
+        for endpoint in endpoints {
+            guard let chain = chains[endpoint.sessionID], chain.endpoint == endpoint,
+                  let candidate = host.agentSessionLinkCandidate(for: endpoint, includeLocation: false) else { continue }
+            publishTargetSnapshot(endpoint: endpoint, originatingChain: chain, lookup: .resolved(candidate))
+        }
     }
 
     private func settleCreatorNames(_ candidates: [AgentSessionLinkEndpointCandidate]) {
@@ -4511,9 +4569,9 @@ final class AgentSessionLinkRuntimeBridge {
         reason: DomainAgentSessionLinkRevocationReason = .bindingChanged
     ) async {
         guard let host else { return }
-        let live = Set(host.agentSessionLinkCandidates().map(\.domainEndpoint))
-        let affected = knownObserverEndpoints.union(knownTargetEndpoints).union(localInputGenerations.keys).filter {
-            $0.windowID == windowID && $0.tabID == tabID && !live.contains($0)
+        let affected = knownObserverEndpoints.union(knownTargetEndpoints).union(localInputGenerations.keys).filter { endpoint in
+            endpoint.windowID == windowID && endpoint.tabID == tabID
+                && host.agentSessionLinkCandidate(for: endpoint, includeLocation: false)?.domainEndpoint != endpoint
         }
         guard !affected.isEmpty else {
             // Still a lifecycle fact even with no grant to revoke — that is exactly the shape a
@@ -7977,6 +8035,9 @@ final class AgentSessionLinkRuntimeBridge {
         guard let startStopFence = host.agentSessionLinkStartStopFence(for: target.candidate) else {
             return .send(.blocked(.endpointStopFence))
         }
+        if let workflow, !host.agentSessionLinkAdmitsWorkflow(workflow, for: target.candidate) {
+            return .send(.blocked(.workflowUnavailable))
+        }
         let entry = AgentSessionLinkPendingSend(
             revision: UUID(),
             reference: reference,
@@ -8259,7 +8320,7 @@ final class AgentSessionLinkRuntimeBridge {
                 // The target became busy or is still hydrating. Nothing was mutated, so the entry
                 // waits for the next accepted readiness publication rather than retrying on a timer.
                 park(.targetReadiness, failure: failure)
-            case .persistenceFailed, .persistenceIndeterminate, .targetRestoreUnavailable, .targetCreationIncomplete,
+            case .workflowUnavailable, .persistenceFailed, .persistenceIndeterminate, .targetRestoreUnavailable, .targetCreationIncomplete,
                  .providerHandoverDoesNotFit, .providerHandoverNeedsReview, .targetSubscriptionReadOnly:
                 // Terminal for this entry. `persistence_failed` is retryable by the caller, but only
                 // by explicitly queuing again — never by a background loop over failing storage.
@@ -8875,14 +8936,23 @@ final class AgentSessionLinkRuntimeBridge {
                 ) == selection else { return .refused(.modelUnavailable) }
             }
         } catch { return .refused(.modelUnavailable) }
+        let workflow = request.workflowReference?.resolved()
+        if request.workflowReference != nil, workflow == nil { return .refused(.workflowUnavailable) }
         do {
             creation = try await host.agentSessionLinkCreateLane(
                 destinationWindowID: destinationWindowID,
                 workspaceID: workspaceID,
                 creatorSessionID: observerEndpoint.sessionID,
                 sessionName: request.sessionName,
-                selection: selection
+                selection: selection, workflow: workflow,
+                authorizesPublication: { [weak self] in
+                    await self?.laneCreationCallerIsCurrent(observerEndpoint, basis: callerBasis) == true
+                }
             )
+        } catch let reason as AgentWorkflowAvailability.Reason {
+            var receipt = AgentSessionLaneCreateReceipt.refused(.workflowUnavailable)
+            receipt.refusalDetail = reason.message
+            return receipt
         } catch is AgentSessionLaneHostUnavailable {
             return .refused(.hostUnavailable)
         } catch let failure as AgentSessionLaneSpawnAdmissionFailure {
@@ -9106,14 +9176,22 @@ final class AgentSessionLinkRuntimeBridge {
         guard let retirementClaim = host.agentSessionLinkClaimLaneRetirement(endpoint: endpoint) else {
             return .notRetired(sessionID: targetSessionID, reason: .laneInUse)
         }
-        defer { host.agentSessionLinkReleaseLaneRetirement(endpoint: endpoint, claimID: retirementClaim) }
-        guard host.agentSessionLinkBindingCount(sessionID: targetSessionID) == 1 else {
+        let preparedOwner = (host as? any PreparedAgentSessionRuntimeRegistry).flatMap { registry in
+            registry.hasPreparedRuntime(targetSessionID) ? registry : nil
+        }
+        // Unlinking the last relationship must not retire a saved host before the archive settles.
+        preparedOwner?.beginPreparedOversightPreparation(targetSessionID)
+        defer {
+            host.agentSessionLinkReleaseLaneRetirement(endpoint: endpoint, claimID: retirementClaim)
+            preparedOwner?.endPreparedOversightPreparation(targetSessionID)
+        }
+        guard host.agentSessionLinkRetirementBindingIsUnique(endpoint: endpoint) else {
             return .notRetired(sessionID: targetSessionID, reason: .laneInUseBindings)
         }
-        guard !host.agentSessionLinkHasActiveChildSessions(parentSessionID: targetSessionID) else {
+        guard !host.agentSessionLinkHasBlockingLiveLaneDescendants(endpoint: endpoint) else {
             return .notRetired(sessionID: targetSessionID, reason: .laneInUseChildren)
         }
-        guard await !(host.agentSessionLinkHasPersistedActiveChildSessions(parentSessionID: targetSessionID))
+        guard await !(host.agentSessionLinkHasBlockingPersistedLaneDescendants(endpoint: endpoint))
         else { return .notRetired(sessionID: targetSessionID, reason: .laneInUseDiskChild) }
         // Install the fence before the relationship snapshot. New Adds in either direction now
         // fail at preflight, reservation, activation and caller completion.
@@ -9137,10 +9215,10 @@ final class AgentSessionLinkRuntimeBridge {
                   !AgentSessionDeletionRegistry.shared.blocksNewOversight(sessionID: targetSessionID),
                   host.agentSessionLinkLaneProvenance(for: endpoint) == observerEndpoint.sessionID
             else { return false }
-            guard host.agentSessionLinkBindingCount(sessionID: targetSessionID) == 1 else {
+            guard host.agentSessionLinkRetirementBindingIsUnique(endpoint: endpoint) else {
                 return false
             }
-            guard !host.agentSessionLinkHasActiveChildSessions(parentSessionID: targetSessionID) else {
+            guard !host.agentSessionLinkHasBlockingLiveLaneDescendants(endpoint: endpoint) else {
                 return false
             }
             let live = host.agentSessionLinkCandidates(
@@ -9154,7 +9232,7 @@ final class AgentSessionLinkRuntimeBridge {
             endpoint: endpoint, commit: false, isStillRetirable: stillRetirable
         ) else { return .notRetired(sessionID: targetSessionID, reason: .laneBusy) }
         // The flush may have settled a stale persisted child header; rescan before unlinking.
-        guard await !(host.agentSessionLinkHasPersistedActiveChildSessions(parentSessionID: targetSessionID))
+        guard await !(host.agentSessionLinkHasBlockingPersistedLaneDescendants(endpoint: endpoint))
         else { return .notRetired(sessionID: targetSessionID, reason: .laneInUseDiskChild) }
         // Preflight's awaits kept the grant live: re-run the cheap fence immediately before unlink.
         guard !isFrozenForTermination else {
@@ -9185,7 +9263,7 @@ final class AgentSessionLinkRuntimeBridge {
         case .stopped: break
         }
         let remaining = await authority.relationshipInventories(forSessionID: targetSessionID)
-        guard await !(host.agentSessionLinkHasPersistedActiveChildSessions(parentSessionID: targetSessionID))
+        guard await !(host.agentSessionLinkHasBlockingPersistedLaneDescendants(endpoint: endpoint))
         else { return .unlinkedNotStashed(sessionID: targetSessionID) }
         guard !isFrozenForTermination, stillRetirable(),
               remaining.inbound.items.isEmpty,

@@ -737,7 +737,7 @@ struct AgentRunMCPToolService {
                 "clientName": metadata.clientName ?? "nil",
                 "windowID": metadata.windowID.map(String.init) ?? "nil",
                 "parentSourceTabID": parentSourceTabID?.uuidString ?? "nil",
-                "inheritWorktreeBindings": String(worktreeStartRequest.inheritParentWorktreeBindings),
+                "inheritWorktreeBindings": String(worktreeStartRequest.inheritsParentWorktreeBindings(for: .newSession)),
                 "workflowID": workflow?.id ?? "nil",
                 "workflowName": workflow?.displayName ?? "nil"
             ])
@@ -766,7 +766,7 @@ struct AgentRunMCPToolService {
                 "windowID": metadata.windowID.map(String.init) ?? "nil",
                 "parentSourceTabID": parentSourceTabID?.uuidString ?? "nil",
                 "parentSessionID": spawnParentSessionID?.uuidString ?? "nil",
-                "inheritWorktreeBindings": String(worktreeStartRequest.inheritParentWorktreeBindings),
+                "inheritWorktreeBindings": String(worktreeStartRequest.inheritsParentWorktreeBindings(for: .newSession)),
                 "requestedTabID": resolvedTabID?.uuidString ?? "nil"
             ])
         #endif
@@ -777,6 +777,15 @@ struct AgentRunMCPToolService {
             throw MCPError.invalidParams("agent_run.start was routed from an Agent Mode run, but RepoPrompt could not resolve its parent Agent session. Refusing to create an unparented run; reconnect the agent MCP client or retry after the source session is active.")
         }
 
+        func requireWorkflow(_ role: AgentModelCatalog.TaskLabelKind?) throws {
+            let existingParent = resolvedTabID.flatMap { agentModeVM.session(for: $0, createIfNeeded: false)?.parentSessionID }
+            if case let .unavailable(reason) = AgentWorkflowAvailability.current(
+                workflow, sessionPolicy: .init(taskLabelKind: role, isParented: spawnParentSessionID != nil || existingParent != nil, isMCPControlled: true)
+            ) { throw MCPError.invalidRequest(reason.message) }
+        }
+        try requireWorkflow(Self.taskLabelKindForRouterOwnedStart(
+            requestedModelID: normalizedString(args["model_id"]), defaultTaskLabel: Self.defaultTaskLabelForStart(resolvedTabID: resolvedTabID)
+        ))
         // Freeze the source before model validation or target creation. Later selection/worktree
         // mutations must not alter the child run's delegated review packaging.
         let oracleLaunchSource = try await resolveOracleReviewLaunchSource(metadata, targetWindow)
@@ -854,8 +863,6 @@ struct AgentRunMCPToolService {
         #endif
 
         let sessionName = normalizedString(args["session_name"])
-        let effectiveParentWorktreeInheritance = worktreeStartRequest.inheritParentWorktreeBindings
-            && !worktreeStartRequest.hasExplicitWorktreeArgs
         let usesRoutedParentSource = parentSourceTabID != nil
         // Main's resident activation fence is decided before any delegated spawn admission.
         if let residentActivationTarget {
@@ -873,6 +880,7 @@ struct AgentRunMCPToolService {
                 target: agentModeVM.delegationSpawnTarget(tabID: resolvedTabID, creatorSessionID: spawnParentSessionID)
             )
         defer { DelegationSpawnAdmission.finish(spawnAdmission) }
+        try requireWorkflow(selection.taskLabelKind)
         let target = try await agentModeVM.mcpResolveOrCreateSessionTarget(
             tabID: resolvedTabID,
             sessionID: nil,
@@ -881,7 +889,7 @@ struct AgentRunMCPToolService {
             parentSessionID: spawnParentSessionID,
             inheritWorktreeBindings: usesRoutedParentSource
                 ? false
-                : effectiveParentWorktreeInheritance,
+                : worktreeStartRequest.inheritsParentWorktreeBindings(for: resolvedTabID == nil ? .newSession : .existingSession),
             expectedWorkspaceID: workspace.id
         )
         guard let targetSessionID = target.sessionID else {
@@ -936,6 +944,9 @@ struct AgentRunMCPToolService {
             sessionID: UUID,
             bindings: [AgentSessionWorktreeBinding]
         )?
+        let effectiveParentWorktreeInheritance = worktreeStartRequest.inheritsParentWorktreeBindings(
+            for: target.creationHandle == nil ? .existingSession : .newSession
+        )
         do {
             try expiry.throwIfExpired()
             #if DEBUG
@@ -1083,7 +1094,7 @@ struct AgentRunMCPToolService {
                 "connectionID": metadata.connectionID?.uuidString ?? "nil",
                 "targetSessionID": target.sessionID?.uuidString ?? "nil",
                 "parentSessionID": spawnParentSessionID?.uuidString ?? "nil",
-                "inheritWorktreeBindings": String(worktreeStartRequest.inheritParentWorktreeBindings),
+                "inheritWorktreeBindings": String(effectiveParentWorktreeInheritance),
                 "taskLabel": selection.taskLabelKind?.rawValue ?? "nil",
                 "agent": selection.agentRaw ?? "nil",
                 "model": selection.modelRaw ?? "nil",
