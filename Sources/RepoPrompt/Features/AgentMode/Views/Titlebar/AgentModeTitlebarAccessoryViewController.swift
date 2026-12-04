@@ -269,8 +269,13 @@ final class AgentModeTitlebarAccessoryViewController: NSTitlebarAccessoryViewCon
         guard let hostingView else { return }
         hostingView.rootView = rootView
         // The accessory's width follows its content: compose and the sticker come and go with the
-        // sidebar, and the sticker also with the workspace.
-        hostingView.frame.size = hostingView.fittingSize
+        // sidebar, and the sticker also with the workspace. Preserve AppKit's titlebar-assigned
+        // height so the flipped accessory clip view stays vertically centered on updates.
+        let fittingSize = hostingView.fittingSize
+        hostingView.frame.size = NSSize(
+            width: fittingSize.width,
+            height: max(hostingView.frame.height, fittingSize.height)
+        )
     }
 
     private static func makeRootView(

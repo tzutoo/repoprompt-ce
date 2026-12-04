@@ -517,6 +517,66 @@ final class AgentChatTitlebarSafetyTests: XCTestCase {
         )
     }
 
+    func testTitlebarAccessoryUpdatePreservesTitlebarHeightAndNonNegativeSidebarTopInset() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.toolbar = NSToolbar(identifier: "AgentTitlebarAccessoryHeightTest")
+        window.toolbarStyle = .unified
+
+        let sticker = WorkspaceStickerModel()
+        let accessory = AgentModeTitlebarAccessoryViewController(
+            isSidebarCollapsed: false,
+            workspaceSticker: sticker,
+            onToggleSidebar: {},
+            onNewSession: {}
+        )
+        window.addTitlebarAccessoryViewController(accessory)
+        window.layoutIfNeeded()
+
+        let initialFrame = accessory.view.frame
+        let initialInWindow = accessory.view.convert(accessory.view.bounds, to: nil)
+
+        accessory.update(
+            isSidebarCollapsed: true,
+            workspaceSticker: sticker,
+            onToggleSidebar: {},
+            onNewSession: {}
+        )
+        window.layoutIfNeeded()
+
+        XCTAssertGreaterThan(accessory.view.frame.width, initialFrame.width)
+        XCTAssertEqual(accessory.view.frame.height, initialFrame.height, accuracy: 0.5)
+        XCTAssertEqual(
+            accessory.view.convert(accessory.view.bounds, to: nil).midY,
+            initialInWindow.midY,
+            accuracy: 0.5
+        )
+
+        accessory.update(
+            isSidebarCollapsed: false,
+            workspaceSticker: sticker,
+            onToggleSidebar: {},
+            onNewSession: {}
+        )
+        window.layoutIfNeeded()
+
+        XCTAssertEqual(accessory.view.frame.width, initialFrame.width, accuracy: 0.5)
+        XCTAssertEqual(accessory.view.frame.height, initialFrame.height, accuracy: 0.5)
+        XCTAssertEqual(
+            accessory.view.convert(accessory.view.bounds, to: nil).midY,
+            initialInWindow.midY,
+            accuracy: 0.5
+        )
+
+        for preset in FontScalePreset.allCases {
+            XCTAssertGreaterThanOrEqual(AgentSidebarMetrics(preset: preset).topInset, 0)
+        }
+    }
+
     func testSnapshotAndTargetValidationFailClosedAcrossLifecycleChanges() async throws {
         try await withFixture { fixture in
             let snapshot = try XCTUnwrap(fixture.window.agentChatTitleClusterMenuSnapshot())

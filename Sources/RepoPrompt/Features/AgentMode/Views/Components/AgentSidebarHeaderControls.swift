@@ -55,7 +55,12 @@ struct AgentSidebarMetrics {
     }
 
     var topInset: CGFloat {
-        titlebarToTabsGap - Self.titlebarSlackBelowButtons
+        if #available(macOS 26.0, *) {
+            // macOS 26's unified sidebar safe area sits tightly below the titlebar controls;
+            // subtracting pre-26 toolbar slack pulls the tab strip up into the titlebar buttons.
+            return titlebarToTabsGap
+        }
+        return max(0, titlebarToTabsGap - Self.titlebarSlackBelowButtons)
     }
 
     /// The first section header's own top padding counts toward the gap.
