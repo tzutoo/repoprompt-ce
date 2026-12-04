@@ -277,7 +277,7 @@ class WindowState: ObservableObject {
             guard oldValue != isClosing else { return }
             // Exact candidate lookup excludes this window only after the flag changes.
             AgentSessionLinkCandidateReadinessSignal.didChange()
-            if !isPreparedSessionOwner { WindowStatesManager.shared.schedulePreparedOversightCleanup() }
+            WindowStatesManager.shared.schedulePreparedOversightCleanup()
         }
     }
 
@@ -602,7 +602,7 @@ class WindowState: ObservableObject {
             AgentSessionLinkRuntimeBridge.shared.noteOversightWindowClosing(windowID: windowID)
         }
         isClosing = true
-        if !manager.isTerminating, !isPreparedSessionOwner, preservingOversightIntent, !isRequestingWorkspaceDeletionClose,
+        if !manager.isTerminating, preservingOversightIntent, !isRequestingWorkspaceDeletionClose,
            let host = agentModeViewModel.detachExecutionForWindowClose()
         {
             detachedAgentExecutionAtClose = (host, workspaceManager.agentSwitchSessionProvider)
@@ -611,7 +611,7 @@ class WindowState: ObservableObject {
         }
         failUnstartedCommandsForWindowClose()
 
-        if !manager.isTerminating, !isPreparedSessionOwner {
+        if !manager.isTerminating {
             manager.markWindowAsExplicitlyClosing(windowID: windowID)
         }
         // Close-triggered initialization completion must never dispatch a pending restore.
@@ -632,7 +632,7 @@ class WindowState: ObservableObject {
         pendingFocusSideEffectsTask = nil
         detachTitlebarAccessoryControllers(from: nsWindow)
         clearTitlebarAccessoryRequestsForClose()
-        if !isPreparedSessionOwner { apiSettingsViewModel.prepareForWindowClose() }
+        apiSettingsViewModel.prepareForWindowClose()
         promptManager.cancelInitialModelRefreshForWindowClose()
         contextBuilderAgentViewModel.prepareForWindowClose()
         workspaceManager.prepareForWindowClose()
@@ -720,12 +720,14 @@ class WindowState: ObservableObject {
             domainRuntime: MCPDomainRuntime,
             visibleAgentProviderResources: AgentRunProviderComposition,
             mcpTransport: MCPService,
+            aiQueriesServiceFactory: ((KeyManager) -> AIQueriesService)? = nil,
             visibleClaudeControllerFactory: ClaudeAgentModeCoordinator.ClaudeControllerFactory? = nil
         ) {
             self.init(
                 contextBuilderProviderFactory: nil, loadStoredAPISettingsDataOnInit: false,
                 codexModelPollingService: .shared, automaticProviderModelDiscoveryEnabled: false,
-                domainRuntimeOverride: domainRuntime, visibleAgentProviderResources: visibleAgentProviderResources,
+                domainRuntimeOverride: domainRuntime, aiQueriesServiceFactory: aiQueriesServiceFactory,
+                visibleAgentProviderResources: visibleAgentProviderResources,
                 visibleClaudeControllerFactory: visibleClaudeControllerFactory, mcpTransport: mcpTransport
             )
         }
@@ -789,10 +791,6 @@ class WindowState: ObservableObject {
 
     #endif
 
-    /// Compatibility for visible-presentation lifetime callers pending their census cleanup.
-    /// All WindowStates are now presenters; saved execution never constructs one.
-    let isPreparedSessionOwner = false
-
     private init(
         contextBuilderProviderFactory: ContextBuilderAgentViewModel.ProviderFactory?,
         loadStoredAPISettingsDataOnInit: Bool,
@@ -802,6 +800,7 @@ class WindowState: ObservableObject {
         automaticProviderModelDiscoveryEnabled: Bool = true,
         domainRuntimeOverride: MCPDomainRuntime?,
         keyManager injectedKeyManager: KeyManager? = nil,
+        aiQueriesServiceFactory: ((KeyManager) -> AIQueriesService)? = nil,
         agentModeViewModelFactory: WindowStateCompositionFactory.AgentModeViewModelFactory? = nil,
         visibleAgentProviderResources: AgentRunProviderComposition? = nil,
         visibleClaudeControllerFactory: ClaudeAgentModeCoordinator.ClaudeControllerFactory? = nil,
@@ -827,6 +826,7 @@ class WindowState: ObservableObject {
             domainRuntime: domainRuntimeOverride,
             contextBuilderProviderFactory: contextBuilderProviderFactory,
             keyManager: injectedKeyManager,
+            aiQueriesServiceFactory: aiQueriesServiceFactory,
             workspaceFileContextStore: injectedWorkspaceFileContextStore,
             storedPromptPersistence: storedPromptPersistence,
             loadStoredAPISettingsDataOnInit: loadStoredAPISettingsDataOnInit,
@@ -1270,10 +1270,19 @@ class WindowState: ObservableObject {
         }
     }
 
+    private var hasHadInitialFocus = false
+
     private func setFocused(_ focused: Bool) {
         guard !shouldSuppressObservationSideEffects else { return }
         guard isCurrentlyFocused != focused else { return }
         isCurrentlyFocused = focused
+        if focused {
+            let forceDevinRefresh = hasHadInitialFocus
+            hasHadInitialFocus = true
+            Task { [weak apiSettingsViewModel] in
+                await apiSettingsViewModel?.refreshDirectCLIProviderConnectionState(forceDevinRefresh: forceDevinRefresh)
+            }
+        }
         NotificationService.shared.agentNotifications.visibilityMayHaveChanged()
         workspaceFilesViewModel.setWindowFocused(focused)
         scheduleFocusSideEffects(focused)
@@ -2426,7 +2435,7 @@ class WindowState: ObservableObject {
             return .tabUnavailable
         }
 
-        let visitRegistry = workspaceLink || workspaceManager.isSessionRuntimeProjection ? nil : agentModeViewModel.preparedSessionRuntimes
+        let visitRegistry = workspaceLink ? nil : agentModeViewModel.preparedSessionRuntimes
         let visitSessionID = sessionID ?? workspaceManager.activeAgentSessionID(forTabID: tabID, inWorkspaceID: workspaceID)
         let visitIntent = existingVisitIntent ?? visitSessionID.flatMap { visitRegistry?.beginRuntimeVisitIntent($0) }
         func visitIsCurrent() -> Bool {

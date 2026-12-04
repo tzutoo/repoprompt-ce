@@ -10,7 +10,7 @@ import RepoPromptInstrumentation
 @testable import RepoPromptMCPServer
 import RepoPromptRemoteProtocol
 import RepoPromptSettingsCore
-import RepoPromptWorkspaceContext
+@testable import RepoPromptWorkspaceContext
 import XCTest
 
 private actor AutoWakeCatalogAuthorityGate {
@@ -1888,6 +1888,10 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
         try await runVisibleLifetimeWitness(switchWorkspace: false, submission: .oversightProjection)
     }
 
+    func testCanonicalDelegationDecisionResumesIdleSessionAcrossSeparatedHostRoute() async throws {
+        try await runVisibleLifetimeWitness(switchWorkspace: false, submission: .delegationDecisionResume)
+    }
+
     func testWakePolicyRequiresTheRestoredWriterAfterRebind() throws {
         let f = try fixture()
         let transition = f.session.beginPersistentBindingTransition()
@@ -1953,8 +1957,24 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
         try await runVisibleLifetimeWitness(switchWorkspace: true, heldTool: .fileEdit)
     }
 
+    func testLastWindowCloseDuringFileActionKeepsOriginatingRootAndSelection() async throws {
+        try await runVisibleLifetimeWitness(switchWorkspace: false, heldTool: .fileAction)
+    }
+
+    func testWorkspaceSwitchDuringFileActionKeepsOriginatingRootAndSelection() async throws {
+        try await runVisibleLifetimeWitness(switchWorkspace: true, heldTool: .fileAction)
+    }
+
+    func testLastWindowCloseKeepsOriginatingOracleAndHistory() async throws {
+        try await runVisibleLifetimeWitness(switchWorkspace: false, heldTool: .oracle)
+    }
+
+    func testWorkspaceSwitchKeepsOriginatingOracleAndHistory() async throws {
+        try await runVisibleLifetimeWitness(switchWorkspace: true, heldTool: .oracle)
+    }
+
     private enum VisibleHeldTool: Equatable {
-        case question, fileEdit
+        case question, fileEdit, fileAction, oracle
 
         static let uneditedSource = "func visibleHostWitness() -> Int { 42 }\n"
         static let editedSource = "func visibleHostWitness() -> Int { 43 }\n"
@@ -1972,7 +1992,7 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
 
     private enum VisibleSubmission: Equatable {
         case composer, composerWithHiddenRow, remoteFollowUp, composerWhileSwitchingTabs
-        case oversightProjection, oversightWhileSwitchingTabs
+        case oversightProjection, oversightWhileSwitchingTabs, delegationDecisionResume
         case firstMessage(FirstSaveAction)
 
         var createsSession: Bool {
@@ -2187,7 +2207,11 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
             otherRoot = try gitFixture.makeRepository(named: "other-root", files: ["Witness.swift": VisibleHeldTool.uneditedSource])
         } else {
             root = directory.appendingPathComponent("original-root")
-            otherRoot = nil
+            if heldTool == .fileAction {
+                let other = directory.appendingPathComponent("other-root")
+                try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+                otherRoot = other
+            } else { otherRoot = nil }
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         }
         let runtime = MCPDomainRuntime(configuration: .init(
@@ -2246,7 +2270,9 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
             )
             XCTAssertEqual(result.disposition, .applied)
         }
-        let window = makeVisibleLifetimeWindow(runtime: runtime, providerResources: providerResources, transport: transport)
+        let oracle = heldTool == .oracle ? ControlledHostOracleTransport() : nil
+        let window = makeVisibleLifetimeWindow(runtime: runtime, providerResources: providerResources, transport: transport, oracle: oracle)
+        if oracle != nil { window.apiSettingsViewModel.isOpenAIKeyValid = true }
         try await activateVisibleLifetimeWorkspace(workspace, in: window)
         let agent = window.agentModeViewModel
         let host = agent.runtimeHost
@@ -2339,11 +2365,52 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
         }
         let target = try XCTUnwrap(presentedTarget)
         XCTAssertEqual(target.expectedWriterIdentity, command.identity)
+        if submission == .delegationDecisionResume {
+            XCTAssertNotEqual(
+                agent.runtimeHost.routeID, window.windowID,
+                "Canonical visible host must exercise a route ID distinct from the physical window ID"
+            )
+            let batch = AgentDelegationDecisionBatch(decisions: [
+                .init(outcome: "granted", targetSessionID: siblingTab.activeAgentSessionID, text: "Approval granted for oversight link.")
+            ])
+            let outcome = await agent.submitDelegationDecision(
+                batch, tabID: tab.id, expectedSessionID: sessionID, stopFence: .init(session: session)
+            )
+            XCTAssertEqual(outcome, .submitted)
+            try await AsyncTestWait.waitUntil("delegation decision launches the canonical ACP attempt") {
+                session.agentTask != nil && session.runID != nil && session.acpController != nil
+            }
+            let resumeTask = try XCTUnwrap(session.agentTask)
+            _ = try await routeScriptedHostProvider(session)
+            try await gate.waitUntilEntered()
+            XCTAssertEqual(provider.promptedMessages.count, 1)
+            XCTAssertTrue(provider.promptedMessages[0].userMessage.contains("Approval granted for oversight link."))
+            XCTAssertFalse(session.items.contains { $0.kind == .error && $0.text.contains("after five retries") })
+            gate.release()
+            await resumeTask.value
+            XCTAssertEqual(session.runState, .completed)
+
+            // Closing the physical presentation window must still fence a later decision start.
+            window.beginClose()
+            let closedBatch = AgentDelegationDecisionBatch(decisions: [
+                .init(outcome: "granted", targetSessionID: siblingTab.activeAgentSessionID, text: "After window close.")
+            ])
+            let closedOutcome = await agent.submitDelegationDecision(
+                closedBatch, tabID: tab.id, expectedSessionID: sessionID, stopFence: .init(session: session)
+            )
+            if case .submitted = closedOutcome {
+                XCTFail("Closing physical window must not dispatch a delegation decision")
+            }
+            XCTAssertEqual(provider.promptedMessages.count, 1)
+            return
+        }
         if submission == .oversightProjection {
             let observerID = try XCTUnwrap(siblingTab.activeAgentSessionID)
             let (bridge, observer) = try await addVisibleLink(
                 agent: agent, observerTab: siblingTab, workspace: workspace, targetSessionID: sessionID
             )
+            XCTAssertEqual(observer.windowID, host.routeID)
+            XCTAssertNotEqual(observer.windowID, window.windowID)
             await bridge.test_settleProjections()
             let observed = agent.currentMonitorPillProps(tabID: tab.id)
             let overseer = agent.currentMonitorPillProps(tabID: siblingTab.id)
@@ -2354,16 +2421,40 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
             XCTAssertEqual(roles[tab.id]?.isOverseen, true)
             XCTAssertEqual(roles[siblingTab.id]?.overseeingCount, 1)
             XCTAssertTrue(agent.sidebarLiveOverseerRelations().contains(.init(overseerSessionID: observerID, overseenSessionID: sessionID)))
-            XCTAssertTrue(WindowStatesManager.shared.agentSessionLinkSetRoutineWakeInterval(enabled: true, seconds: 300, for: observer))
+            let enableOutcome = await bridge.setAutoWakeOnOversightUpdates(true, observerEndpoint: observer)
+            XCTAssertEqual(enableOutcome, .changed(enabled: true, activeLinkCount: 1))
+            XCTAssertTrue(agent.currentMonitorPillProps(tabID: siblingTab.id).autoWakeOnUpdatesEnabled)
+            XCTAssertTrue(bridge.setRoutineWakeInterval(enabled: true, seconds: 300, observerEndpoint: observer))
             XCTAssertTrue(agent.currentMonitorPillProps(tabID: siblingTab.id).routineWakeIntervalEnabled)
             let poll = try await bridge.authorizeTarget(
                 operation: .monitorPoll, observerEndpoint: observer, targetSessionID: sessionID
             ).get()
+            let reference = DomainAgentSessionLinkReference(linkID: poll.lease.linkID, generation: poll.lease.linkGeneration)
             let snooze = await bridge.autoWakeSnoozeProjection(
                 observerEndpoint: observer, targetSessionID: sessionID,
-                expectedReference: .init(linkID: poll.lease.linkID, generation: poll.lease.linkGeneration)
+                expectedReference: reference
             )
             XCTAssertNil(try snooze.get())
+            let snoozeSet = await bridge.mutateAutoWakeSnooze(
+                observerEndpoint: observer, targetSessionID: sessionID,
+                expectedReference: reference, command: .set(durationSeconds: 300), origin: .user
+            )
+            XCTAssertNoThrow(try snoozeSet.get())
+            let disableOutcome = await bridge.setAutoWakeOnOversightUpdates(false, observerEndpoint: observer)
+            XCTAssertEqual(disableOutcome, .changed(enabled: false, activeLinkCount: 1))
+            XCTAssertFalse(agent.currentMonitorPillProps(tabID: siblingTab.id).autoWakeOnUpdatesEnabled)
+
+            // A transiently unhydrated canonical session must not leak a physical-window alias.
+            let observerSession = try XCTUnwrap(host.scope.sessions[siblingTab.id])
+            observerSession.hasLoadedPersistedState = false
+            let transition = observerSession.beginPersistentBindingTransition()
+            let leakedPhysicalAlias = WindowStatesManager.shared.agentSessionLinkCandidates().contains {
+                $0.sessionID == observerID && $0.windowID == window.windowID
+            }
+            XCTAssertFalse(leakedPhysicalAlias, "Unhydrated canonical session must not leak a physical window alias")
+            observerSession.finishPersistentBindingTransition(generation: transition)
+            observerSession.recordRestorationAuthoritative(.persistedPayloadApplied)
+            observerSession.hasLoadedPersistedState = true
             return
         }
         let prompt = "Retain the originating provider"
@@ -2429,7 +2520,7 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
                         sessionID: sessionID, message: prompt
                     ), authorizeDispatch: {})
                 }
-            case .firstMessage, .oversightProjection, .oversightWhileSwitchingTabs:
+            case .firstMessage, .oversightProjection, .oversightWhileSwitchingTabs, .delegationDecisionResume:
                 return XCTFail("First messages must enter through the unlinked composer")
             }
         }
@@ -2490,7 +2581,7 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
         let completeHeldTool: (@MainActor () async throws -> Void)? = if let heldTool {
             try await holdVisibleTool(
                 heldTool, runtime: runtime, host: host, session: session, workspaceID: workspace.id,
-                root: root, otherRoot: otherRoot, receipt: routingReceipt
+                root: root, otherRoot: otherRoot, receipt: routingReceipt, oracle: oracle
             )
         } else {
             nil
@@ -2705,6 +2796,7 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
             XCTAssertEqual(try XCTUnwrap(saved?.transcript).turns.compactMap { $0.request?.text }, [prompt])
 
             incoming = makeVisibleLifetimeWindow(runtime: runtime, providerResources: providerResources, transport: transport)
+            await incoming.workspaceManager.awaitInitialized()
             try await activateVisibleLifetimeWorkspace(workspace, in: incoming)
         }
         let routed = await incoming.navigateAgentDeepLinkTab(tab.id, sessionID: sessionID, workspaceID: workspace.id)
@@ -2735,7 +2827,7 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
 
     private func holdVisibleTool(
         _ heldTool: VisibleHeldTool, runtime: MCPDomainRuntime, host: AgentSessionRuntimeHost, session: AgentTabSession,
-        workspaceID: UUID, root: URL, otherRoot: URL?, receipt: MCPRunRoutingCleanupReceipt
+        workspaceID: UUID, root: URL, otherRoot: URL?, receipt: MCPRunRoutingCleanupReceipt, oracle: ControlledHostOracleTransport?
     ) async throws -> @MainActor () async throws -> Void {
         let connectionID = UUID()
         let installation = await host.route.installPendingPolicy(receipt, connectionID: connectionID, clientName: nil, tabID: session.tabID)
@@ -2773,6 +2865,56 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
             return try XCTUnwrap(invocationResult)
         }
 
+        if let oracle {
+            let task = Task { @MainActor in try await invoke("ask_oracle", [
+                "message": .string("Hold Oracle across workspace switch"),
+                "model": .string(AIModel.gpt54Mini.rawValue),
+                "additional_oracles": .array([])
+            ]) }
+            addTeardownBlock { task.cancel() }
+            try await AsyncTestWait.waitUntil("visible Oracle is streaming") { await oracle.isWaitingForSwitch }
+            return {
+                XCTAssertFalse(host.scope.presentation.hasPresenter(for: session))
+                await oracle.finishSwitch()
+                let result = try await task.value
+                XCTAssertEqual(result.objectValue?["response"], .string("Workspace A"))
+                let history = try await invoke("oracle_chat_log", ["chat_id": XCTUnwrap(result.objectValue?["chat_id"])])
+                XCTAssertEqual(history.objectValue?["context_id"], .string(session.tabID.uuidString))
+                XCTAssertEqual(history.objectValue?["messages"]?.arrayValue?.last?.objectValue?["text"], .string("Workspace A"))
+            }
+        }
+        if heldTool == .fileAction {
+            let lease = try XCTUnwrap(host.workspaceActivation?.catalogFileLease)
+            let rootID = try XCTUnwrap(lease.roots.first?.id)
+            let loaded = await lease.resources.files.fileSystemServiceForTesting(rootID: rootID)
+            let service = try XCTUnwrap(loaded)
+            let gate = AutoWakeCatalogAuthorityGate()
+            let entered = expectation(description: "file action admitted on the original root")
+            await service.setMutationIOWillBeginHandlerForTesting { operation in
+                guard operation == .create else { return }
+                entered.fulfill()
+                _ = await gate.requirement()
+            }
+            let path = root.appendingPathComponent("scaffold.md").path
+            let task = Task { try await invoke("file_actions", ["action": .string("create"), "path": .string(path), "content": .string("workspace A")]) }
+            addTeardownBlock {
+                await gate.open()
+                await service.setMutationIOWillBeginHandlerForTesting(nil)
+                _ = await task.result
+            }
+            await fulfillment(of: [entered], timeout: 10)
+            return {
+                XCTAssertFalse(host.scope.presentation.hasPresenter(for: session))
+                await gate.open()
+                let result = try await task.value
+                XCTAssertEqual(result.objectValue?["mutation_state"], .string("applied"))
+                XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), "workspace A")
+                let other = try XCTUnwrap(otherRoot).appendingPathComponent("scaffold.md")
+                XCTAssertFalse(FileManager.default.fileExists(atPath: other.path))
+                let selected = try await invoke("manage_selection", ["op": .string("get"), "path_display": .string("full")])
+                XCTAssertTrue(try XCTUnwrap(selected.objectValue?["files"]?.arrayValue).contains { $0.objectValue?["path"] == .string(path) })
+            }
+        }
         if heldTool == .fileEdit {
             return try await holdVisibleFileEdit(host: host, session: session, root: root, otherRoot: otherRoot, invoke: invoke)
         }
@@ -3339,9 +3481,14 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
     }
 
     private func makeVisibleLifetimeWindow(
-        runtime: MCPDomainRuntime, providerResources: AgentRunProviderComposition, transport: MCPService
+        runtime: MCPDomainRuntime, providerResources: AgentRunProviderComposition, transport: MCPService, oracle: ControlledHostOracleTransport? = nil
     ) -> WindowState {
-        let window = WindowState(domainRuntime: runtime, visibleAgentProviderResources: providerResources, mcpTransport: transport)
+        let window = WindowState(
+            domainRuntime: runtime,
+            visibleAgentProviderResources: providerResources,
+            mcpTransport: transport,
+            aiQueriesServiceFactory: oracle.map { probe in { keys in AIQueriesService(keyManager: keys, sendPromptOverride: { await probe.send($0, model: $1) }) } }
+        )
         window.apiSettingsViewModel.isOpenCodeConnected = true
         WindowStatesManager.shared.registerWindowState(window)
         addTeardownBlock { @MainActor in
@@ -5201,12 +5348,12 @@ final class AgentSessionLinkAutoWakeTests: XCTestCase {
         for phase: AgentSessionLinkAutoWakeAttempt.Phase in [.scheduled, .awaitingSettlement] {
             wake.phase = phase
             fixture.session.oversight.pendingAutoWake = wake
-            XCTAssertTrue(fixture.viewModel.agentSelfCompactCanIgnoreParkedWake(fixture.session))
+            XCTAssertTrue(fixture.viewModel.linkExecutionRuntime.agentSelfCompactCanIgnoreParkedWake(fixture.session))
         }
         for phase: AgentSessionLinkAutoWakeAttempt.Phase in [.preparingDispatch, .cancelledBeforeDispatch, .dispatching] {
             wake.phase = phase
             fixture.session.oversight.pendingAutoWake = wake
-            XCTAssertFalse(fixture.viewModel.agentSelfCompactCanIgnoreParkedWake(fixture.session))
+            XCTAssertFalse(fixture.viewModel.linkExecutionRuntime.agentSelfCompactCanIgnoreParkedWake(fixture.session))
         }
     }
 
@@ -5226,14 +5373,14 @@ final class AgentSessionLinkAutoWakeTests: XCTestCase {
         )
         defer { completion.cancelRuntimeWork() }
         XCTAssertTrue(completion.bindCompact(.init(requestID: noteID.requestID, stage: .compact), runID: runID, runAttemptID: attemptID))
-        XCTAssertTrue(fixture.viewModel.agentSelfCompactHoldsWakeAcquisition(session))
+        XCTAssertTrue(fixture.viewModel.linkExecutionRuntime.agentSelfCompactHoldsWakeAcquisition(session))
         // Check the pre-terminal park, then exercise the alternate terminal-first path from
         // the same bound state. A teardown-park without an unverified flag cannot confirm late.
         let bound = session.selfCompactState
         var parked = bound
         XCTAssertTrue(parked.releaseForRuntimeTeardown())
         session.selfCompactState = parked
-        XCTAssertTrue(fixture.viewModel.agentSelfCompactHoldsWakeAcquisition(session))
+        XCTAssertTrue(fixture.viewModel.linkExecutionRuntime.agentSelfCompactHoldsWakeAcquisition(session))
         session.selfCompactState = bound
         let revision = AgentRunTerminalCommitRevision(
             commitID: UUID(), ownership: .init(attemptID: attemptID, binding: .init(tabID: fixture.tabID, persistentSessionID: fixture.sessionID)),
@@ -5243,7 +5390,7 @@ final class AgentSessionLinkAutoWakeTests: XCTestCase {
         )
         completion.compactTurnSettled(revision: revision, publication: .accepted(successorEpoch: nil), teardownSettled: { true })
         XCTAssertEqual(session.selfCompactVerifiedWakeRequestID, noteID.requestID)
-        XCTAssertFalse(fixture.viewModel.agentSelfCompactHoldsWakeAcquisition(session))
+        XCTAssertFalse(fixture.viewModel.linkExecutionRuntime.agentSelfCompactHoldsWakeAcquisition(session))
     }
 
     func testUnverifiedParkedSuccessDoesNotSpinWakeReplay() async throws {
@@ -5252,7 +5399,7 @@ final class AgentSessionLinkAutoWakeTests: XCTestCase {
         fixture.session.oversight.autoWakeOnUpdates = true
         _ = try installVerifiedParkedNote(fixture)
         fixture.session.selfCompactVerifiedWakeRequestID = nil
-        XCTAssertTrue(fixture.viewModel.agentSelfCompactBlocksNotificationWake(fixture.session))
+        XCTAssertTrue(fixture.viewModel.linkExecutionRuntime.agentSelfCompactBlocksNotificationWake(fixture.session))
         try publishLane(fixture, linkSetRevision: 1, queueRevision: 1)
         try await AsyncTestWait.waitUntil("unverified wake stays parked") {
             fixture.session.oversight.pendingAutoWake?.phase == .awaitingSettlement
@@ -5351,7 +5498,7 @@ final class AgentSessionLinkAutoWakeTests: XCTestCase {
                 fixture.session.instructionContinuation != nil
             }
             let noteID = try installVerifiedParkedNote(fixture)
-            XCTAssertFalse(fixture.viewModel.agentSelfCompactBlocksNotificationWake(fixture.session))
+            XCTAssertFalse(fixture.viewModel.linkExecutionRuntime.agentSelfCompactBlocksNotificationWake(fixture.session))
             XCTAssertFalse(fixture.viewModel.linkExecutionRuntime.agentSessionLinkPeriodicPreparationIsUnblocked(fixture.session))
             let attention = Self.attentionRequest(0)
             try publishLane(
@@ -5967,7 +6114,7 @@ final class AgentSessionLinkAutoWakeTests: XCTestCase {
             var state = verified
             state.active?.phase = phase
             fixture.session.selfCompactState = state
-            XCTAssertTrue(fixture.viewModel.agentSelfCompactBlocksNotificationWake(fixture.session), phase.rawValue)
+            XCTAssertTrue(fixture.viewModel.linkExecutionRuntime.agentSelfCompactBlocksNotificationWake(fixture.session), phase.rawValue)
         }
         for invalid in 0 ..< 4 {
             var state = verified
@@ -5978,7 +6125,7 @@ final class AgentSessionLinkAutoWakeTests: XCTestCase {
             default: state.active = AgentSelfCompactAttempt(idempotencyKey: "ownerless", note: "note", phase: .parked)
             }
             fixture.session.selfCompactState = state
-            XCTAssertTrue(fixture.viewModel.agentSelfCompactBlocksNotificationWake(fixture.session))
+            XCTAssertTrue(fixture.viewModel.linkExecutionRuntime.agentSelfCompactBlocksNotificationWake(fixture.session))
         }
     }
 
@@ -6007,7 +6154,7 @@ final class AgentSessionLinkAutoWakeTests: XCTestCase {
             competingWriter?.testInstallPersistentSessionBinding(sessionID: fixture.sessionID)
             defer { competingWriter?.testInstallPersistentSessionBinding(sessionID: nil) }
             XCTAssertEqual(owner.matchesLocalBinding(fixture.session), loss != "localGeneration", loss)
-            XCTAssertEqual(fixture.viewModel.agentSelfCompactBlocksNotificationWake(fixture.session), loss != "currentOwner", loss)
+            XCTAssertEqual(fixture.viewModel.linkExecutionRuntime.agentSelfCompactBlocksNotificationWake(fixture.session), loss != "currentOwner", loss)
             if loss == "competingWriter" {
                 XCTAssertNil(fixture.viewModel.linkExecutionRuntime.agentSessionLinkObserverEndpoint(tabID: fixture.tabID))
                 fixture.viewModel.linkExecutionRuntime.agentSessionLinkPublishPromptInventory(

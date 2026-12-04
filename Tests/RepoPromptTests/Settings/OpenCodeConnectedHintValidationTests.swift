@@ -29,7 +29,7 @@ final class OpenCodeConnectedHintValidationTests: XCTestCase {
         let viewModel = makeViewModel(openCodeService: service)
         defer { viewModel.prepareForWindowClose() }
         viewModel.isOpenCodeConnected = true
-        viewModel.refreshDirectCLIProviderConnectionState()
+        _ = await viewModel.refreshDirectCLIProviderConnectionState()
 
         await viewModel.validateCachedContextBuilderProvidersIfNeeded()
 
@@ -53,7 +53,7 @@ final class OpenCodeConnectedHintValidationTests: XCTestCase {
         let viewModel = makeViewModel(openCodeService: service)
         defer { viewModel.prepareForWindowClose() }
         viewModel.isOpenCodeConnected = true
-        viewModel.refreshDirectCLIProviderConnectionState()
+        _ = await viewModel.refreshDirectCLIProviderConnectionState()
 
         await viewModel.validateCachedContextBuilderProvidersIfNeeded()
 

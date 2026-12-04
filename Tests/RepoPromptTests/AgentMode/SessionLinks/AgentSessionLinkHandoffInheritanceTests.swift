@@ -1250,7 +1250,7 @@ final class AgentSessionLinkHandoffInheritanceTests: XCTestCase {
                     var providerText: String?
                     vm.test_providerSwitchStart = { _, user, _ in providerText = user }
                     vm.test_setAgentSessionSaver { _, _, _ in fixture.rootURL.appendingPathComponent("warning.json") }
-                    let preparation: AgentModeViewModel.ProviderSwitchSendPreparation?
+                    let preparation: AgentProviderSwitchSendPreparation?
                     if switching {
                         guard case let .success(value) = await vm.linkExecutionRuntime.providerSwitchSendAdmission(session: session, input: "unattended task", taggedFiles: [attachment])
                         else { return XCTFail("Unattended attachment failure must not block switch admission") }
@@ -1649,6 +1649,50 @@ final class AgentSessionLinkHandoffInheritanceTests: XCTestCase {
                     XCTAssertFalse(session.pendingHandoff.isStagedForSend)
                     XCTAssertNil(session.agentTask)
                 }
+            }
+        }
+
+        func testSwitchPreWriteSendingSaveFailureRestoresReadyWithoutStranding() async throws {
+            enum Fault: Error { case duringWrite }
+            // Case 1: save is deferred before touching disk (.beforeWrite) -> revert to .ready cleanly.
+            try await withFixture { fixture in
+                let session = fixture.sourceSession
+                try installSwitch(fixture)
+                let preparation = try await switchPreparation(fixture)
+                var writes = 0
+                fixture.viewModel.test_setAgentSessionSaver { _, _, _ in
+                    writes += 1
+                    return fixture.rootURL.appendingPathComponent("switch.json")
+                }
+                session.isInstallingHandoffWorktreeBindings = true
+                defer { session.isInstallingHandoffWorktreeBindings = false }
+                let messages = await fixture.viewModel.linkExecutionRuntime.prepareProviderSwitchHandoverForSend(
+                    preparation, session: session, stopFence: .init(session: session)
+                )
+                XCTAssertNil(messages)
+                XCTAssertEqual(writes, 0)
+                XCTAssertEqual(session.pendingHandoff.providerSwitchDelivery, .ready)
+                XCTAssertFalse(session.pendingHandoff.isStagedForSend)
+                XCTAssertNil(session.pendingHandoff.providerSwitchDispatch)
+            }
+            // Case 2: saver throws (.writeMayHaveCommitted) -> keep .sending inert because disk state is uncertain.
+            try await withFixture { fixture in
+                let session = fixture.sourceSession
+                try installSwitch(fixture)
+                let preparation = try await switchPreparation(fixture)
+                var writes = 0
+                fixture.viewModel.test_setAgentSessionSaver { _, _, _ in
+                    writes += 1
+                    throw Fault.duringWrite
+                }
+                let messages = await fixture.viewModel.linkExecutionRuntime.prepareProviderSwitchHandoverForSend(
+                    preparation, session: session, stopFence: .init(session: session)
+                )
+                XCTAssertNil(messages)
+                XCTAssertEqual(writes, 1)
+                XCTAssertEqual(session.pendingHandoff.providerSwitchDelivery, .sending)
+                XCTAssertFalse(session.pendingHandoff.isStagedForSend)
+                XCTAssertNil(session.pendingHandoff.providerSwitchDispatch)
             }
         }
 
@@ -5507,7 +5551,7 @@ final class AgentSessionLinkHandoffInheritanceTests: XCTestCase {
             fixture.sourceSession.pendingHandoff = try .init(payload: switchCarrier(padding: padding), createdAt: Date(), sourceItemID: fixture.sourceSession.items.last?.id, providerSwitchDelivery: .ready)
         }
 
-        private func switchPreparation(_ fixture: Fixture) async throws -> AgentModeViewModel.ProviderSwitchSendPreparation {
+        private func switchPreparation(_ fixture: Fixture) async throws -> AgentProviderSwitchSendPreparation {
             let outcome = await fixture.viewModel.linkExecutionRuntime.providerSwitchSendAdmission(session: fixture.sourceSession, input: "ordinary input")
             guard case let .success(preparation) = outcome else { throw CancellationError() }
             return try XCTUnwrap(preparation)

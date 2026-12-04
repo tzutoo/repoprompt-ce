@@ -12,6 +12,7 @@ import RepoPromptProcess
 /// mcp-only tools by default, and expected-PID registration against `pi`.
 final class PiExecAgentProvider: HeadlessAgentProvider {
     private let config: PiExecAgentConfig
+    private let expectedPID: HeadlessExpectedPIDCallbacks
     private let toolTracking = AgentToolTrackingController()
     private var streamTask: Task<Void, Never>?
     private var ephemeralMCPInjectorURL: URL?
@@ -21,8 +22,9 @@ final class PiExecAgentProvider: HeadlessAgentProvider {
         config.enableDebugLogging
     }
 
-    init(config: PiExecAgentConfig) {
+    init(config: PiExecAgentConfig, expectedPID: HeadlessExpectedPIDCallbacks = .live) {
         self.config = config
+        self.expectedPID = expectedPID
     }
 
     // MARK: - HeadlessAgentProvider
@@ -122,19 +124,11 @@ final class PiExecAgentProvider: HeadlessAgentProvider {
                 stdin: String?.none,
                 outputMode: CLIProcessRunner.OutputFlagMode.none,
                 timeout: 6000,
-                onProcessStarted: { pid in
-                    await ServerNetworkManager.shared.registerExpectedAgentPID(
-                        pid,
-                        for: AgentProviderKind.piMCPClientID,
-                        runID: actualRunID
-                    )
+                onProcessStarted: { [expectedPID] pid in
+                    await expectedPID.register(pid, AgentProviderKind.piMCPClientID, actualRunID)
                 },
-                onProcessTerminated: { pid in
-                    await ServerNetworkManager.shared.clearExpectedAgentPID(
-                        pid,
-                        for: AgentProviderKind.piMCPClientID,
-                        runID: actualRunID
-                    )
+                onProcessTerminated: { [expectedPID] pid in
+                    await expectedPID.clear(pid, AgentProviderKind.piMCPClientID, actualRunID)
                 }
             )
 

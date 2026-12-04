@@ -723,7 +723,7 @@ struct AgentModeGeneralSettingsView: View {
         case .grokBuild: apiSettingsVM.isGrokBuildConnected
         case .pi: apiSettingsVM.isPiConnected
         // Devin owns its own auth, so the installed CLI is the connection.
-        case .devin: DevinRuntimeLocator.isInstalledSync()
+        case .devin: apiSettingsVM.isDevinRuntimeInstalled
         }
     }
 

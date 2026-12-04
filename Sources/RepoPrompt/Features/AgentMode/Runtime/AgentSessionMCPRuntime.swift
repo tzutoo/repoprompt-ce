@@ -5,6 +5,7 @@ import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptMCPServer
 import RepoPromptShared
+import RepoPromptWorkspaceCore
 
 struct AgentRunEpochTransitionIntent: Equatable {
     let token: UUID
@@ -418,6 +419,8 @@ final class AgentSessionMCPRuntime {
         if originalContext.preparedEpoch != nil {
             return
         }
+        let releasePreparation = session.holdMCPControlPreparation(for: writer.identity.restoration)
+        defer { releasePreparation() }
         let scopedTransitionIntent = originalContext.pendingEpochTransition.flatMap { intent -> AgentRunEpochTransitionIntent? in
             guard intent.token == transitionToken,
                   intent.expectedCurrentEpoch == originalContext.currentEpoch
@@ -855,17 +858,13 @@ final class AgentSessionMCPRuntime {
 
     func mcpApprovalDecisionLabels(for approval: AgentApprovalRequest, session: AgentTabSession, includeAliases: Bool = true) -> [String] {
         func allows(_ decision: AgentApprovalDecision) -> Bool {
-            CodexAgentModeCoordinator.allowsApprovalDecision(decision, request: approval, session: session)
+            AgentSessionInteractionRuntime.allowsApprovalDecision(decision, request: approval, session: session)
         }
         var labels = allows(.accept) ? ["accept"] : []
         if allows(.acceptForSession) {
             labels.append("accept_for_session")
         }
-        // Legacy requests permit caller-supplied amendments; present lists require an advertised payload.
-        let allowsRememberedDecision: Bool = if case .codex = approval.requestID {
-            CodexAgentModeCoordinator.computerUseAllowsDecision(.acceptForSession, session: session)
-        } else { true }
-        if approval.supportsExecpolicyAmendment, allowsRememberedDecision {
+        if AgentSessionInteractionRuntime.allowsApprovalAmendment(for: approval, session: session) {
             labels.append("accept_with_amendment")
         }
         if allows(.decline) {
@@ -1546,14 +1545,97 @@ final class AgentSessionMCPRuntime {
         return delegated
     }
 
-    /// Detach this exact receipt synchronously. All suspension below names only resources
-    /// owned by that receipt, never the session-ID occupant found after an actor hop.
+    /// Resolves only an exact child tab/workspace/session/run delegation. A pending, stale, or
+    /// provenance-invalid delegation throws so callers cannot fall back to blank child packaging.
+    func mcpDelegatedAgentRunOracleReviewContext(
+        tabID: UUID,
+        workspaceID: UUID,
+        sessionID: UUID,
+        runID: UUID
+    ) throws -> DelegatedAgentRunOracleReviewContext? {
+        let key = AgentRunOracleReviewKey(sessionID: sessionID, runID: runID)
+        guard let delegated = delegatedAgentRunOracleReviewContextsByKey[key] else {
+            if pendingAgentRunOracleReviewContextsBySessionID[sessionID] != nil {
+                throw AgentRunOracleReviewUnavailableReason.targetActivationMismatch
+            }
+            if delegatedAgentRunOracleReviewContextsByKey.keys.contains(where: { $0.sessionID == sessionID }) {
+                throw AgentRunOracleReviewUnavailableReason.pendingContextAlreadyConsumed
+            }
+            return nil
+        }
+        guard delegated.target.tabID == tabID,
+              delegated.target.workspaceID == workspaceID,
+              delegated.target.agentSessionID == sessionID,
+              delegated.targetRunID == runID
+        else {
+            throw AgentRunOracleReviewUnavailableReason.targetActivationMismatch
+        }
+        guard let session = scope?.sessions[tabID],
+              session.activeAgentSessionID == sessionID,
+              session.parentSessionID == delegated.target.expectedParentSessionID,
+              session.mcpControlContext?.sessionID == sessionID,
+              session.mcpControlContext?.activationID == delegated.target.activationID
+        else {
+            throw AgentRunOracleReviewUnavailableReason.targetActivationMismatch
+        }
+        guard Self.agentRunOracleReviewBindingsMatch(
+            source: delegated.target.worktreeBindings,
+            target: session.worktreeBindings
+        ) else {
+            throw AgentRunOracleReviewUnavailableReason.targetBindingMismatch
+        }
+        if let reason = delegated.unavailableReason {
+            throw reason
+        }
+        return delegated
+    }
+
+    func mcpHasAgentRunOracleReviewContextExpectation(tabID: UUID) -> Bool {
+        guard let sessionID = scope?.sessions[tabID]?.activeAgentSessionID else { return false }
+        return pendingAgentRunOracleReviewContextsBySessionID[sessionID] != nil
+            || delegatedAgentRunOracleReviewContextsByKey.keys.contains { $0.sessionID == sessionID }
+    }
+
+    private static func agentRunOracleReviewBindingsMatch(
+        source: [AgentSessionWorktreeBinding],
+        target: [AgentSessionWorktreeBinding]
+    ) -> Bool {
+        func identities(_ bindings: [AgentSessionWorktreeBinding]) -> [String] {
+            bindings.map { binding in
+                [
+                    binding.repositoryID,
+                    binding.repoKey,
+                    StandardizedPath.absolute((binding.logicalRootPath as NSString).expandingTildeInPath),
+                    binding.worktreeID,
+                    StandardizedPath.absolute((binding.worktreeRootPath as NSString).expandingTildeInPath),
+                    binding.commonGitDir.map(StandardizedPath.absolute) ?? "",
+                    binding.isMainWorktree.map { String($0) } ?? ""
+                ].joined(separator: "\u{1F}")
+            }.sorted()
+        }
+        return identities(source) == identities(target)
+    }
+
     @discardableResult
     func deactivateControlContext(
         session: AgentTabSession, expectedContext: AgentMCPControlContext,
         approvalStore: ApplyEditsApprovalStore, cleanupRegistration: Bool,
-        requireInactive: Bool = false
+        requireInactive: Bool = false, publishChanges: Bool = true
     ) async -> Bool {
+        guard let settle = detachControlContext(
+            session: session, expectedContext: expectedContext, approvalStore: approvalStore,
+            cleanupRegistration: cleanupRegistration, requireInactive: requireInactive, publishChanges: publishChanges
+        ) else { return false }
+        return await settle()
+    }
+
+    /// Detach while the exact runtime still owns the tab. The returned work may run after
+    /// removal because it names only the original override and registration.
+    func detachControlContext(
+        session: AgentTabSession, expectedContext: AgentMCPControlContext,
+        approvalStore: ApplyEditsApprovalStore, cleanupRegistration: Bool,
+        requireInactive: Bool, publishChanges: Bool
+    ) -> (@MainActor () async -> Bool)? {
         guard let scope, scope.sessions[session.tabID] === session,
               session.mcpControlContext == expectedContext,
               // Local ambiguity remains a veto. Across scopes, use structural installation
@@ -1561,7 +1643,7 @@ final class AgentSessionMCPRuntime {
               // receipt remove the actual holder's registration or approval override.
               scope.sessions.values.count(where: { $0.mcpControlContext?.sessionID == expectedContext.sessionID }) == 1,
               !scope.hasOtherControlResourceHolder(expectedContext, excluding: session),
-              !requireInactive || !session.runState.isActive else { return false }
+              !requireInactive || !session.runState.isActive else { return nil }
         mcpRemoveAgentRunOracleReviewContexts(sessionID: expectedContext.sessionID)
         codexCoordinator?.handleMCPControlReset(
             for: session, reason: "Codex queued follow-up was cancelled because MCP control was deactivated."
@@ -1578,20 +1660,24 @@ final class AgentSessionMCPRuntime {
         }
         session.mcpControlContext = nil
         session.permissionProfile = .userConfigured
-        scope.presentation.mcpControlChanged(session, controlled: false)
-        scope.presentation.permissionsChanged(session)
-        #if DEBUG
-            await test_afterMCPControlDetached?(session)
-        #endif
-        if let receipt = expectedContext.autoEditOverride {
-            await approvalStore.releaseAutoEditOverride(receipt)
+        if publishChanges {
+            scope.presentation.mcpControlChanged(session, controlled: false)
+            scope.presentation.permissionsChanged(session)
         }
-        await AgentRunSessionStore.removeCancellationHandler(registration: expectedContext.registration)
-        if cleanupRegistration { await AgentRunSessionStore.cleanup(registration: expectedContext.registration) }
-        return scope.sessions[session.tabID] === session
-            && session.mcpControlActivationGeneration == generation
-            && session.mcpControlContext == nil
-            && !session.runState.isActive
+        return {
+            #if DEBUG
+                await self.test_afterMCPControlDetached?(session)
+            #endif
+            if let receipt = expectedContext.autoEditOverride {
+                await approvalStore.releaseAutoEditOverride(receipt)
+            }
+            await AgentRunSessionStore.removeCancellationHandler(registration: expectedContext.registration)
+            if cleanupRegistration { await AgentRunSessionStore.cleanup(registration: expectedContext.registration) }
+            return scope.sessions[session.tabID] === session
+                && session.mcpControlActivationGeneration == generation
+                && session.mcpControlContext == nil
+                && !session.runState.isActive
+        }
     }
 
     func mcpRemoveAgentRunOracleReviewContexts(sessionID: UUID) {

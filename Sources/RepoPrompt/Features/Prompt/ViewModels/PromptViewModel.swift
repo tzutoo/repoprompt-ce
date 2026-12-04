@@ -290,7 +290,10 @@ class PromptViewModel: ObservableObject {
     ) -> AgentSessionCascadePlan
     private var composeTabsWillCloseListeners: [UUID: ComposeTabsWillCloseListener] = [:]
     private var composeTabsDidRemoveListeners: [UUID: ComposeTabsDidRemoveListener] = [:]
-    private var composeTabsRemovalPreflight: (token: UUID, hook: ComposeTabsRemovalHook)?
+    typealias ExactStashSettlement = @MainActor () async -> [ComposeTabPostRemovalIssue]
+    typealias PrepareExactStashCleanup = @MainActor ([UUID: UUID?], UUID) -> ExactStashSettlement
+
+    private var composeTabsRemovalPreflight: (token: UUID, hook: ComposeTabsRemovalHook, prepareExactStash: PrepareExactStashCleanup?)?
     var composeTabCascadeResolver: ComposeTabCascadeResolver?
     var stashedTabCascadeResolver: StashedTabCascadeResolver?
     var agentSessionCascadeSnapshotResolver: AgentSessionCascadeSnapshotResolver?
@@ -449,7 +452,7 @@ class PromptViewModel: ObservableObject {
     }
 
     func mcpOracleIsProviderConfigured(for model: AIModel) -> Bool {
-        AgentOperationEligibility.AIOperation.oracle.eligibility(for: model, available: isProviderConfigured(for: model)).isEligible
+        apiSettingsViewModel?.oracleModelIsAvailable(model) ?? false
     }
 
     nonisolated static func mcpOraclePlanningModelErrorMessage(
@@ -526,7 +529,7 @@ class PromptViewModel: ObservableObject {
     private var apiSettingsObserver: AnyCancellable?
     private var apiSettingsCancellables = Set<AnyCancellable>()
 
-    @Published private(set) var availableAgentKinds: [AgentProviderKind] = AgentModelCatalog.selectableAgents(availability: .none, surface: .headless)
+    @Published private(set) var availableAgentKinds: [AgentProviderKind] = AgentModelCatalog.selectableAgents(availability: .none, surface: .contextBuilder)
 
     /// Preferred context-builder agent from the effective Agent Models profile.
     @Published var contextBuilderAgent: AgentProviderKind = .claudeCode {
@@ -580,7 +583,7 @@ class PromptViewModel: ObservableObject {
     }
 
     func contextBuilderModelOptions(for agentKind: AgentProviderKind) -> [AgentModelOption] {
-        AgentModelCatalog.options(for: agentKind, availability: agentAvailabilityContext)
+        AgentModelCatalog.options(for: agentKind, availability: agentAvailabilityContext, surface: .contextBuilder)
     }
 
     private var agentAvailabilityContext: AgentModelCatalog.AvailabilityContext {
@@ -588,11 +591,11 @@ class PromptViewModel: ObservableObject {
     }
 
     private func defaultModelRaw(for agentKind: AgentProviderKind) -> String {
-        AgentModelCatalog.defaultModelRaw(for: agentKind, availability: agentAvailabilityContext)
+        AgentModelCatalog.defaultModelRaw(for: agentKind, availability: agentAvailabilityContext, surface: .contextBuilder)
     }
 
     private func refreshAvailableAgentKinds() {
-        availableAgentKinds = AgentModelCatalog.selectableAgents(availability: agentAvailabilityContext, surface: .headless)
+        availableAgentKinds = AgentModelCatalog.selectableAgents(availability: agentAvailabilityContext, surface: .contextBuilder)
     }
 
     private func resolvedPersistedContextBuilderSelection() -> AgentModelCatalog.NormalizedAgentSelection? {
@@ -617,7 +620,7 @@ class PromptViewModel: ObservableObject {
     }
 
     private func isContextBuilderModelRawValidForAgent(_ rawModel: String, agent: AgentProviderKind) -> Bool {
-        AgentModelCatalog.isValid(rawModel: rawModel, for: agent, availability: agentAvailabilityContext)
+        AgentModelCatalog.isValid(rawModel: rawModel, for: agent, availability: agentAvailabilityContext, surface: .contextBuilder)
     }
 
     private func handleAgentProviderAvailabilityChanged(reason: String) {
@@ -1158,7 +1161,7 @@ class PromptViewModel: ObservableObject {
             gitDiffInclusionModeForChat = chatSettings.manualGitInclusion ?? chatSettings.gitInclusion
         } else {
             // Apply the preset's git inclusion value
-            let currentChatPreset = resolvedChatPreset(for: selectedChatPresetID ?? ChatPreset.BuiltIn.chat.id)
+            let currentChatPreset = Self.resolvedWorkspaceChatPreset(for: selectedChatPresetID ?? ChatPreset.BuiltIn.chat.id)
             let presetGitInclusion = currentChatPreset.gitInclusion ?? .none
             switch presetGitInclusion {
             case .none: gitDiffInclusionModeForChat = .none
@@ -2015,7 +2018,11 @@ class PromptViewModel: ObservableObject {
         """
     )
 
-    let architectPrompt = StoredPrompt(
+    var architectPrompt: StoredPrompt {
+        Self.defaultArchitectPrompt
+    }
+
+    static let defaultArchitectPrompt = StoredPrompt(
         id: UUID(uuidString: "8E81AAC2-79CE-4897-A59E-EFD81EEBB7E9")!,
         title: "[Architect]",
         content: """
@@ -2119,7 +2126,11 @@ class PromptViewModel: ObservableObject {
         """
     )
 
-    private let engineerPrompt = StoredPrompt(
+    private var engineerPrompt: StoredPrompt {
+        Self.defaultEngineerPrompt
+    }
+
+    static let defaultEngineerPrompt = StoredPrompt(
         id: UUID(uuidString: "4798D902-CC16-4B5B-8859-27CCF93151BC")!,
         title: "[Engineer]",
         content: """
@@ -2149,7 +2160,11 @@ class PromptViewModel: ObservableObject {
         """
     )
 
-    private let mcpPairProgramPrompt = StoredPrompt(
+    private var mcpPairProgramPrompt: StoredPrompt {
+        Self.defaultMcpPairProgramPrompt
+    }
+
+    static let defaultMcpPairProgramPrompt = StoredPrompt(
         id: UUID(uuidString: "A7E8F2C1-3D5B-4E9A-BC6D-8F2A7C9E1D3B")!,
         title: "[MCP: Pair Program]",
         content: """
@@ -2297,7 +2312,11 @@ class PromptViewModel: ObservableObject {
         """
     )
 
-    let reviewPrompt = StoredPrompt(
+    var reviewPrompt: StoredPrompt {
+        Self.defaultReviewPrompt
+    }
+
+    static let defaultReviewPrompt = StoredPrompt(
         id: UUID(uuidString: "D7F1B2E4-3C5A-6B8D-CF8E-1F5D0E2A4C6B")!,
         title: "[Review]",
         content: """
@@ -2343,7 +2362,11 @@ class PromptViewModel: ObservableObject {
         """
     )
 
-    private let mcpAgentPrompt = StoredPrompt(
+    private var mcpAgentPrompt: StoredPrompt {
+        Self.defaultMcpAgentPrompt
+    }
+
+    static let defaultMcpAgentPrompt = StoredPrompt(
         id: UUID(uuidString: "B5F9D8E2-4C6A-5F0B-AD7E-9F3B8D0E2C4A")!,
         title: "[MCP: Agent]",
         content: """
@@ -2745,9 +2768,11 @@ class PromptViewModel: ObservableObject {
     }
 
     @MainActor
-    func setComposeTabsRemovalPreflight(_ hook: @escaping ComposeTabsRemovalHook) -> UUID {
+    func setComposeTabsRemovalPreflight(
+        prepareExactStash: PrepareExactStashCleanup? = nil, _ hook: @escaping ComposeTabsRemovalHook
+    ) -> UUID {
         let token = UUID()
-        composeTabsRemovalPreflight = (token, hook)
+        composeTabsRemovalPreflight = (token, hook, prepareExactStash)
         return token
     }
 
@@ -2815,18 +2840,47 @@ class PromptViewModel: ObservableObject {
         }
     }
 
+    @TaskLocal static var exactRemovalPreflightProof: (@MainActor @Sendable () -> Bool)?
+
+    @TaskLocal private static var stashedTabCleanupProof: (@MainActor @Sendable (UUID) -> Bool)?
+
+    @MainActor
+    static func permitsPostStashCleanup(tabID: UUID) -> Bool {
+        stashedTabCleanupProof?(tabID) ?? true
+    }
+
+    static var hasExactPostStashCleanup: Bool {
+        stashedTabCleanupProof != nil
+    }
+
     @MainActor
     private func runPostProjectionComposeTabCleanup(
         _ tabIDs: Set<UUID>,
         reason: ComposeTabRemovalReason,
-        workspaceID: UUID
+        workspaceID: UUID,
+        expectedStashIDs: [UUID: UUID]? = nil
     ) async -> [ComposeTabPostRemovalIssue] {
         if reason != .stash {
             deleteGitDataForClosingTabs(tabIDs: tabIDs)
         }
-        await notifyComposeTabsWillClose(tabIDs, reason: reason)
-        await cleanupMCPStateForClosingTabs(tabIDs)
-        let issues = await notifyComposeTabsDidRemove(tabIDs, reason: reason, workspaceID: workspaceID)
+        let proof: (@MainActor @Sendable (UUID) -> Bool)? = expectedStashIDs.map { expectedStashIDs in
+            { @MainActor @Sendable tabID in
+                guard let stashID = expectedStashIDs[tabID],
+                      let workspace = self.workspaceManager?.composeTabCarrierWorkspace(workspaceID: workspaceID)?.workspace
+                else { return false }
+                return !workspace.composeTabs.contains { $0.id == tabID }
+                    && workspace.stashedTabs.contains { $0.id == stashID && $0.tab.id == tabID }
+            }
+        }
+        let issues = await Self.$stashedTabCleanupProof.withValue(proof) {
+            await notifyComposeTabsWillClose(tabIDs.filter { Self.permitsPostStashCleanup(tabID: $0) }, reason: reason)
+            await cleanupMCPStateForClosingTabs(tabIDs, includeTabWideRunCleanup: proof == nil) {
+                Self.permitsPostStashCleanup(tabID: $0)
+            }
+            return await notifyComposeTabsDidRemove(
+                tabIDs.filter { Self.permitsPostStashCleanup(tabID: $0) }, reason: reason, workspaceID: workspaceID
+            )
+        }
         #if DEBUG
             for tabID in tabIDs {
                 perfRecorder.markSidebarDeleteFullCleanupComplete(
@@ -4004,6 +4058,7 @@ class PromptViewModel: ObservableObject {
         withIDs ids: Set<UUID>,
         isMutationContextCurrent: (@MainActor () -> Bool)? = nil,
         postPreflightValidation: (@MainActor () -> Bool)? = nil,
+        validateBeforeRequiredSave: (@MainActor () async -> Bool)? = nil,
         expandCascade: Bool = true,
         validateOnly: Bool = false,
         onProjectionRemovalCommitted: ComposeTabsProjectionRemovalCallback? = nil
@@ -4014,6 +4069,7 @@ class PromptViewModel: ObservableObject {
             expandCascade: expandCascade,
             isMutationContextCurrent: isMutationContextCurrent,
             postPreflightValidation: postPreflightValidation,
+            validateBeforeRequiredSave: validateBeforeRequiredSave,
             validateOnly: validateOnly,
             onProjectionRemovalCommitted: onProjectionRemovalCommitted
         )
@@ -4072,6 +4128,7 @@ class PromptViewModel: ObservableObject {
         expandCascade: Bool = true,
         isMutationContextCurrent: (@MainActor () -> Bool)? = nil,
         postPreflightValidation: (@MainActor () -> Bool)? = nil,
+        validateBeforeRequiredSave: (@MainActor () async -> Bool)? = nil,
         validateOnly: Bool = false,
         onProjectionRemovalCommitted: ComposeTabsProjectionRemovalCallback? = nil
     ) async -> ComposeTabMutationReport {
@@ -4101,14 +4158,11 @@ class PromptViewModel: ObservableObject {
             )])
         }
 
-        func mutationOwnerIsCurrent() -> Bool {
+        let mutationContextIsCurrent: @MainActor @Sendable () -> Bool = {
             manager.activeWorkspace?.id == workspace.id
                 && manager.workspaces.indices.contains(index)
                 && manager.workspaces[index].id == workspace.id
-        }
-
-        func mutationContextIsCurrent() -> Bool {
-            mutationOwnerIsCurrent() && (isMutationContextCurrent?() ?? true)
+                && (isMutationContextCurrent?() ?? true)
         }
 
         guard mutationContextIsCurrent() else {
@@ -4171,17 +4225,22 @@ class PromptViewModel: ObservableObject {
             return report
         }
 
+        // Validate asynchronous authority before required persistence. Its final save claim must
+        // remain current through the remaining synchronous commit checks.
+        if let validateBeforeRequiredSave, await !validateBeforeRequiredSave() {
+            return rejection(.mutationContextChanged, message: "Authority changed before required persistence.")
+        }
         // Required persistence must succeed before any runtime teardown or projection mutation.
         guard mutationContextIsCurrent(),
               tabsBeingClosed.allSatisfy({ manager.canPresentComposeTab(workspaceID: workspace.id, tabID: $0) })
         else {
             return rejection(.mutationContextChanged, message: "The workspace or selection changed before preflight.")
         }
-        switch await runComposeTabsRemovalPreflight(
-            tabsBeingClosed,
-            reason: reason,
-            workspaceID: workspace.id
-        ) {
+        let preflightProof: (@MainActor @Sendable () -> Bool)? = validateBeforeRequiredSave == nil ? nil : mutationContextIsCurrent
+        let preflight = await Self.$exactRemovalPreflightProof.withValue(preflightProof) {
+            await runComposeTabsRemovalPreflight(tabsBeingClosed, reason: reason, workspaceID: workspace.id)
+        }
+        switch preflight {
         case .proceed:
             break
         case let .abort(failure):
@@ -4289,12 +4348,22 @@ class PromptViewModel: ObservableObject {
         report.removedComposeTabIDs.formUnion(tabsBeingClosed)
         report.stashIDsByComposeTabID = newStashIDs
         dirtyTabIDs.subtract(resolvedIDs)
+        // Detach the committed stash's runtime before listeners or activation can restore it.
+        let settleExactStash: ExactStashSettlement? = if reason == .stash, validateBeforeRequiredSave != nil {
+            composeTabsRemovalPreflight?.prepareExactStash?(
+                Dictionary(uniqueKeysWithValues: stashedTabs.filter { newStashIDs[$0.tab.id] == $0.id }.map { ($0.tab.id, $0.tab.activeAgentSessionID) }),
+                workspace.id
+            )
+        } else {
+            nil
+        }
 
         func currentRemovalOwner() -> (index: Int, workspace: WorkspaceModel)? {
             guard manager.activeWorkspaceID == workspace.id else { return nil }
             return manager.composeTabCarrierWorkspace(workspaceID: workspace.id)
         }
-        func supersededContinuation() -> ComposeTabMutationReport {
+        func supersededContinuation() async -> ComposeTabMutationReport {
+            if let settleExactStash { await report.cleanupIssues.append(contentsOf: settleExactStash()) }
             // The removal publication already happened. Preserve that receipt while refusing
             // to apply selection or editor state through a replacement owner.
             report.cleanupIssues.append(contentsOf: tabsBeingClosed.map {
@@ -4305,13 +4374,13 @@ class PromptViewModel: ObservableObject {
         guard let published = currentRemovalOwner(),
               published.workspace.composeTabs == tabs, published.workspace.stashedTabs == stashedTabs,
               published.workspace.activeComposeTabID == previousActiveID
-        else { return supersededContinuation() }
+        else { return await supersededContinuation() }
         let presentableTabs = tabs.filter { manager.canPresentComposeTab(workspaceID: workspace.id, tabID: $0.id) }
         if presentableTabs.isEmpty,
            let blankTab = appendStoredReplacementBlankComposeTabIfNeeded(manager: manager, workspaceIndex: published.index)
         {
             await applyReplacementBlankComposeTab(blankTab, manager: manager, workspaceID: workspace.id)
-            guard let current = currentRemovalOwner() else { return supersededContinuation() }
+            guard let current = currentRemovalOwner() else { return await supersededContinuation() }
             loadComposeTabsFromWorkspace(current.workspace)
             onProjectionRemovalCommitted?(tabsBeingClosed)
             #if DEBUG
@@ -4328,8 +4397,10 @@ class PromptViewModel: ObservableObject {
             await report.cleanupIssues.append(contentsOf: runPostProjectionComposeTabCleanup(
                 tabsBeingClosed,
                 reason: reason,
-                workspaceID: workspace.id
+                workspaceID: workspace.id,
+                expectedStashIDs: reason == .stash && validateBeforeRequiredSave != nil ? newStashIDs : nil
             ))
+            if let settleExactStash { await report.cleanupIssues.append(contentsOf: settleExactStash()) }
             if reason == .close, expandCascade, !archivedTargetsToDelete.isEmpty {
                 await report.merge(deleteResolvedStashedTabs(
                     targets: archivedTargetsToDelete,
@@ -4376,7 +4447,7 @@ class PromptViewModel: ObservableObject {
             activeComposeTabID = newActiveID
         }
 
-        guard let current = currentRemovalOwner() else { return supersededContinuation() }
+        guard let current = currentRemovalOwner() else { return await supersededContinuation() }
         loadComposeTabsFromWorkspace(current.workspace)
         onProjectionRemovalCommitted?(tabsBeingClosed)
         #if DEBUG
@@ -4393,8 +4464,10 @@ class PromptViewModel: ObservableObject {
         await report.cleanupIssues.append(contentsOf: runPostProjectionComposeTabCleanup(
             tabsBeingClosed,
             reason: reason,
-            workspaceID: workspace.id
+            workspaceID: workspace.id,
+            expectedStashIDs: reason == .stash && validateBeforeRequiredSave != nil ? newStashIDs : nil
         ))
+        if let settleExactStash { await report.cleanupIssues.append(contentsOf: settleExactStash()) }
         if reason == .close, expandCascade, !archivedTargetsToDelete.isEmpty {
             await report.merge(deleteResolvedStashedTabs(
                 targets: archivedTargetsToDelete,
@@ -4406,13 +4479,19 @@ class PromptViewModel: ObservableObject {
     }
 
     @MainActor
-    private func cleanupMCPStateForClosingTabs(_ tabIDs: Set<UUID>) async {
+    private func cleanupMCPStateForClosingTabs(
+        _ tabIDs: Set<UUID>, includeTabWideRunCleanup: Bool, isCurrent: (UUID) -> Bool
+    ) async {
         guard !tabIDs.isEmpty else { return }
         guard let windowState = WindowStatesManager.shared.allWindows.first(where: { $0.windowID == windowID }) else { return }
 
-        for tabID in tabIDs {
+        for tabID in tabIDs where isCurrent(tabID) {
             windowState.mcpServer.purgeClosedTabContext(route: windowState.mcpServer.routeResources, tabID: tabID)
-            await ServerNetworkManager.shared.cleanupRunRoutingState(forTabID: tabID, windowID: windowID)
+            // Identity-checked stash cleanup leaves run routing to the Agent removal listener, which
+            // has the original run ID. A later network-actor tab sweep could catch a restored route.
+            if includeTabWideRunCleanup {
+                await ServerNetworkManager.shared.cleanupRunRoutingState(forTabID: tabID, windowID: windowID)
+            }
         }
     }
 
@@ -6115,12 +6194,12 @@ class PromptViewModel: ObservableObject {
 
     func currentChatPreset() -> ChatPreset {
         if let id = selectedChatPresetID {
-            return resolvedChatPreset(for: id)
+            return Self.resolvedWorkspaceChatPreset(for: id)
         }
         return ChatPreset.BuiltIn.chat
     }
 
-    private func resolvedChatPreset(for id: UUID) -> ChatPreset {
+    static func resolvedWorkspaceChatPreset(for id: UUID) -> ChatPreset {
         if let preset = ChatPresetManager.shared.preset(with: id) {
             return preset
         }
@@ -6240,7 +6319,7 @@ class PromptViewModel: ObservableObject {
 
     @MainActor
     func selectChatPreset(_ id: UUID) {
-        let preset = resolvedChatPreset(for: id)
+        let preset = Self.resolvedWorkspaceChatPreset(for: id)
         applyChatPreset(preset, using: id)
     }
 
@@ -6429,49 +6508,7 @@ class PromptViewModel: ObservableObject {
             throw ChatToolError.invalidParams("Chat Preset '\(chatPreset.name)' has no resolvable prompt context.")
         }
         let activeConfig = applyingGlobalCodeMapOverride(resolved)
-        let idsCandidate = activeConfig.storedPromptIds ?? chatPreset.storedPromptIds
-        let systemStoredPrompt: StoredPrompt? = if chatPreset.useStoredPromptsAsSystem ?? false,
-                                                   let ids = idsCandidate,
-                                                   ids.count == 1,
-                                                   let only = ids.first
-        {
-            storedPrompts.first(where: { $0.id == only })
-        } else {
-            nil
-        }
-        let systemPrompt: String
-        switch mode {
-        case .plan:
-            var prompt = customPlanningPrompt.isEmpty ? architectPrompt.content : customPlanningPrompt
-            prompt += "\n\nYou may include one chat-name tag on its own line near the top: <chatName=\"Unique name describing user request\"/>"
-            prompt += "\n\nProvide your response in clean, well-formatted Markdown. Use proper headings, lists, code blocks, and other Markdown elements to make your response easy to read and understand. Do not emit machine-readable edit blocks."
-            systemPrompt = prompt
-        case .chat, .review:
-            if let systemStoredPrompt {
-                var prompt = systemStoredPrompt.content
-                prompt += "\n\nYou may include one chat-name tag on its own line near the top: <chatName=\"Unique name describing user request\"/>"
-                prompt += "\n\nProvide your response in clean, well-formatted Markdown. Use proper headings, lists, code blocks, and other Markdown elements to make your response easy to read and understand. Do not emit machine-readable edit blocks."
-                systemPrompt = prompt
-            } else {
-                systemPrompt = getChatPrompt()
-            }
-        }
-        let metaInstructions: [MetaInstruction] = if let ids = activeConfig.storedPromptIds, !ids.isEmpty, systemStoredPrompt == nil {
-            storedPrompts
-                .filter { ids.contains($0.id) }
-                .map { MetaInstruction(title: $0.title, content: $0.content) }
-        } else if let systemStoredPrompt {
-            metaInstructionsForChat.filter { $0.title != systemStoredPrompt.title }
-        } else {
-            metaInstructionsForChat
-        }
-        return OraclePromptConfiguration(
-            chatPreset: chatPreset,
-            mode: mode,
-            promptContext: activeConfig,
-            systemPrompt: systemPrompt,
-            metaInstructions: metaInstructions
-        )
+        return OraclePromptConfiguration.capture(chatPreset: chatPreset, mode: mode, activeConfig: activeConfig, storedPrompts: storedPrompts, planningPrompt: customPlanningPrompt.isEmpty ? architectPrompt.content : customPlanningPrompt, chatPrompt: getChatPrompt(), metaInstructionsForChat: metaInstructionsForChat)
     }
 
     func packagePrompt(
@@ -6603,33 +6640,7 @@ class PromptViewModel: ObservableObject {
                 if requiresSelectedFileContent {
                     try PromptSelectedFileContentRequirement.validate(preAssembly, config: activeConfig)
                 }
-                let (_, codeEntries) = PromptPackagingService.partitionPromptEntriesForGitDiff(
-                    preAssembly.entries
-                )
-                let partitionedBlocks = PromptPackagingService.generatePartitionedFileBlocks(
-                    codeEntries,
-                    filePathDisplay: filePathDisplay,
-                    codemapPresentation: preAssembly.codemapPresentation,
-                    displayPathResolver: { entry in
-                        preAssembly.displayPath(for: entry)
-                    }
-                )
-                let fileTreeString = PromptPackagingService.combinedFileMapContent(
-                    fileTreeContent: preAssembly.fileTreeContent,
-                    codemapBlocks: partitionedBlocks.codemapBlocks
-                ) ?? ""
-                let message = PromptPackagingService.buildAIMessage(
-                    systemPrompt: systemPrompt,
-                    metaInstructions: metaForThisChat,
-                    fileTree: fileTreeString,
-                    fileContents: partitionedBlocks.contentBlocks,
-                    gitDiff: preAssembly.gitDiff,
-                    conversation: conversation,
-                    temperature: temperature,
-                    promptSectionsOrder: self.promptSectionsOrder,
-                    disabledPromptSections: self.disabledPromptSections,
-                    duplicateUserInstructionsAtTop: self.duplicateUserInstructionsAtTop
-                )
+                let message = OraclePromptPackaging.message(from: preAssembly, filePathDisplay: filePathDisplay, systemPrompt: systemPrompt, metaInstructions: metaForThisChat, conversation: conversation, temperature: temperature, order: self.promptSectionsOrder, disabled: self.disabledPromptSections, duplicateUserInstructions: self.duplicateUserInstructionsAtTop)
                 return (message, preAssembly)
             }
         } catch {
@@ -6661,7 +6672,11 @@ class PromptViewModel: ObservableObject {
     }
 
     func getChatPrompt() -> String {
-        if fileManager.visibleRootFolders.isEmpty {
+        Self.chatPrompt(hasRoots: !fileManager.visibleRootFolders.isEmpty)
+    }
+
+    static func chatPrompt(hasRoots: Bool) -> String {
+        if !hasRoots {
             return """
             Answer clearly and directly. Format every response in markdown.
 
@@ -6723,52 +6738,7 @@ class PromptViewModel: ObservableObject {
     /// This is more stable than checking array membership, which can fail when enum definitions change.
     @MainActor
     private func isProviderConfigured(for model: AIModel) -> Bool {
-        guard let api = apiSettingsViewModel else { return false }
-
-        switch model.providerType {
-        case .anthropic:
-            return api.isAnthropicKeyValid
-        case .openAI:
-            return api.isOpenAIKeyValid
-        case .gemini:
-            return api.isGeminiKeyValid
-        case .azure:
-            return api.isAzureKeyValid
-        case .openRouter:
-            return api.isOpenRouterKeyValid
-        case .ollama:
-            return api.isOllamaURLValid && api.isOllamaModelValid
-        case .deepseek:
-            return api.isDeepSeekKeyValid
-        case .fireworks:
-            return api.isFireworksKeyValid
-        case .customProvider:
-            return api.isCustomProviderValid
-        case .grok:
-            return api.isGrokKeyValid
-        case .groq:
-            return api.isGroqKeyValid
-        case .zAI:
-            return api.isZaiKeyValid
-        case .claudeCode:
-            if let backendID = ClaudeCodeAIModelCatalog.compatibleBackendID(for: model) {
-                return api.compatibleBackendIsActive(backendID)
-            }
-            return api.isClaudeCodeConnected
-        case .codex:
-            return api.isCodexConnected
-        case .openCode:
-            return api.isOpenCodeConnected
-        case .cursor:
-            return api.isCursorConnected
-        case .grokBuild:
-            return api.isGrokBuildConnected
-        case .antigravity:
-            return AntigravityCLILocator.installedCommand() != nil
-                && ACPAIModelCatalog.antigravityModelOption(for: model.modelName) != nil
-        case .devin:
-            return DevinRuntimeLocator.isInstalledSync()
-        }
+        apiSettingsViewModel?.isProviderConfigured(for: model) ?? false
     }
 
     /// Checks if a stored model rawValue is safe to preserve as a preference.
@@ -7014,6 +6984,24 @@ extension PromptViewModel {
 
     /// Internal resolver that merges a preset with working customizations and current UI defaults.
     func resolvePromptContext(_ preset: CopyPreset, custom: CopyCustomizations?) -> PromptContextResolved {
+        Self.resolvePromptContext(
+            preset,
+            custom: custom,
+            fileTreeOption: fileTreeOption,
+            codeMapUsage: codeMapUsage,
+            codeMapsGloballyDisabled: codeMapsGloballyDisabled,
+            gitMode: gitViewModel.gitDiffInclusionMode
+        )
+    }
+
+    static func resolvePromptContext(
+        _ preset: CopyPreset,
+        custom: CopyCustomizations?,
+        fileTreeOption: FileTreeOption,
+        codeMapUsage: CodeMapUsage,
+        codeMapsGloballyDisabled: Bool,
+        gitMode: GitDiffInclusionMode
+    ) -> PromptContextResolved {
         // Manual preset is the only place where per-workspace overrides apply
         let isManualPreset = (preset.builtInKind == .manual) || (preset.id == BuiltInCopyPresets.manual.id)
         let effectiveCustom = isManualPreset ? custom : nil
@@ -7027,7 +7015,7 @@ extension PromptViewModel {
         // File-tree and code-map behaviour (fallback to current UI)
         let desiredFileTreeMode = effectiveCustom?.fileTreeMode ?? preset.fileTreeMode ?? fileTreeOption
 
-        let desiredCodeMapUsage = Self.resolveCopyCodeMapUsage(
+        let desiredCodeMapUsage = PromptViewModel.resolveCopyCodeMapUsage(
             isManualPreset: isManualPreset,
             customCodeMapUsage: effectiveCustom?.codeMapUsage,
             presetCodeMapUsage: preset.codeMapUsage,
@@ -7035,10 +7023,10 @@ extension PromptViewModel {
             globallyDisabled: codeMapsGloballyDisabled
         )
 
-        let desiredGitInclusion = Self.mapGitInclusion(
+        let desiredGitInclusion = PromptViewModel.mapGitInclusion(
             custom: effectiveCustom?.gitInclusion,
             preset: preset.gitInclusion,
-            uiMode: gitViewModel.gitDiffInclusionMode,
+            uiMode: gitMode,
             isManualPreset: isManualPreset
         )
 
@@ -7319,6 +7307,7 @@ extension PromptViewModel {
             sessionID: sessionID,
             bindings: bindings,
             base: effectiveBase,
+            selectedRootPath: gitViewModel.selectedRootFolder?.standardizedFullPath,
             store: workspaceFileContextStore
         )
     }
@@ -7658,39 +7647,17 @@ extension PromptViewModel {
 
     /// Build a resolved config from a ChatPreset when it does not reference a CopyPreset.
     func resolvedPromptContext(from chatPreset: ChatPreset) -> PromptContextResolved? {
-        // Synthesize from ChatPreset fields, using current UI defaults as fallback
-        let isManualChatPreset = (chatPreset.id == ChatPreset.BuiltIn.manual.id)
-        let resolvedGit: GitInclusion = if let gi = chatPreset.gitInclusion {
-            gi
-        } else if isManualChatPreset {
-            switch gitDiffInclusionModeForChat {
-            case .none:
-                .none
-            case .selectedFiles:
-                .selected
-            case .all:
-                .complete
-            }
-        } else {
-            switch gitDiffInclusionModeForChat {
-            case .none:
-                .none
-            case .selectedFiles:
-                .selected
-            case .all:
-                .complete
-            }
+        let git: GitInclusion = switch gitDiffInclusionModeForChat {
+        case .none: .none
+        case .selectedFiles: .selected
+        case .all: .complete
         }
-
-        return PromptContextResolved(
-            includeFiles: true,
-            includeUserPrompt: true,
-            includeMetaPrompts: true,
-            includeFileTree: true,
-            fileTreeMode: chatPreset.fileTreeMode ?? fileTreeOptionForChat,
-            codeMapUsage: codeMapsGloballyDisabled ? .none : (chatPreset.codeMapUsage ?? codeMapUsageForChat),
-            gitInclusion: resolvedGit,
-            storedPromptIds: chatPreset.storedPromptIds
+        return OraclePromptPackaging.resolvedContext(
+            preset: chatPreset,
+            tree: fileTreeOptionForChat,
+            codeMaps: codeMapUsageForChat,
+            codeMapsDisabled: codeMapsGloballyDisabled,
+            git: git
         )
     }
 

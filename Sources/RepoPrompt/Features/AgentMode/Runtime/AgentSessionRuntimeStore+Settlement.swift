@@ -85,6 +85,12 @@ extension AgentSessionRuntimeStore.Scope {
         {
             blockers.insert(.provider)
         }
+        // An accepted group outlives its initiating request. Natural handoff must
+        // keep its writer and settings lease until the registry joins the worker.
+        if let owner = session.oracleBackgroundOwner, OracleBackgroundInvocationRegistry.shared.hasLiveOwner(owner) {
+            blockers.insert(.provider)
+        }
+        if executableHost?.route.contextBuilderRuns.values.contains(where: { $0.blocksSettlement(of: ObjectIdentifier(session)) }) == true { blockers.insert(.provider) }
         if worktrees.pendingTransitions != 0 { blockers.insert(.worktree) }
         let identity = ObjectIdentifier(session)
         if session.activeAgentSessionID.map({ saveQueue.inFlightSessionIDs.contains($0) }) == true

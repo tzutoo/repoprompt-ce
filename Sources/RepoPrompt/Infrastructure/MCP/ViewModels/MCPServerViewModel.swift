@@ -476,7 +476,7 @@ final class MCPServerViewModel: ObservableObject {
     let logger = Logger(label: "com.repoprompt.mcp")
 
     #if DEBUG
-        private var oracleChatSendOverrideForTesting: MCPOracleToolService.SendChat?
+        private var oracleChatSendOverrideForTesting: MCPPhysicalOracleToolService.SendChat?
         var requestMetadataOverrideForTesting: RequestMetadata?
         var agentRunDispatchOverrideForTesting: AgentExternalMCPRunStarter.DispatchInstruction?
         private var contextBuilderFollowUpOverrideForTesting: MCPAppPhysicalCapabilityAdapters.RunMCPPlanOrQuestion?
@@ -499,7 +499,7 @@ final class MCPServerViewModel: ObservableObject {
             debugBeforeDomainReadContextResolutionForTesting = handler
         }
 
-        func setOracleChatSendOverrideForTesting(_ override: MCPOracleToolService.SendChat?) {
+        func setOracleChatSendOverrideForTesting(_ override: MCPPhysicalOracleToolService.SendChat?) {
             oracleChatSendOverrideForTesting = override
         }
 
@@ -555,7 +555,7 @@ final class MCPServerViewModel: ObservableObject {
         func executeAskOracleForTesting(args: [String: Value]) async throws -> Value {
             let context = await trustedLocalInvocationForTesting(toolName: MCPWindowToolName.askOracle)
             return try await MCPInvocationContextBridge.withInvocation(context) {
-                try await oracleToolService(route: routeResources).executeAskOracle(args: args, invocationContext: context)
+                try await oracleToolService(route: routeResources, invocation: context).executeAskOracle(args: args, invocationContext: context)
             }
         }
 
@@ -603,8 +603,17 @@ final class MCPServerViewModel: ObservableObject {
         }
     #endif
 
-    private func oracleToolService(route routeResources: MCPHostRouteResources) -> MCPOracleToolService {
-        MCPOracleToolService(
+    private func oracleToolService(route routeResources: MCPHostRouteResources, invocation: ToolInvocationContext? = nil) -> MCPPhysicalOracleToolService {
+        let workspaceID = oracleVM.workspaceManager.activeWorkspaceID
+        let requireCaller: @MainActor @Sendable () async throws -> Void = { [weak self] in
+            guard let invocation else { return }
+            try Task.checkCancellation()
+            guard let self,
+                  await ServerNetworkManager.shared.validateToolInvocationContext(invocation, expectedWindowID: windowID, expectedServerViewModelIdentity: ObjectIdentifier(self)),
+                  let window = try? requireTargetWindow(), !window.isClosing,
+                  window.workspaceManager.activeWorkspaceID == workspaceID else { throw MCPFileToolAuthorityFailure.superseded }
+        }
+        return MCPPhysicalOracleToolService(
             askOracleToolName: MCPWindowToolName.askOracle,
             oracleSendToolName: MCPWindowToolName.oracleSend,
             oracleChatLogToolName: MCPWindowToolName.oracleChatLog,
@@ -640,7 +649,7 @@ final class MCPServerViewModel: ObservableObject {
                 else {
                     return nil
                 }
-                return try OracleViewModel.OracleSendPackagingContext(delegated: context)
+                return try OracleSendPackagingContext(delegated: context)
             },
             rebindChatSessionIfNeeded: { [self] metadata, chatIDString in
                 try rebindOracleChatSessionIfNeeded(route: routeResources, metadata: metadata, chatIDString: chatIDString)
@@ -668,6 +677,15 @@ final class MCPServerViewModel: ObservableObject {
                         return try await override(args, promptVM, tabContext)
                     }
                 #endif
+                if let context = tabContext, context.origin == .askOracle {
+                    let window = try requireTargetWindow()
+                    let execution = try oracleVM.agentOracleExecution(context: context) {
+                        try await requireCaller()
+                        try Task.checkCancellation()
+                        guard !window.isClosing, window.workspaceManager.activeWorkspaceID == context.workspaceID else { throw MCPFileToolAuthorityFailure.superseded }
+                    }
+                    return try await execution.send(args, context: context)
+                }
                 return try await oracleVM.tool_chatSendWithConfiguredRoster(
                     args: args,
                     promptVM: promptVM,
@@ -675,8 +693,8 @@ final class MCPServerViewModel: ObservableObject {
                 )
             },
             exportOracleResponse: { [self] request in
-                try await exportOracleResponse(request)
-            }
+                try await GeneratedOracleExportFileWriter(store: promptVM.workspaceFileContextStore, requireCreateAuthority: requireCaller).exportOracleResponse(request)
+            }, requireLiveReply: requireCaller
         )
     }
 
@@ -1054,7 +1072,7 @@ final class MCPServerViewModel: ObservableObject {
                 window.agentModeViewModel.acceptSelfNoopBody(origin: origin, endpoint: endpoint, invocationID: invocationID)
             },
             readSelf: { window, endpoint, origin in
-                window.agentModeViewModel.agentSelfContextSnapshot(endpoint: endpoint, origin: origin)
+                window.agentModeViewModel.linkExecutionRuntime.agentSelfContextSnapshot(endpoint: endpoint, origin: origin)
             },
             scheduleCompact: { window, endpoint, origin, note, key in
                 await window.agentModeViewModel.linkExecutionRuntime.agentSelfCompactMCPAdmission(
@@ -1370,6 +1388,10 @@ final class MCPServerViewModel: ObservableObject {
             executeAskOracle: { [weak self, service = self.service, windowID = routeResources.identity.routeID] args in
                 guard let self else { throw MCPError.internalError("Window deallocated while executing ask_oracle") }
                 let invocationContext = try service.captureInvocationContext(toolName: MCPWindowToolName.askOracle, expectedWindowID: windowID)
+                let (oracle, admission) = try await MainActor.run {
+                    let oracle = self.oracleToolService(route: routeResources, invocation: invocationContext)
+                    return try (oracle, oracle.captureHistoryAdmission(args))
+                }
                 let metadata = invocationContext.metadata
                 try await MCPServerViewModel.requireReadFileAutoSelectionPrerequisite {
                     try await self.drainReadFileAutoSelection(
@@ -1378,7 +1400,7 @@ final class MCPServerViewModel: ObservableObject {
                         requirement: .mirroredSelectionAndMetrics
                     )
                 }
-                return try await oracleToolService(route: routeResources).executeAskOracle(args: args, invocationContext: invocationContext)
+                return try await oracle.executeAskOracle(args: args, invocationContext: invocationContext, historyTicket: admission)
             },
             executeOracleSend: { [weak self, service = self.service, windowID = routeResources.identity.routeID] args in
                 guard let self else { throw MCPError.internalError("Window deallocated while executing oracle_send") }
@@ -1816,16 +1838,6 @@ final class MCPServerViewModel: ObservableObject {
                     reviewGitContext: reviewGitContext
                 )
             },
-            buildManageSelectionSetSelection: { [weak self] inputs, mode, existing, hasFullFileArtifactInputs, lookupRootScope in
-                guard let self else { return MCPServerViewModel.BuildStoredSelectionResult(selection: existing, invalidPaths: [], codemapUnavailable: []) }
-                return await buildManageSelectionSetSelection(
-                    from: inputs,
-                    mode: mode,
-                    existing: existing,
-                    hasFullFileArtifactInputs: hasFullFileArtifactInputs,
-                    lookupRootScope: lookupRootScope
-                )
-            },
             resolveManageSelectionArtifactInputs: { [weak self] request in
                 guard let self else {
                     return MCPManageSelectionArtifactResolution(
@@ -1845,14 +1857,6 @@ final class MCPServerViewModel: ObservableObject {
                 guard let self else { return false }
                 return await validateManageSelectionArtifactFence(fence)
             },
-            mutatePreResolvedFullFilePaths: { [weak self] base, absolutePaths, mode in
-                guard let self else { return base }
-                return mutatePreResolvedFullFilePaths(
-                    base: base,
-                    absolutePaths: absolutePaths,
-                    mode: mode
-                )
-            },
             commitManageSelectionArtifactMutation: { [weak self] resolvedContext, metadata, expectedPhysicalSelection, requestedPhysicalSelection, lookupContext, fence in
                 guard let self else {
                     return .unavailable(reason: "window deallocated during selection commit")
@@ -1866,36 +1870,6 @@ final class MCPServerViewModel: ObservableObject {
                     lookupContext: lookupContext,
                     fence: fence
                 )
-            },
-            addStoredSelectionPaths: { [weak self] existing, paths, rawPaths, mode, lookupRootScope in
-                guard let self else { return MCPServerViewModel.AddStoredSelectionResult(selection: existing, invalidPaths: [], resolvedMap: [:], mutated: false, codemapUnavailable: []) }
-                return await addStoredSelectionPaths(existing: existing, paths: paths, rawPaths: rawPaths, mode: mode, lookupRootScope: lookupRootScope)
-            },
-            removeStoredSelectionPaths: { [weak self] existing, paths, rawPaths, mode, lookupRootScope in
-                guard let self else { return (existing, [], [:], false) }
-                return await removeStoredSelectionPaths(existing: existing, paths: paths, rawPaths: rawPaths, mode: mode, lookupRootScope: lookupRootScope)
-            },
-            promoteStoredSelectionPaths: { [weak self] existing, paths, rawPaths, strict, lookupRootScope in
-                guard let self else { return (existing, [], false, 0) }
-                return await promoteStoredSelectionPaths(existing: existing, paths: paths, rawPaths: rawPaths, strict: strict, lookupRootScope: lookupRootScope)
-            },
-            demoteStoredSelectionPaths: { [weak self] existing, paths, rawPaths, strict, lookupRootScope in
-                guard let self else {
-                    return MCPServerViewModel.DemoteStoredSelectionResult(
-                        selection: existing,
-                        invalidPaths: [],
-                        codemapUnavailable: [],
-                        mutated: false,
-                        validCandidateCount: 0
-                    )
-                }
-                return await demoteStoredSelectionPaths(existing: existing, paths: paths, rawPaths: rawPaths, strict: strict, lookupRootScope: lookupRootScope)
-            },
-            computeSelectionSlicesVirtual: { [weak self] base, entries, mode, lookupRootScope in
-                guard let self else {
-                    return (base, MCPServerViewModel.MCPSelectionSlicesMutationResult(invalidPaths: [], resolvedMap: [:], snapshot: [:]), false)
-                }
-                return await computeSelectionSlicesVirtual(base: base, entries: entries, mode: mode, lookupRootScope: lookupRootScope)
             },
             persistResolvedTabContextSnapshot: { [weak self] resolvedContext, metadata, mutated in
                 guard let self else { return nil }
@@ -2297,6 +2271,7 @@ final class MCPServerViewModel: ObservableObject {
             execution: execution,
             fileProvider: MCPFileToolProvider(runtime: runtime, context: context, selection: selection, files: files),
             oracleProvider: MCPOracleToolProvider(runtime: runtime, execution: execution),
+            contextBuilderProvider: MCPContextBuilderToolProvider(runtime: runtime, execute: MCPPhysicalContextBuilderToolService.handler((execution, context, files))),
             sharedBindings: sharedBindings,
             resolveSpawnParentSessionID: { [weak self] metadata, targetWindow in
                 guard let self else { return nil }
@@ -5877,321 +5852,31 @@ final class MCPServerViewModel: ObservableObject {
         ) {
             throw failure
         }
-        if let failure = await MCPMutationRetryableFailure.mutationScopeFailure(
-            for: lookupContext,
-            store: promptVM.workspaceFileContextStore
-        ) {
-            throw failure
-        }
-        try Task.checkCancellation()
-        let effectivePath = lookupContext.translateInputPath(path)
-        let effectiveNewPath = newPath.map { lookupContext.translateInputPath($0) }
-        let shouldSelectCreatedFileInActiveUI = false
-        let store = promptVM.workspaceFileContextStore
-        let mutationRootMappings = await lookupContext.domainMutationPhysicalRootMappings(store: store)
-        var writtenFile: WorkspaceFileRecord?
-        await MCPToolExecutionHandlerPhaseContext.report(.fileActionsPreMutationChecks, transition: .completed)
-        try Task.checkCancellation()
-        await MCPToolExecutionHandlerPhaseContext.report(.fileActionsCatalogEligibility)
-        do {
-            let mutationPaths = [effectivePath] + (effectiveNewPath.map { [$0] } ?? [])
-            _ = try await store.awaitAppliedIngressForExplicitRequests(
-                userPaths: mutationPaths,
-                fallbackScope: lookupContext.rootScope,
-                timeout: MCPTimeoutPolicy.mutationPreflightFreshnessWaitTimeout
-            )
-        } catch is WorkspaceAppliedIngressWaitError {
-            throw MCPMutationRetryableFailure.workspaceFreshnessUnavailable()
-        }
-        await MCPToolExecutionHandlerPhaseContext.report(.fileActionsCatalogEligibility, transition: .completed)
-        try Task.checkCancellation()
-
-        do {
-            await MCPToolExecutionHandlerPhaseContext.report(.fileActionsMutationIO)
-            switch action.lowercased() {
-            case "create":
-                guard let content else {
-                    throw MCPError.invalidParams("content is required for create action")
-                }
-                let policy = (ifExists ?? "error").lowercased()
-                writtenFile = try await writeFile(
-                    path: effectivePath,
-                    content: content,
-                    overwrite: policy == "overwrite",
-                    addToSelection: shouldSelectCreatedFileInActiveUI,
-                    lookupRootScope: lookupContext.rootScope,
-                    mutationRootMappings: mutationRootMappings
-                ).file
-
-            case "delete":
-                // Validate that the path is absolute for safety. Destructive delete intentionally
-                // does not accept relative/display aliases even when other MCP tools can read them.
-                guard effectivePath.hasPrefix("/") else {
-                    throw MCPError.invalidParams("delete requires an absolute path. Received: \(path)")
-                }
-                try await moveItemToTrash(
-                    path: effectivePath,
-                    lookupRootScope: lookupContext.rootScope,
-                    mutationRootMappings: mutationRootMappings
-                )
-
-            case "move", "rename":
-                guard let newPath else {
-                    throw MCPError.invalidParams("new_path is required for move/rename action")
-                }
-                try await renameFile(
-                    oldPath: effectivePath,
-                    newPath: effectiveNewPath ?? newPath,
-                    lookupRootScope: lookupContext.rootScope,
-                    mutationRootMappings: mutationRootMappings
-                )
-
-            default:
-                throw MCPError.invalidParams("invalid action: \(action). Must be 'create', 'delete', or 'move'")
-            }
-            await MCPToolExecutionHandlerPhaseContext.report(.fileActionsMutationIO, transition: .completed)
-        } catch is CancellationError {
-            await MCPToolExecutionHandlerPhaseContext.report(.fileActionsMutationIO, transition: .completed)
-            throw CancellationError()
-        } catch let fmErr as FileManagerError {
-            await MCPToolExecutionHandlerPhaseContext.report(.fileActionsMutationIO, transition: .completed)
-            // Convert internal file-manager errors to friendly, contextual MCP errors
-            throw await mapFileManagerErrorToMCP(fmErr, action: action, path: path)
-        } catch let mcpErr as MCPError {
-            await MCPToolExecutionHandlerPhaseContext.report(.fileActionsMutationIO, transition: .completed)
-            throw mcpErr
-        } catch {
-            await MCPToolExecutionHandlerPhaseContext.report(.fileActionsMutationIO, transition: .completed)
-            // Generic fallback
-            throw MCPError.invalidParams("File action '\(action)' failed: \(error.localizedDescription)")
-        }
-
-        // The filesystem mutation is durable. From this point cancellation must not be
-        // misreported as a safe-to-retry pre-mutation failure.
-        await MCPToolExecutionHandlerPhaseContext.report(.fileActionsPostMutationCatalog)
-        // Workspace-backed mutations publish their catalog delta before returning.
-        // Re-entering the store here to await watcher ingress is both redundant and
-        // unsafe for request settlement: a concurrent Context Builder rebuild can hold
-        // the store actor after the durable mutation and strand this acknowledgement.
-        // External watcher reconciliation remains asynchronous by design.
-        let freshness = "fresh"
-        await MCPToolExecutionHandlerPhaseContext.report(.fileActionsPostMutationCatalog, transition: .completed)
-        var acknowledgementWarnings: [String] = []
-        if Task.isCancelled {
-            acknowledgementWarnings.append(
-                "Reply delivery was cancelled after the durable mutation. Inspect the filesystem and use operation ID \(operationID) only to correlate this result; do not blindly replay."
-            )
-        }
-        if action.lowercased() == "create" {
-            await MCPToolExecutionHandlerPhaseContext.report(.fileActionsPostMutationSelection)
-            if let warning = await selectCreatedFile(
-                route: routeResources,
-                writtenFile,
-                resolvedContext: resolvedContext,
-                metadata: metadata,
-                lookupContext: lookupContext
-            ) {
-                acknowledgementWarnings.append(warning)
-            }
-            await MCPToolExecutionHandlerPhaseContext.report(.fileActionsPostMutationSelection, transition: .completed)
-        }
-        return MCPFileActionMutationAcknowledgement(
-            warning: acknowledgementWarnings.isEmpty ? nil : acknowledgementWarnings.joined(separator: " "),
-            operationID: operationID,
-            mutationState: "applied",
-            freshness: freshness
-        )
-    }
-
-    /// Creates a **new** file, with optional overwrite behavior.
-    /// - Parameter overwrite: when true and a file already exists, its content will be replaced.
-    @discardableResult
-    private func writeFile(
-        path: String,
-        content: String,
-        overwrite: Bool = false,
-        addToSelection: Bool = true,
-        lookupRootScope: WorkspaceLookupRootScope = .visibleWorkspace,
-        mutationRootMappings: [DomainMutationPhysicalRootMapping] = []
-    ) async throws -> WorkspaceFileEditHost.WriteReceipt {
-        do {
-            let store = promptVM.workspaceFileContextStore
-            let mutationService = WorkspaceFileMutationService(store: store)
-            let target: WorkspaceFileEditHost.Target = if let existing = await mutationService.exactExistingFile(
-                path,
-                rootScope: lookupRootScope
-            ) {
-                .existing(existing)
-            } else {
-                .create(path: path)
-            }
-            let receipt = WorkspaceFileEditHost.WriteReceipt()
-            let host = WorkspaceFileEditHost(
-                store: store,
-                target: target,
-                selectionCoordinator: selectionCoordinator,
-                lookupRootScope: lookupRootScope,
-                createPathResolutionPolicy: .literalPreferredIfStronger,
-                selectCreatedFiles: addToSelection,
-                mutationRootMappings: mutationRootMappings,
-                writeReceipt: receipt
-            )
-            try await host.writeText(path: path, content: content, overwrite: overwrite)
-            return receipt
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch FileSystemError.fileAlreadyExists {
-            throw MCPError.invalidParams("path already exists: \(path)")
-        } catch FileSystemError.isDirectory {
-            throw MCPError.invalidParams("path resolves to a directory: \(path)")
-        } catch let fmErr as FileManagerError {
-            throw await mapFileManagerErrorToMCP(fmErr, action: "create", path: path)
-        } catch let mcpErr as MCPError {
-            throw mcpErr
-        } catch {
-            throw MCPError.invalidParams("File creation failed for '\(path)': \(error.localizedDescription)")
+        return try await fileActionExecution.perform(
+            action: action, path: path, content: content, newPath: newPath, ifExists: ifExists,
+            operationID: operationID, lookupContext: lookupContext
+        ) { change in
+            guard case let .created(file) = change else { return nil }
+            return await self.selectCreatedFile(route: routeResources, file, resolvedContext: resolvedContext, metadata: metadata, lookupContext: lookupContext)
         }
     }
 
-    private func exportOracleResponse(_ request: OracleExportRequest) async throws -> OracleExportFile {
-        guard let destination = request.destination else {
-            throw MCPError.internalError("Missing Oracle export destination metadata for generated export.")
-        }
-        let path = try resolvedDefaultOracleExportPath(
-            mode: request.mode,
-            chatID: request.chatID,
-            destination: destination
-        )
-        let markdown = AgentOracleExport.oracleMarkdown(request: request)
-        let resolvedPath = try await writeGeneratedOracleExportFile(
-            path: path,
-            content: markdown,
-            destination: destination
-        )
-        return OracleExportFile(
-            path: resolvedPath,
-            instruction: AgentOracleExport.instruction(
-                path: resolvedPath,
-                oracleLaneCount: request.groupResult?.oracleResults.count
-            )
-        )
+    private var fileActionExecution: MCPFileActionExecution {
+        .init(store: promptVM.workspaceFileContextStore, selectionCoordinator: selectionCoordinator, mapError: { error, action, path in
+            await self.mapFileManagerErrorToMCP(error, action: action, path: path)
+        })
     }
 
-    private func defaultOracleExportPath(mode: String, chatID: String?) -> String {
-        let timestamp = Self.oracleExportTimestampFormatter.string(from: Date())
-        let normalizedMode = slugForOracleExport(mode, fallback: "response")
-        let chatSlug = slugForOracleExport(chatID ?? "", fallback: "chat")
-        let nonce = UUID().uuidString.prefix(4).lowercased()
-        return "prompt-exports/oracle-\(normalizedMode)-\(timestamp)-\(chatSlug)-\(nonce).md"
+    private func resolvedDefaultOracleExportPath(mode: String, chatID: String?, destination: OracleExportDestination) throws -> String {
+        try GeneratedOracleExportFileWriter(store: promptVM.workspaceFileContextStore).resolvedDefaultOracleExportPath(mode: mode, chatID: chatID, destination: destination)
     }
 
-    private func resolvedDefaultOracleExportPath(
-        mode: String,
-        chatID: String?,
-        destination: OracleExportDestination
-    ) throws -> String {
-        let relativePath = defaultOracleExportPath(mode: mode, chatID: chatID)
-        return try Self.resolveGeneratedOracleExportPath(
-            relativePath: relativePath,
-            destination: destination
-        )
-    }
-
-    static func makeOracleExportDestination(
-        workspace: WorkspaceModel?,
-        windowID: Int,
-        tabID: UUID?,
-        lookupContext: WorkspaceLookupContext = .visibleWorkspace
-    ) throws -> OracleExportDestination {
+    static func makeOracleExportDestination(workspace: WorkspaceModel?, windowID: Int, tabID: UUID?, lookupContext: WorkspaceLookupContext = .visibleWorkspace) throws -> OracleExportDestination {
         guard let workspace else {
             throw MCPError.invalidParams("Cannot create generated Oracle export: no active workspace is available.")
         }
-        guard let rawPrimaryRoot = workspace.repoPaths.first?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !rawPrimaryRoot.isEmpty
-        else {
-            throw MCPError.invalidParams("Cannot create generated Oracle export: active workspace has no primary root (workspace.repoPaths.first is missing).")
-        }
-        let expandedRoot = (rawPrimaryRoot as NSString).expandingTildeInPath
-        guard expandedRoot.hasPrefix("/") else {
-            throw MCPError.invalidParams("Cannot create generated Oracle export: workspace primary root must be an absolute path, got '\(rawPrimaryRoot)'.")
-        }
-        let standardizedRoot = (expandedRoot as NSString).standardizingPath
-        try validateOracleExportPrimaryRoot(standardizedRoot)
-        return OracleExportDestination(
-            workspaceID: workspace.id,
-            windowID: windowID,
-            tabID: tabID,
-            primaryRootPath: standardizedRoot,
-            lookupContext: lookupContext
-        )
+        return try GeneratedOracleExportFileWriter.makeOracleExportDestination(workspaceID: workspace.id, repoPaths: workspace.repoPaths, windowID: windowID, tabID: tabID, lookupContext: lookupContext)
     }
-
-    static func resolveGeneratedOracleExportPath(
-        relativePath rawRelativePath: String,
-        destination: OracleExportDestination
-    ) throws -> String {
-        try validateOracleExportPrimaryRoot(destination.primaryRootPath)
-
-        let trimmed = rawRelativePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw MCPError.invalidParams("Cannot create generated Oracle export: export path is empty.")
-        }
-        guard !trimmed.hasPrefix("/") else {
-            throw MCPError.invalidParams("Cannot create generated Oracle export: generated export path must be relative, got '\(trimmed)'.")
-        }
-
-        let rootPath = (destination.primaryRootPath as NSString).standardizingPath
-        let rootURL = URL(fileURLWithPath: rootPath, isDirectory: true)
-        let resolvedPath = rootURL.appendingPathComponent(trimmed).standardizedFileURL.path
-        let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
-        guard resolvedPath.hasPrefix(rootPrefix) else {
-            throw MCPError.invalidParams("Cannot create generated Oracle export: generated path escapes the workspace primary root.")
-        }
-        return resolvedPath
-    }
-
-    private static func validateOracleExportPrimaryRoot(_ rawRootPath: String) throws {
-        let rootPath = (rawRootPath as NSString).standardizingPath
-        var isDirectory = ObjCBool(false)
-        guard FileManager.default.fileExists(atPath: rootPath, isDirectory: &isDirectory), isDirectory.boolValue else {
-            throw MCPError.invalidParams("Cannot create generated Oracle export: workspace primary root is unavailable: \(rootPath).")
-        }
-    }
-
-    private func slugForOracleExport(_ raw: String, fallback: String) -> String {
-        let maxLength = 20
-        let lower = raw.lowercased()
-        var scalars: [UnicodeScalar] = []
-        scalars.reserveCapacity(min(lower.unicodeScalars.count, maxLength))
-        var lastWasSeparator = false
-
-        for scalar in lower.unicodeScalars {
-            let isASCIIAlphanumeric = (48 ... 57).contains(Int(scalar.value))
-                || (97 ... 122).contains(Int(scalar.value))
-            if isASCIIAlphanumeric {
-                if scalars.count >= maxLength { break }
-                scalars.append(scalar)
-                lastWasSeparator = false
-            } else if !lastWasSeparator, !scalars.isEmpty {
-                if scalars.count >= maxLength { break }
-                scalars.append("-")
-                lastWasSeparator = true
-            }
-        }
-
-        var slug = String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-        if slug.isEmpty {
-            slug = fallback
-        }
-        return slug
-    }
-
-    private static let oracleExportTimestampFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd-HHmmss"
-        return formatter
-    }()
 
     private func writeGeneratedOracleExportFile(
         path rawPath: String,
@@ -6224,11 +5909,10 @@ final class MCPServerViewModel: ObservableObject {
             }
         }
 
-        let receipt = try await writeFile(
+        let receipt = try await fileActionExecution.writeFile(
             path: resolvedPath,
             content: content,
             overwrite: false,
-            addToSelection: false,
             lookupRootScope: lookupRootScope,
             mutationRootMappings: mutationRootMappings
         )
@@ -6236,86 +5920,6 @@ final class MCPServerViewModel: ObservableObject {
             throw MCPError.internalError("Prompt export write completed without a destination receipt.")
         }
         return destination
-    }
-
-    private func renameFile(
-        oldPath: String,
-        newPath: String,
-        lookupRootScope: WorkspaceLookupRootScope = .visibleWorkspace,
-        mutationRootMappings: [DomainMutationPhysicalRootMapping] = []
-    ) async throws {
-        let store = promptVM.workspaceFileContextStore
-        let mutationService = WorkspaceFileMutationService(store: store)
-        let source = try await mutationService.resolveExactExistingFileForMutation(oldPath, rootScope: lookupRootScope)
-        guard let sourceRoot = await store.rootRefs(scope: .allLoaded).first(where: { $0.id == source.rootID }) else {
-            throw MCPError.invalidParams("Cannot resolve source root for '\(oldPath)'.")
-        }
-        let visibleRoots = await store.rootRefs(scope: lookupRootScope)
-        let newRelativePath: String
-        do {
-            newRelativePath = try MovePathResolver.resolveRelativePathInRoot(
-                userPath: newPath,
-                sourceRoot: sourceRoot,
-                visibleRoots: visibleRoots
-            )
-        } catch let error as MovePathResolver.Error {
-            switch error {
-            case .emptyDestination:
-                throw MCPError.invalidParams("new_path cannot be empty")
-            case let .destinationOutsideRoot(root):
-                throw MCPError.invalidParams("new_path must stay inside source root '\(root.name)'.")
-            case let .ambiguousAlias(alias, roots):
-                let rendered = roots.map(\.renderedLabel).joined(separator: "; ")
-                throw MCPError.invalidParams("Ambiguous root alias '\(alias)': \(rendered)")
-            case let .crossRootAlias(alias, resolvedRoot):
-                throw MCPError.invalidParams("new_path alias '\(alias)' resolves to root '\(resolvedRoot.name)', but moves across roots are not supported.")
-            }
-        }
-        if await store.file(rootID: source.rootID, relativePath: newRelativePath) != nil {
-            throw MCPError.invalidParams("path already exists: \(newPath)")
-        }
-        let destination = StandardizedPath.join(
-            standardizedRoot: sourceRoot.standardizedFullPath,
-            standardizedRelativePath: newRelativePath
-        )
-        try await MCPDomainMutationCommitContext.admitPhysicalTargets(
-            [source.standardizedFullPath, destination],
-            rootMappings: mutationRootMappings
-        )
-        try await store.moveFile(rootID: source.rootID, from: source.standardizedRelativePath, to: newRelativePath)
-    }
-
-    private func moveItemToTrash(
-        path: String,
-        lookupRootScope: WorkspaceLookupRootScope = .visibleWorkspace,
-        mutationRootMappings: [DomainMutationPhysicalRootMapping] = []
-    ) async throws {
-        let store = promptVM.workspaceFileContextStore
-        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let issue = await store.exactPathResolutionIssue(for: trimmed, kind: .either, rootScope: lookupRootScope) {
-            throw MCPError.invalidParams(PathResolutionIssueRenderer.message(for: issue))
-        }
-        let mutationService = WorkspaceFileMutationService(store: store)
-        if let file = await mutationService.exactExistingFile(trimmed, rootScope: lookupRootScope) {
-            try await MCPDomainMutationCommitContext.admitPhysicalTargets(
-                [file.standardizedFullPath],
-                rootMappings: mutationRootMappings
-            )
-            try await store.moveItemToTrash(rootID: file.rootID, relativePath: file.standardizedRelativePath)
-            return
-        }
-        guard let lookup = await store.lookupPath(WorkspacePathLookupRequest(userPath: trimmed, profile: .moveSourceExact, rootScope: lookupRootScope)) else {
-            throw MCPError.invalidParams("Unknown or unloaded path: \(path).")
-        }
-        if let folder = lookup.folder {
-            try await MCPDomainMutationCommitContext.admitPhysicalTargets(
-                [folder.standardizedFullPath],
-                rootMappings: mutationRootMappings
-            )
-            try await store.moveItemToTrash(rootID: folder.rootID, relativePath: folder.standardizedRelativePath)
-        } else {
-            throw MCPError.invalidParams("Unknown or unloaded path: \(path).")
-        }
     }
 
     // MARK: - File-tree builder for get_file_tree
