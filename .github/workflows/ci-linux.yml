@@ -1,4 +1,4 @@
-name: CI Linux (Advisory)
+name: CI Linux
 
 on:
   pull_request:
@@ -6,13 +6,7 @@ on:
       - 'Sources/**'
       - 'Packages/**'
       - 'Vendor/**'
-      - 'Tests/RepoPromptPlatformTests/**'
-      - 'Tests/RepoPromptRegexCoreTests/**'
-      - 'Tests/RepoPromptCodeMapCoreTests/**'
-      - 'Tests/RepoPromptWorkspaceCoreTests/**'
-      - 'Tests/RepoPromptProviderQuotaTests/**'
-      - 'Tests/RepoPromptAIContractsTests/**'
-      - 'Tests/RepoPromptAgentProviderContractsTests/**'
+      - 'Tests/**'
       - 'Package.swift'
       - 'Package.resolved'
       - 'Scripts/**'
@@ -26,9 +20,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  linux-core-targets:
-    name: Linux Core & Platform Tests (${{ matrix.arch }})
+  linux-headless-and-daemon:
+    name: Linux Core, Daemon & Headless Smoke (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
+    # Advisory until external forks (repoprompt-remote, swift-sdk, SwiftOpenAI, SwiftAnthropic)
+    # publish Linux/Windows tags in Package.resolved; flip to false to promote to required gate.
     continue-on-error: true
     container:
       image: swift:6.2.3-noble
@@ -45,11 +41,18 @@ jobs:
       - name: Install native C/SQLite build prerequisites
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends libsqlite3-dev python3
-      - name: Run portability guardrails
-        run: bash Scripts/portability_guardrails.sh
+          apt-get install -y --no-install-recommends libsqlite3-dev python3 git
+      - name: Run Linux doctor and host tooling tests
+        run: |
+          bash Scripts/doctor.sh
+          python3 Scripts/test_platform_host.py
+          bash Scripts/portability_guardrails.sh
       - name: Test local provider package
         run: swift test --package-path Packages/RepoPromptAgentProviders
-      - name: Build and test Phase 0/1 cross-platform core targets
+      - name: Build and test cross-platform non-UI targets
         run: |
-          swift test --filter "RepoPrompt(Platform|RegexCore|CodeMapCore|WorkspaceCore|ProviderQuota|AIContracts|AgentProviderContracts|Foundation|Instrumentation)Tests"
+          swift test --filter "RepoPrompt(Platform|RegexCore|CodeMapCore|WorkspaceCore|ProviderQuota|AIContracts|AgentProviderContracts|Foundation|Instrumentation|Shared|Process|SettingsCore|DomainRuntime|Persistence|FileSystem|VCS|WorkspaceContext|SecureStorage|AgentRuntime|MCPServer|MCPCore|DaemonCore)Tests"
+      - name: Build repoprompt-mcp and run live daemon smoke
+        run: |
+          swift build --product repoprompt-mcp
+          python3 Scripts/daemon_headless_smoke.py --binary .build/debug/repoprompt-mcp

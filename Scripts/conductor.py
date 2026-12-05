@@ -14,7 +14,10 @@ import contextlib
 import ctypes
 import dataclasses
 import errno
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
 import functools
 import hashlib
 import itertools
@@ -40,6 +43,7 @@ from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
 from debug_app_process import ProcessIdentityError, matching_processes, terminate_matching_processes
+import platform_host
 
 INDEX_SOURCE_FINGERPRINT = Path(".build/modularization/app-source-sha256.json")
 
@@ -860,7 +864,7 @@ def resolve_repo_root() -> Path:
 
 
 def default_conductor_root() -> Path:
-    return Path.home() / "Library" / "Application Support" / "RepoPrompt CE" / "Conductor"
+    return platform_host.default_conductor_state_root()
 
 
 def compute_paths(repo_root: Path) -> Paths:
@@ -1928,8 +1932,7 @@ class BuildCacheManager:
 
 
 def machine_lock_dir() -> Path:
-    uid = os.getuid() if hasattr(os, "getuid") else 0
-    return Path("/tmp") / f"repoprompt-ce-dev-locks-{uid}"
+    return platform_host.default_global_lock_dir()
 
 
 @functools.lru_cache(maxsize=1)
@@ -4336,7 +4339,7 @@ class DaemonState:
         desired_root = (
             Path(override).expanduser().resolve()
             if override
-            else (Path.home() / "Library" / "Application Support" / "RepoPrompt CE" / "Conductor" / "BuildCache").resolve()
+            else (default_conductor_root() / "BuildCache").resolve()
         )
         # Retention is daemon policy, not a per-job input. A build may select a
         # store, but cannot silently switch the budget applied to that store.

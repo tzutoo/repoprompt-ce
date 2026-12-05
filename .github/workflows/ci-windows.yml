@@ -1,4 +1,4 @@
-name: CI Windows (Advisory)
+name: CI Windows
 
 on:
   pull_request:
@@ -6,13 +6,7 @@ on:
       - 'Sources/**'
       - 'Packages/**'
       - 'Vendor/**'
-      - 'Tests/RepoPromptPlatformTests/**'
-      - 'Tests/RepoPromptRegexCoreTests/**'
-      - 'Tests/RepoPromptCodeMapCoreTests/**'
-      - 'Tests/RepoPromptWorkspaceCoreTests/**'
-      - 'Tests/RepoPromptProviderQuotaTests/**'
-      - 'Tests/RepoPromptAIContractsTests/**'
-      - 'Tests/RepoPromptAgentProviderContractsTests/**'
+      - 'Tests/**'
       - 'Package.swift'
       - 'Package.resolved'
       - 'Scripts/**'
@@ -26,9 +20,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  windows-core-targets:
-    name: Windows Core & Platform Tests (x64)
+  windows-headless-and-daemon:
+    name: Windows Core, Daemon & Headless Smoke (x64)
     runs-on: windows-2022
+    # Advisory until external forks (repoprompt-remote, swift-sdk, SwiftOpenAI, SwiftAnthropic)
+    # publish Linux/Windows tags in Package.resolved; flip to false to promote to required gate.
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
@@ -37,10 +33,20 @@ jobs:
         with:
           branch: swift-6.2.3-release
           tag: 6.2.3-RELEASE
+      - name: Run Windows doctor and host tooling tests
+        shell: pwsh
+        run: |
+          & Scripts/doctor.ps1
+          python Scripts/test_platform_host.py
       - name: Test local provider package
         shell: pwsh
         run: swift test --package-path Packages/RepoPromptAgentProviders
-      - name: Build and test Phase 0/1 cross-platform core targets
+      - name: Build and test cross-platform non-UI targets
         shell: pwsh
         run: |
-          swift test --filter "RepoPrompt(Platform|RegexCore|CodeMapCore|WorkspaceCore|ProviderQuota|AIContracts|AgentProviderContracts|Foundation|Instrumentation)Tests"
+          swift test --filter "RepoPrompt(Platform|RegexCore|CodeMapCore|WorkspaceCore|ProviderQuota|AIContracts|AgentProviderContracts|Foundation|Instrumentation|Shared|Process|SettingsCore|DomainRuntime|Persistence|FileSystem|VCS|WorkspaceContext|SecureStorage|AgentRuntime|MCPServer|MCPCore|DaemonCore)Tests"
+      - name: Build repoprompt-mcp.exe and run live daemon smoke
+        shell: pwsh
+        run: |
+          swift build --product repoprompt-mcp
+          python Scripts/daemon_headless_smoke.py --binary .build/debug/repoprompt-mcp.exe
