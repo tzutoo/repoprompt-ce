@@ -1,4 +1,28 @@
+#if canImport(CoreFoundation)
+    import CoreFoundation
+#endif
 import Foundation
+
+enum ClaudeProviderJSONBool {
+    static func boolValue(_ value: Any) -> Bool? {
+        #if canImport(CoreFoundation)
+            guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+                return nil
+            }
+            return number.boolValue
+        #else
+            return value as? Bool
+        #endif
+    }
+
+    static func isBoolean(_ number: NSNumber) -> Bool {
+        #if canImport(CoreFoundation)
+            return CFGetTypeID(number) == CFBooleanGetTypeID()
+        #else
+            return number is Bool
+        #endif
+    }
+}
 
 /// Sendable JSON value used by provider DTOs instead of exposing `[String: Any]`.
 public enum ClaudeProviderJSONValue: Sendable, Equatable, Codable {
@@ -58,7 +82,7 @@ public enum ClaudeProviderJSONValue: Sendable, Equatable, Codable {
         // JSONSerialization boxes both booleans and numbers as NSNumber. Swift's Bool
         // bridge accepts numeric 0/1 too, so distinguish CFBoolean before any scalar cast.
         case let value as NSNumber:
-            if CFGetTypeID(value) == CFBooleanGetTypeID() {
+            if ClaudeProviderJSONBool.isBoolean(value) {
                 self = .bool(value.boolValue)
             } else if let exactInteger = Int(value.stringValue) {
                 // Preserve large integral values before converting through Double.

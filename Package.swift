@@ -21,6 +21,7 @@ let remoteNetworking: Package.Dependency = if let remoteNetworkingLocalPath {
 
 var packageDependencies: [Package.Dependency] = [
     .package(url: "https://github.com/apple/swift-log.git", exact: "1.6.3"),
+    .package(url: "https://github.com/apple/swift-crypto.git", exact: "4.5.0"),
     .package(url: "https://github.com/sindresorhus/KeyboardShortcuts.git", exact: "2.3.0"),
     .package(url: "https://github.com/gonzalezreal/swift-markdown-ui", exact: "2.4.1"),
     .package(url: "https://github.com/swiftlang/swift-markdown", exact: "0.6.0"),
@@ -418,7 +419,8 @@ let package = Package(
                 .product(name: "TreeSitterSwift", package: "tree-sitter-swift"),
                 .product(name: "TreeSitterCSharp", package: "tree-sitter-c-sharp"),
                 .product(name: "TreeSitterCPP", package: "tree-sitter-cpp"),
-                .product(name: "TreeSitterPHP", package: "tree-sitter-php")
+                .product(name: "TreeSitterPHP", package: "tree-sitter-php"),
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))
             ],
             path: "Sources/RepoPromptCodeMapCore",
             swiftSettings: swift6LanguageMode + [
@@ -509,7 +511,39 @@ let package = Package(
             ]
         ),
         .target(name: "CSwiftPCRE2", path: "Sources/CSwiftPCRE2", exclude: ["deps/sljit/sljit_src/sljitNativeARM_64.c", "deps/sljit/sljit_src/sljitSerialize.c", "deps/sljit/sljit_src/sljitUtils.c", "deps/sljit/sljit_src/sljitNativeX86_common.c", "deps/sljit/sljit_src/sljitNativeX86_64.c", "deps/sljit/sljit_src/sljitNativeX86_32.c", "deps/sljit/sljit_src/allocator_src/sljitWXExecAllocatorPosix.c", "deps/sljit/sljit_src/allocator_src/sljitProtExecAllocatorPosix.c", "deps/sljit/sljit_src/allocator_src/sljitExecAllocatorPosix.c", "deps/sljit/sljit_src/allocator_src/sljitExecAllocatorCore.c", "deps/sljit/sljit_src/allocator_src/sljitExecAllocatorApple.c"], publicHeadersPath: "include", cSettings: [.headerSearchPath("include"), .headerSearchPath("src"), .define("PCRE2_CODE_UNIT_WIDTH", to: "8"), .define("HAVE_CONFIG_H")]),
-        .target(name: "RepoPromptC", path: "Sources/RepoPromptC", publicHeadersPath: "include", cSettings: [.headerSearchPath("include")], linkerSettings: [.linkedLibrary("sqlite3"), .linkedLibrary("icucore")]),
+        .target(
+            name: "RepoPromptC",
+            path: "Sources/RepoPromptC",
+            publicHeadersPath: "include",
+            cSettings: [
+                .headerSearchPath("include"),
+                .define("_GNU_SOURCE", .when(platforms: [.linux]))
+            ],
+            linkerSettings: [
+                .linkedLibrary("sqlite3", .when(platforms: [.macOS, .linux])),
+                .linkedLibrary("bcrypt", .when(platforms: [.windows]))
+            ]
+        ),
+        .target(
+            name: "RepoPromptPlatform",
+            dependencies: [
+                "RepoPromptC",
+                .product(name: "Logging", package: "swift-log"),
+                .product(name: "SystemPackage", package: "swift-system"),
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))
+            ],
+            path: "Sources/RepoPromptPlatform",
+            swiftSettings: swift6LanguageMode
+        ),
+        .testTarget(
+            name: "RepoPromptPlatformTests",
+            dependencies: [
+                "RepoPromptPlatform",
+                "RepoPromptC"
+            ],
+            path: "Tests/RepoPromptPlatformTests",
+            swiftSettings: swift6LanguageMode
+        ),
         // Exact-snapshot scanner ABI fallback for the JavaScript/Python manifests, whose
         // FileManager source probe evaluates false in this root package graph.
         .target(name: "TreeSitterScannerSupport", path: "Sources/TreeSitterScannerSupport", sources: ["src/javascript/scanner.c", "src/python/scanner.c"], publicHeadersPath: "include"),

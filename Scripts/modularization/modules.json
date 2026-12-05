@@ -12,12 +12,14 @@
     },
     "RepoPrompt": {
       "source_root": "Sources/RepoPromptExecutable",
+      "platforms": ["macOS"],
       "allowed_dependencies": [
         "RepoPromptApp"
       ]
     },
     "RepoPromptApp": {
       "source_root": "Sources/RepoPrompt",
+      "platforms": ["macOS"],
       "allowed_dependencies": [
         "RepoPromptClaudeProvider",
         "RepoPromptAgentProviderContracts",
@@ -52,6 +54,21 @@
     "RepoPromptC": {
       "source_root": "Sources/RepoPromptC",
       "allowed_dependencies": []
+    },
+    "RepoPromptPlatform": {
+      "source_root": "Sources/RepoPromptPlatform",
+      "allowed_dependencies": [
+        "RepoPromptC"
+      ],
+      "test_target": "RepoPromptPlatformTests",
+      "app_free_tests": true
+    },
+    "RepoPromptPlatformTests": {
+      "source_root": "Tests/RepoPromptPlatformTests",
+      "allowed_dependencies": [
+        "RepoPromptPlatform",
+        "RepoPromptC"
+      ]
     },
     "RepoPromptCodeMapCore": {
       "source_root": "Sources/RepoPromptCodeMapCore",
@@ -357,6 +374,7 @@
     },
     "RepoPromptTests": {
       "source_root": "Tests/RepoPromptTests",
+      "platforms": ["macOS"],
       "allowed_dependencies": [
         "RepoPromptClaudeProvider",
         "RepoPromptAgentProviderContracts",
@@ -399,6 +417,7 @@
     },
     "Sparkle": {
       "source_root": "Vendor/Sparkle/Sparkle.xcframework",
+      "platforms": ["macOS"],
       "allowed_dependencies": []
     },
     "TreeSitterScannerSupport": {
@@ -491,6 +510,7 @@
     },
     "RepoPromptIrohSpikeMac": {
       "source_root": "Spikes/IrohTransportSpikeMac",
+      "platforms": ["macOS"],
       "allowed_dependencies": []
     }
   },

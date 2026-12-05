@@ -1,0 +1,230 @@
+import Foundation
+import RepoPromptC
+
+public enum PlatformFileIOError: Error, Equatable, Sendable {
+    case osError(operation: String, code: Int32)
+    case lockContended
+    case invalidPath(String)
+}
+
+public enum PlatformFileIO {
+    public static var directorySearchOpenFlags: Int32 {
+        rpce_directory_search_flags()
+    }
+
+    public static func atomicRename(from sourceURL: URL, to destinationURL: URL) throws {
+        let fromPath = PlatformPath.fileSystemPath(from: sourceURL)
+        let toPath = PlatformPath.fileSystemPath(from: destinationURL)
+        let rc = fromPath.withCString { fromC in
+            toPath.withCString { toC in
+                rpce_rename_atomic_path(fromC, toC)
+            }
+        }
+        guard rc == 0 else {
+            throw PlatformFileIOError.osError(operation: "atomicRename", code: rc)
+        }
+    }
+
+    public static func availableBytes(at url: URL) throws -> UInt64 {
+        let path = PlatformPath.fileSystemPath(from: url)
+        var bytes: UInt64 = 0
+        let rc = path.withCString { cPath in
+            rpce_filesystem_available_bytes(cPath, &bytes)
+        }
+        guard rc == 0 else {
+            throw PlatformFileIOError.osError(operation: "availableBytes", code: rc)
+        }
+        return bytes
+    }
+
+    public static func isReflinkCandidate(at url: URL) -> Bool {
+        let path = PlatformPath.fileSystemPath(from: url)
+        return path.withCString { cPath in
+            rpce_filesystem_reflink_candidate(cPath) == 1
+        }
+    }
+
+    public static func cloneFile(from sourceURL: URL, to destinationURL: URL) throws {
+        let srcPath = PlatformPath.fileSystemPath(from: sourceURL)
+        let dstPath = PlatformPath.fileSystemPath(from: destinationURL)
+        let rc = srcPath.withCString { srcC in
+            dstPath.withCString { dstC in
+                rpce_clone_file_path(srcC, dstC)
+            }
+        }
+        guard rc == 0 else {
+            throw PlatformFileIOError.osError(operation: "cloneFile", code: rc)
+        }
+    }
+
+    public static func createPrivateDirectory(at url: URL) throws {
+        #if os(Windows)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: nil)
+        #else
+            try FileManager.default.createDirectory(
+                at: url,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        #endif
+    }
+
+    /// Detects whether `directoryURL` resides on a case-sensitive volume/directory
+    /// without relying on Apple-only `URLResourceValues.volumeSupportsCaseSensitiveNames` on Linux/Windows.
+    public static func isCaseSensitiveVolume(at directoryURL: URL) -> Bool {
+        #if os(macOS)
+            if let values = try? directoryURL.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]),
+               let sensitive = values.volumeSupportsCaseSensitiveNames
+            {
+                return sensitive
+            }
+        #endif
+        let fm = FileManager.default
+        let basePath = PlatformPath.fileSystemPath(from: directoryURL)
+        // Probe using a case-distinct sibling lookup of an existing entry if possible.
+        if let entries = try? fm.contentsOfDirectory(atPath: basePath) {
+            for entry in entries {
+                let swapped = Self.swapFirstASCIILetterCase(entry)
+                if swapped != entry {
+                    let candidateURL = directoryURL.appendingPathComponent(swapped)
+                    return !fm.fileExists(atPath: PlatformPath.fileSystemPath(from: candidateURL))
+                }
+            }
+        }
+        #if os(Linux)
+            return true
+        #else
+            return false
+        #endif
+    }
+
+    public static func lock(handle: rpce_file_handle_t, exclusive: Bool, nonBlocking: Bool) throws {
+        let rc = rpce_file_lock(handle, exclusive, nonBlocking)
+        if rc == 0 { return }
+        if rc == EWOULDBLOCK || rc == EAGAIN {
+            throw PlatformFileIOError.lockContended
+        }
+        throw PlatformFileIOError.osError(operation: "fileLock", code: rc)
+    }
+
+    public static func downgradeLockToShared(handle: rpce_file_handle_t, nonBlocking: Bool) throws {
+        let rc = rpce_file_lock_downgrade_to_shared(handle, nonBlocking)
+        if rc == 0 { return }
+        if rc == EWOULDBLOCK || rc == EAGAIN {
+            throw PlatformFileIOError.lockContended
+        }
+        throw PlatformFileIOError.osError(operation: "downgradeLockToShared", code: rc)
+    }
+
+    public static func unlock(handle: rpce_file_handle_t) throws {
+        let rc = rpce_file_unlock(handle)
+        guard rc == 0 else {
+            throw PlatformFileIOError.osError(operation: "fileUnlock", code: rc)
+        }
+    }
+
+    private static func swapFirstASCIILetterCase(_ text: String) -> String {
+        var bytes = Array(text.utf8)
+        for index in bytes.indices {
+            let b = bytes[index]
+            if b >= 0x41, b <= 0x5A {
+                bytes[index] = b + 32
+                return String(decoding: bytes, as: UTF8.self)
+            }
+            if b >= 0x61, b <= 0x7A {
+                bytes[index] = b - 32
+                return String(decoding: bytes, as: UTF8.self)
+            }
+        }
+        return text
+    }
+}
+
+/// Pure-Swift MIME / extension / magic-byte classifier replacing `UniformTypeIdentifiers` on non-Apple OSes.
+public enum PlatformUTType: String, Sendable, Equatable {
+    case png = "image/png"
+    case jpeg = "image/jpeg"
+    case gif = "image/gif"
+    case webp = "image/webp"
+    case heic = "image/heic"
+    case avif = "image/avif"
+    case tiff = "image/tiff"
+    case bmp = "image/bmp"
+    case pdf = "application/pdf"
+    case json = "application/json"
+    case markdown = "text/markdown"
+    case plainText = "text/plain"
+
+    public var mimeType: String {
+        rawValue
+    }
+
+    public var isImage: Bool {
+        switch self {
+        case .png, .jpeg, .gif, .webp, .heic, .avif, .tiff, .bmp: true
+        case .pdf, .json, .markdown, .plainText: false
+        }
+    }
+
+    public static func fromFileExtension(_ ext: String) -> PlatformUTType? {
+        switch ext.lowercased() {
+        case "png": .png
+        case "jpg", "jpeg": .jpeg
+        case "gif": .gif
+        case "webp": .webp
+        case "heic", "heif": .heic
+        case "avif": .avif
+        case "tif", "tiff": .tiff
+        case "bmp": .bmp
+        case "pdf": .pdf
+        case "json": .json
+        case "md", "markdown": .markdown
+        case "txt", "log": .plainText
+        default: nil
+        }
+    }
+
+    public static func fromMagicBytes(_ data: Data) -> PlatformUTType? {
+        let bytes = [UInt8](data.prefix(16))
+        if bytes.count >= 8, bytes[0 ... 7].elementsEqual([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+            return .png
+        }
+        if bytes.count >= 3, bytes[0] == 0xFF, bytes[1] == 0xD8, bytes[2] == 0xFF {
+            return .jpeg
+        }
+        if bytes.count >= 6,
+           bytes[0 ... 5].elementsEqual([0x47, 0x49, 0x46, 0x38, 0x37, 0x61])
+           || bytes[0 ... 5].elementsEqual([0x47, 0x49, 0x46, 0x38, 0x39, 0x61])
+        {
+            return .gif
+        }
+        if bytes.count >= 12,
+           bytes[0 ... 3].elementsEqual([0x52, 0x49, 0x46, 0x46]),
+           bytes[8 ... 11].elementsEqual([0x57, 0x45, 0x42, 0x50])
+        {
+            return .webp
+        }
+        if bytes.count >= 5, bytes[0 ... 4].elementsEqual([0x25, 0x50, 0x44, 0x46, 0x2D]) {
+            return .pdf
+        }
+        if bytes.count >= 2, bytes[0] == 0x42, bytes[1] == 0x4D {
+            return .bmp
+        }
+        if bytes.count >= 4,
+           bytes[0 ... 3].elementsEqual([0x49, 0x49, 0x2A, 0x00])
+           || bytes[0 ... 3].elementsEqual([0x4D, 0x4D, 0x00, 0x2A])
+        {
+            return .tiff
+        }
+        if bytes.count >= 12, bytes[4 ... 7].elementsEqual([0x66, 0x74, 0x79, 0x70]) {
+            let brand = String(decoding: bytes[8 ... 11], as: UTF8.self)
+            if brand == "heic" || brand == "heix" || brand == "mif1" || brand == "msf1" {
+                return .heic
+            }
+            if brand == "avif" || brand == "avis" {
+                return .avif
+            }
+        }
+        return nil
+    }
+}

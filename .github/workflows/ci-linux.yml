@@ -1,0 +1,55 @@
+name: CI Linux (Advisory)
+
+on:
+  pull_request:
+    paths:
+      - 'Sources/**'
+      - 'Packages/**'
+      - 'Vendor/**'
+      - 'Tests/RepoPromptPlatformTests/**'
+      - 'Tests/RepoPromptRegexCoreTests/**'
+      - 'Tests/RepoPromptCodeMapCoreTests/**'
+      - 'Tests/RepoPromptWorkspaceCoreTests/**'
+      - 'Tests/RepoPromptProviderQuotaTests/**'
+      - 'Tests/RepoPromptAIContractsTests/**'
+      - 'Tests/RepoPromptAgentProviderContractsTests/**'
+      - 'Package.swift'
+      - 'Package.resolved'
+      - 'Scripts/**'
+      - '.github/workflows/ci-linux.yml'
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-core-targets:
+    name: Linux Core & Platform Tests (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: true
+    container:
+      image: swift:6.2.3-noble
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native C/SQLite build prerequisites
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends libsqlite3-dev python3
+      - name: Run portability guardrails
+        run: bash Scripts/portability_guardrails.sh
+      - name: Test local provider package
+        run: swift test --package-path Packages/RepoPromptAgentProviders
+      - name: Build and test Phase 0/1 cross-platform core targets
+        run: |
+          swift test --filter "RepoPrompt(Platform|RegexCore|CodeMapCore|WorkspaceCore|ProviderQuota|AIContracts|AgentProviderContracts)Tests"

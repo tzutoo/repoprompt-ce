@@ -40,7 +40,7 @@ struct ReferencedTypesAccumulator {
             return
         }
         if language == .swift {
-            let dedupStart = perfEnabled ? CFAbsoluteTimeGetCurrent() : 0
+            let dedupStart = perfEnabled ? CodeMapMonotonicClock.nowSeconds() : 0
             if perfCollectCounters {
                 activeStats?.referencedTypesSwiftDedupEligibleCount += 1
             }
@@ -54,16 +54,16 @@ struct ReferencedTypesAccumulator {
                 }
             }
             if perfEnabled {
-                activeStats?.referencedTypesSwiftRawTypeDedupDuration += CFAbsoluteTimeGetCurrent() - dedupStart
+                activeStats?.referencedTypesSwiftRawTypeDedupDuration += CodeMapMonotonicClock.nowSeconds() - dedupStart
             }
             if !inserted {
                 return
             }
         }
-        let start = perfEnabled ? CFAbsoluteTimeGetCurrent() : 0
+        let start = perfEnabled ? CodeMapMonotonicClock.nowSeconds() : 0
         let extracted = TypeCleaner.extractBaseTypes(from: raw, language: language, cache: &cache, stats: activeStats)
         if perfEnabled {
-            activeStats?.typeCleanerDuration += (CFAbsoluteTimeGetCurrent() - start)
+            activeStats?.typeCleanerDuration += (CodeMapMonotonicClock.nowSeconds() - start)
         }
         if perfCollectCounters {
             if extracted.isEmpty {

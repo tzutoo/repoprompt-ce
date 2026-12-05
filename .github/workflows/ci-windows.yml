@@ -1,0 +1,46 @@
+name: CI Windows (Advisory)
+
+on:
+  pull_request:
+    paths:
+      - 'Sources/**'
+      - 'Packages/**'
+      - 'Vendor/**'
+      - 'Tests/RepoPromptPlatformTests/**'
+      - 'Tests/RepoPromptRegexCoreTests/**'
+      - 'Tests/RepoPromptCodeMapCoreTests/**'
+      - 'Tests/RepoPromptWorkspaceCoreTests/**'
+      - 'Tests/RepoPromptProviderQuotaTests/**'
+      - 'Tests/RepoPromptAIContractsTests/**'
+      - 'Tests/RepoPromptAgentProviderContractsTests/**'
+      - 'Package.swift'
+      - 'Package.resolved'
+      - 'Scripts/**'
+      - '.github/workflows/ci-windows.yml'
+  schedule:
+    - cron: '30 6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-core-targets:
+    name: Windows Core & Platform Tests (x64)
+    runs-on: windows-2022
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Swift 6.2.3 toolchain
+        uses: compnerd/gha-setup-swift@main
+        with:
+          branch: swift-6.2.3-release
+          tag: 6.2.3-RELEASE
+      - name: Test local provider package
+        shell: pwsh
+        run: swift test --package-path Packages/RepoPromptAgentProviders
+      - name: Build and test Phase 0/1 cross-platform core targets
+        shell: pwsh
+        run: |
+          swift test --filter "RepoPrompt(Platform|RegexCore|CodeMapCore|WorkspaceCore|ProviderQuota|AIContracts|AgentProviderContracts)Tests"

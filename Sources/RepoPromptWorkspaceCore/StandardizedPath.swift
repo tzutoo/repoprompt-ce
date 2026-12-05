@@ -13,6 +13,16 @@ package enum StandardizedPath {
         return standardized
     }
 
+    /// Returns the OS-native filesystem path for a file URL without Windows's
+    /// `URL.path` leading-slash quirk (`"/C:/..."`).
+    @inline(__always)
+    package static func fileSystemPath(from url: URL) -> String {
+        url.withUnsafeFileSystemRepresentation { pointer in
+            guard let pointer else { return url.path }
+            return String(cString: pointer)
+        }
+    }
+
     /// Canonical lexical path for a configured workspace root.
     /// Trims surrounding whitespace, rejects empty/NUL/`file://` values, expands leading `~`,
     /// standardizes separators, `.`, `..`, trailing `/`, and macOS `/private` aliases, and
@@ -25,7 +35,7 @@ package enum StandardizedPath {
         else { return nil }
         let expanded = (trimmed as NSString).expandingTildeInPath
         let standardized = absolute(expanded)
-        let resolved = URL(fileURLWithPath: standardized, isDirectory: true).standardizedFileURL.path
+        let resolved = fileSystemPath(from: URL(fileURLWithPath: standardized, isDirectory: true).standardizedFileURL)
         return absolute(resolved)
     }
 

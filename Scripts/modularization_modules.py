@@ -54,9 +54,25 @@ def target_dependency_names(target: dict, errors: list[str]) -> set[str]:
     return names
 
 
+def current_host_platform() -> str:
+    if sys.platform == 'darwin':
+        return 'macOS'
+    if sys.platform.startswith('linux'):
+        return 'Linux'
+    if sys.platform in {'win32', 'cygwin', 'msys'}:
+        return 'Windows'
+    return sys.platform
+
+
 def check(root: Path, package: dict, catalog: dict) -> list[str]:
     errors: list[str] = []
-    modules = catalog['modules']
+    host_platform = current_host_platform()
+    all_modules = catalog['modules']
+    modules = {
+        name: entry
+        for name, entry in all_modules.items()
+        if not entry.get('platforms') or host_platform in entry['platforms']
+    }
     targets = {target['name']: target for target in package['targets']}
     actual_edges = {name: target_dependency_names(target, errors) for name, target in targets.items()}
     if set(modules) != set(targets):

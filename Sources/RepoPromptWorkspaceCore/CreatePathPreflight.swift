@@ -1,4 +1,5 @@
 import Foundation
+import SystemPackage
 
 /// Pure helper for create preflight validation and root-alias checks.
 package enum CreatePathPreflight {
@@ -42,7 +43,7 @@ package enum CreatePathPreflight {
         }
 
         let standardized = StandardizedPath.absolute(trimmed)
-        let isAbsolute = standardized.hasPrefix("/")
+        let isAbsolute = FilePath(standardized).isAbsolute
 
         let aliasCheck: AliasPrefixCheck
         if !isAbsolute {

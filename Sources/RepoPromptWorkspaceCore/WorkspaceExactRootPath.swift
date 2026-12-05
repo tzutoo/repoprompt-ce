@@ -8,7 +8,7 @@ package struct WorkspaceExactRootPath: Hashable {
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let expanded = (trimmed as NSString).expandingTildeInPath
-        let normalizedPath = URL(fileURLWithPath: expanded).standardizedFileURL.path
+        let normalizedPath = StandardizedPath.fileSystemPath(from: URL(fileURLWithPath: expanded).standardizedFileURL)
         guard !normalizedPath.isEmpty else { return nil }
         self.normalizedPath = normalizedPath
         comparisonPath = normalizedPath.lowercased()
