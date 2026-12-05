@@ -4,6 +4,8 @@ import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { useWorkbenchStore } from './store/workbenchStore';
 import { CodeMirrorViewer } from './components/CodeMirrorViewer';
 import { MermaidPreview } from './components/MermaidPreview';
+import { AgentModePanel } from './components/AgentModePanel';
+import { SettingsAndOverseerPanel } from './components/SettingsAndOverseerPanel';
 
 export function App() {
   const {
@@ -33,6 +35,7 @@ export function App() {
   } = useWorkbenchStore();
 
   const [pathInput, setPathInput] = useState('');
+  const [activeView, setActiveView] = useState<'context' | 'agent' | 'settings'>('context');
   const [viewerTab, setViewerTab] = useState<'code' | 'mermaid'>('code');
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
 
@@ -71,6 +74,29 @@ export function App() {
       <header className="topbar">
         <div className="brand">
           <strong>RepoPrompt CE</strong>
+          <nav className="tab-group" aria-label="Workspace Mode">
+            <button
+              type="button"
+              className={activeView === 'context' ? 'active' : ''}
+              onClick={() => setActiveView('context')}
+            >
+              Context
+            </button>
+            <button
+              type="button"
+              className={activeView === 'agent' ? 'active' : ''}
+              onClick={() => setActiveView('agent')}
+            >
+              Agent Mode
+            </button>
+            <button
+              type="button"
+              className={activeView === 'settings' ? 'active' : ''}
+              onClick={() => setActiveView('settings')}
+            >
+              Settings &amp; Overseer
+            </button>
+          </nav>
           <span className={`pill ${connected ? 'pill-ok' : 'pill-warn'}`}>
             {connected && hello
               ? `Daemon ${hello.platform} • PID ${hello.pid} • ${availableProviders} providers`
@@ -103,6 +129,11 @@ export function App() {
 
       {error && <div className="error-banner">{error}</div>}
 
+      {activeView === 'agent' ? (
+        <AgentModePanel />
+      ) : activeView === 'settings' ? (
+        <SettingsAndOverseerPanel />
+      ) : (
       <main className="panes">
         <aside className="pane pane-left">
           <div className="pane-header">
@@ -243,6 +274,7 @@ export function App() {
           <pre className="export-preview">{lastExport?.renderedText ?? ''}</pre>
         </aside>
       </main>
+      )}
     </div>
   );
 }

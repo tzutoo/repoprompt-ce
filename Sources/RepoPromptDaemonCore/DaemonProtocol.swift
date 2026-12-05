@@ -309,3 +309,96 @@ public struct DaemonVCSStatusResponse: Codable, Sendable, Equatable {
         self.entries = entries
     }
 }
+
+public struct DaemonAgentTranscriptEntry: Codable, Sendable, Equatable {
+    public let id: String
+    public let role: String
+    public let text: String
+    public let timestampISO8601: String
+
+    public init(id: String, role: String, text: String, timestampISO8601: String) {
+        self.id = id
+        self.role = role
+        self.text = text
+        self.timestampISO8601 = timestampISO8601
+    }
+}
+
+public struct DaemonAgentSessionSummary: Codable, Sendable, Equatable {
+    public let id: String
+    public let title: String
+    public let providerId: String
+    public let workspaceId: String?
+    public let status: String
+    public let messageCount: Int
+
+    public init(
+        id: String,
+        title: String,
+        providerId: String,
+        workspaceId: String?,
+        status: String,
+        messageCount: Int
+    ) {
+        self.id = id
+        self.title = title
+        self.providerId = providerId
+        self.workspaceId = workspaceId
+        self.status = status
+        self.messageCount = messageCount
+    }
+}
+
+public struct DaemonAgentSessionDetail: Codable, Sendable, Equatable {
+    public let summary: DaemonAgentSessionSummary
+    public let messages: [DaemonAgentTranscriptEntry]
+
+    public init(summary: DaemonAgentSessionSummary, messages: [DaemonAgentTranscriptEntry]) {
+        self.summary = summary
+        self.messages = messages
+    }
+}
+
+public struct DaemonOverseerLink: Codable, Sendable, Equatable {
+    public let id: String
+    public let overseerSessionId: String
+    public let targetSessionId: String
+    public let active: Bool
+
+    public init(id: String, overseerSessionId: String, targetSessionId: String, active: Bool) {
+        self.id = id
+        self.overseerSessionId = overseerSessionId
+        self.targetSessionId = targetSessionId
+        self.active = active
+    }
+}
+
+public struct DaemonCredentialStatus: Codable, Sendable, Equatable {
+    public let id: String
+    public let label: String
+    public let configured: Bool
+    public let source: String
+
+    public init(id: String, label: String, configured: Bool, source: String) {
+        self.id = id
+        self.label = label
+        self.configured = configured
+        self.source = source
+    }
+}
+
+public struct DaemonSettingsSnapshot: Codable, Sendable, Equatable {
+    public let defaultExportFormat: String
+    public let autoApproveSafeReads: Bool
+    public let backgroundDaemonMode: Bool
+
+    public init(
+        defaultExportFormat: String = "xml",
+        autoApproveSafeReads: Bool = true,
+        backgroundDaemonMode: Bool = false
+    ) {
+        self.defaultExportFormat = defaultExportFormat
+        self.autoApproveSafeReads = autoApproveSafeReads
+        self.backgroundDaemonMode = backgroundDaemonMode
+    }
+}

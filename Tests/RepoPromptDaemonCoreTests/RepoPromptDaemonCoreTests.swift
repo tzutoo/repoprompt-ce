@@ -282,6 +282,85 @@ final class RepoPromptDaemonCoreTests: XCTestCase {
         XCTAssertTrue(vcsResp.ok)
         XCTAssertEqual(vcsResp.result?.objectValue?["isGitRepo"]?.boolValue, false)
 
+        // 3c. Waves 2-3 RPCs: Agent sessions, Overseer links, Settings, and Credentials status.
+        let s1 = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(
+                method: "agent.create_session",
+                token: token.rawValue,
+                params: ["providerId": .string("codex"), "title": .string("Lead")]
+            ),
+            to: endpoint
+        )
+        let s2 = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(
+                method: "agent.create_session",
+                token: token.rawValue,
+                params: ["providerId": .string("claude"), "title": .string("Worker")]
+            ),
+            to: endpoint
+        )
+        let s1ID = try XCTUnwrap(s1.result?.objectValue?["summary"]?.objectValue?["id"]?.stringValue)
+        let s2ID = try XCTUnwrap(s2.result?.objectValue?["summary"]?.objectValue?["id"]?.stringValue)
+
+        let msgResp = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(
+                method: "agent.send_message",
+                token: token.rawValue,
+                params: ["sessionId": .string(s1ID), "text": .string("Analyze workspace")]
+            ),
+            to: endpoint
+        )
+        XCTAssertTrue(msgResp.ok)
+        XCTAssertEqual(msgResp.result?.objectValue?["messages"]?.arrayValue?.count, 2)
+
+        let linkResp = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(
+                method: "overseer.create_link",
+                token: token.rawValue,
+                params: ["overseerSessionId": .string(s1ID), "targetSessionId": .string(s2ID)]
+            ),
+            to: endpoint
+        )
+        XCTAssertTrue(linkResp.ok)
+        let linkID = try XCTUnwrap(linkResp.result?.objectValue?["id"]?.stringValue)
+
+        let revokeResp = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(
+                method: "overseer.revoke_link",
+                token: token.rawValue,
+                params: ["linkId": .string(linkID)]
+            ),
+            to: endpoint
+        )
+        XCTAssertTrue(revokeResp.ok)
+        XCTAssertEqual(revokeResp.result?.objectValue?["active"]?.boolValue, false)
+
+        let settingsResp = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(
+                method: "settings.update",
+                token: token.rawValue,
+                params: ["defaultExportFormat": .string("markdown"), "backgroundDaemonMode": .bool(true)]
+            ),
+            to: endpoint
+        )
+        XCTAssertTrue(settingsResp.ok)
+        XCTAssertEqual(settingsResp.result?.objectValue?["defaultExportFormat"]?.stringValue, "markdown")
+        XCTAssertEqual(settingsResp.result?.objectValue?["backgroundDaemonMode"]?.boolValue, true)
+
+        let credSet = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(
+                method: "credentials.set",
+                token: token.rawValue,
+                params: ["id": .string("openai"), "value": .string("test-ephemeral-value")]
+            ),
+            to: endpoint
+        )
+        XCTAssertTrue(credSet.ok)
+        let credList = credSet.result?.objectValue?["credentials"]?.arrayValue ?? []
+        XCTAssertTrue(credList.contains {
+            $0.objectValue?["id"]?.stringValue == "openai" && $0.objectValue?["configured"]?.boolValue == true
+        })
+
         // 4. Upgrade handoff refused while an active run is registered.
         await host.registerActiveRun(id: "run-1")
         let blockedRestart = try await RepoPromptDaemonClient.requestRestartForUpgrade(

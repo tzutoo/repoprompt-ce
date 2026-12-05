@@ -3,6 +3,7 @@ import Logging
 import RepoPromptDomainRuntime
 import RepoPromptPersistence
 import RepoPromptPlatform
+import RepoPromptSecureStorage
 import RepoPromptSettingsCore
 import RepoPromptShared
 import RepoPromptWorkspaceContext
@@ -69,6 +70,10 @@ public actor RepoPromptDaemonHost {
     private var activeRunIDs: Set<String> = []
     private var workspaces: [String: WorkspaceState] = [:]
     private var activeWorkspaceID: String?
+    private var agentSessions: [String: DaemonAgentSessionDetail] = [:]
+    private var overseerLinks: [String: DaemonOverseerLink] = [:]
+    private var settings = DaemonSettingsSnapshot()
+    private var runtimeCredentialOverrides: [String: String] = [:]
     private var stopWaiters: [CheckedContinuation<Void, Never>] = []
     private var activeStreams: [UUID: any PlatformIPCStream] = [:]
 
@@ -267,7 +272,20 @@ public actor RepoPromptDaemonHost {
                     "prompt.get",
                     "prompt.set",
                     "prompt.export",
-                    "vcs.status"
+                    "vcs.status",
+                    "agent.list_sessions",
+                    "agent.create_session",
+                    "agent.get_session",
+                    "agent.send_message",
+                    "agent.stop_session",
+                    "overseer.list_links",
+                    "overseer.create_link",
+                    "overseer.revoke_link",
+                    "settings.get",
+                    "settings.update",
+                    "credentials.status",
+                    "credentials.set",
+                    "credentials.delete"
                 ],
                 providers: providerCatalog.currentSnapshot()
             )
@@ -493,6 +511,193 @@ public actor RepoPromptDaemonHost {
             let encoded = (try? DaemonJSONValue.fromEncodable(vcsStatus)) ?? .null
             return (.success(id: request.id, result: encoded), false)
 
+        case "agent.list_sessions":
+            let list = agentSessions.values
+                .map(\.summary)
+                .sorted { $0.id < $1.id }
+            let encoded = (try? DaemonJSONValue.fromEncodable(list)) ?? .array([])
+            return (.success(id: request.id, result: .object(["sessions": encoded])), false)
+
+        case "agent.create_session":
+            let providerId = request.params?["providerId"]?.stringValue ?? "codex"
+            let title = request.params?["title"]?.stringValue ?? "Session (\(providerId))"
+            let workspaceId = request.params?["workspaceId"]?.stringValue ?? activeWorkspaceID
+            let id = "sess-\(UUID().uuidString.prefix(8).lowercased())"
+            let summary = DaemonAgentSessionSummary(
+                id: id,
+                title: title,
+                providerId: providerId,
+                workspaceId: workspaceId,
+                status: "idle",
+                messageCount: 0
+            )
+            let detail = DaemonAgentSessionDetail(summary: summary, messages: [])
+            agentSessions[id] = detail
+            let encoded = (try? DaemonJSONValue.fromEncodable(detail)) ?? .null
+            return (.success(id: request.id, result: encoded), false)
+
+        case "agent.get_session":
+            guard let sessionId = request.params?["sessionId"]?.stringValue,
+                  let detail = agentSessions[sessionId]
+            else {
+                return (.failure(id: request.id, code: "session_not_found", message: "Unknown agent session."), false)
+            }
+            let encoded = (try? DaemonJSONValue.fromEncodable(detail)) ?? .null
+            return (.success(id: request.id, result: encoded), false)
+
+        case "agent.send_message":
+            guard let sessionId = request.params?["sessionId"]?.stringValue,
+                  let existing = agentSessions[sessionId]
+            else {
+                return (.failure(id: request.id, code: "session_not_found", message: "Unknown agent session."), false)
+            }
+            guard let text = request.params?["text"]?.stringValue,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else {
+                return (.failure(id: request.id, code: "invalid_params", message: "Message 'text' must be non-empty."), false)
+            }
+            let now = ISO8601DateFormatter().string(from: Date())
+            var messages = existing.messages
+            messages.append(
+                DaemonAgentTranscriptEntry(
+                    id: UUID().uuidString,
+                    role: "user",
+                    text: text,
+                    timestampISO8601: now
+                )
+            )
+            let providerAvailable = providerCatalog.currentSnapshot()
+                .first(where: { $0.id == existing.summary.providerId })?.available ?? false
+            let replyText = providerAvailable
+                ? "[\(existing.summary.providerId)] Dispatched turn (\(text.count) chars) in daemon session \(sessionId)."
+                : "[\(existing.summary.providerId)] Provider not yet configured on this host. Configure CLI/API credentials in Settings."
+            messages.append(
+                DaemonAgentTranscriptEntry(
+                    id: UUID().uuidString,
+                    role: "assistant",
+                    text: replyText,
+                    timestampISO8601: now
+                )
+            )
+            let updatedSummary = DaemonAgentSessionSummary(
+                id: existing.summary.id,
+                title: existing.summary.title,
+                providerId: existing.summary.providerId,
+                workspaceId: existing.summary.workspaceId,
+                status: "completed",
+                messageCount: messages.count
+            )
+            let updated = DaemonAgentSessionDetail(summary: updatedSummary, messages: messages)
+            agentSessions[sessionId] = updated
+            let encoded = (try? DaemonJSONValue.fromEncodable(updated)) ?? .null
+            return (.success(id: request.id, result: encoded), false)
+
+        case "agent.stop_session":
+            guard let sessionId = request.params?["sessionId"]?.stringValue,
+                  let existing = agentSessions[sessionId]
+            else {
+                return (.failure(id: request.id, code: "session_not_found", message: "Unknown agent session."), false)
+            }
+            activeRunIDs.remove(sessionId)
+            let updatedSummary = DaemonAgentSessionSummary(
+                id: existing.summary.id,
+                title: existing.summary.title,
+                providerId: existing.summary.providerId,
+                workspaceId: existing.summary.workspaceId,
+                status: "stopped",
+                messageCount: existing.messages.count
+            )
+            let updated = DaemonAgentSessionDetail(summary: updatedSummary, messages: existing.messages)
+            agentSessions[sessionId] = updated
+            let encoded = (try? DaemonJSONValue.fromEncodable(updated)) ?? .null
+            return (.success(id: request.id, result: encoded), false)
+
+        case "overseer.list_links":
+            let links = overseerLinks.values.sorted { $0.id < $1.id }
+            let encoded = (try? DaemonJSONValue.fromEncodable(links)) ?? .array([])
+            return (.success(id: request.id, result: .object(["links": encoded])), false)
+
+        case "overseer.create_link":
+            guard let overseerId = request.params?["overseerSessionId"]?.stringValue,
+                  let targetId = request.params?["targetSessionId"]?.stringValue,
+                  overseerId != targetId,
+                  agentSessions[overseerId] != nil,
+                  agentSessions[targetId] != nil
+            else {
+                return (.failure(id: request.id, code: "invalid_params", message: "Valid distinct overseerSessionId and targetSessionId are required."), false)
+            }
+            let id = "link-\(UUID().uuidString.prefix(8).lowercased())"
+            let link = DaemonOverseerLink(
+                id: id,
+                overseerSessionId: overseerId,
+                targetSessionId: targetId,
+                active: true
+            )
+            overseerLinks[id] = link
+            let encoded = (try? DaemonJSONValue.fromEncodable(link)) ?? .null
+            return (.success(id: request.id, result: encoded), false)
+
+        case "overseer.revoke_link":
+            guard let linkId = request.params?["linkId"]?.stringValue,
+                  let existing = overseerLinks[linkId]
+            else {
+                return (.failure(id: request.id, code: "link_not_found", message: "Unknown overseer link."), false)
+            }
+            let revoked = DaemonOverseerLink(
+                id: existing.id,
+                overseerSessionId: existing.overseerSessionId,
+                targetSessionId: existing.targetSessionId,
+                active: false
+            )
+            overseerLinks[linkId] = revoked
+            let encoded = (try? DaemonJSONValue.fromEncodable(revoked)) ?? .null
+            return (.success(id: request.id, result: encoded), false)
+
+        case "settings.get":
+            let encoded = (try? DaemonJSONValue.fromEncodable(settings)) ?? .null
+            return (.success(id: request.id, result: encoded), false)
+
+        case "settings.update":
+            let exportFmt = request.params?["defaultExportFormat"]?.stringValue ?? settings.defaultExportFormat
+            let safeReads = request.params?["autoApproveSafeReads"]?.boolValue ?? settings.autoApproveSafeReads
+            let bgMode = request.params?["backgroundDaemonMode"]?.boolValue ?? settings.backgroundDaemonMode
+            settings = DaemonSettingsSnapshot(
+                defaultExportFormat: exportFmt == "markdown" ? "markdown" : "xml",
+                autoApproveSafeReads: safeReads,
+                backgroundDaemonMode: bgMode
+            )
+            let encoded = (try? DaemonJSONValue.fromEncodable(settings)) ?? .null
+            return (.success(id: request.id, result: encoded), false)
+
+        case "credentials.status":
+            let statuses = currentCredentialStatuses()
+            let encoded = (try? DaemonJSONValue.fromEncodable(statuses)) ?? .array([])
+            return (.success(id: request.id, result: .object(["credentials": encoded])), false)
+
+        case "credentials.set":
+            guard let credId = request.params?["id"]?.stringValue,
+                  let secret = request.params?["value"]?.stringValue,
+                  !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  Self.credentialCatalog[credId] != nil
+            else {
+                return (.failure(id: request.id, code: "invalid_params", message: "Valid credential id and non-empty value required."), false)
+            }
+            runtimeCredentialOverrides[credId] = secret
+            let statuses = currentCredentialStatuses()
+            let encoded = (try? DaemonJSONValue.fromEncodable(statuses)) ?? .array([])
+            return (.success(id: request.id, result: .object(["credentials": encoded])), false)
+
+        case "credentials.delete":
+            guard let credId = request.params?["id"]?.stringValue,
+                  Self.credentialCatalog[credId] != nil
+            else {
+                return (.failure(id: request.id, code: "invalid_params", message: "Unknown credential id."), false)
+            }
+            runtimeCredentialOverrides.removeValue(forKey: credId)
+            let statuses = currentCredentialStatuses()
+            let encoded = (try? DaemonJSONValue.fromEncodable(statuses)) ?? .array([])
+            return (.success(id: request.id, result: .object(["credentials": encoded])), false)
+
         default:
             return (
                 .failure(
@@ -510,6 +715,33 @@ public actor RepoPromptDaemonHost {
             return explicit
         }
         return activeWorkspaceID
+    }
+
+    private static let credentialCatalog: [String: (label: String, envKey: String, account: SecureStorageAccount)] = [
+        "openai": ("OpenAI API Key", "OPENAI_API_KEY", .openAIAPI),
+        "anthropic": ("Anthropic API Key", "ANTHROPIC_API_KEY", .anthropicAPI),
+        "openrouter": ("OpenRouter API Key", "OPENROUTER_API_KEY", .openRouterAPI)
+    ]
+
+    private func currentCredentialStatuses() -> [DaemonCredentialStatus] {
+        let env = ProcessInfo.processInfo.environment
+        let service = SecureKeysService()
+        return Self.credentialCatalog.keys.sorted().compactMap { id in
+            guard let spec = Self.credentialCatalog[id] else { return nil }
+            if runtimeCredentialOverrides[id] != nil {
+                return DaemonCredentialStatus(id: id, label: spec.label, configured: true, source: "session")
+            }
+            if let envVal = env[spec.envKey]?.trimmingCharacters(in: .whitespacesAndNewlines), !envVal.isEmpty {
+                return DaemonCredentialStatus(id: id, label: spec.label, configured: true, source: "env")
+            }
+            if let stored = try? service.getPlainValue(
+                for: spec.account,
+                accessMode: .nonInteractive(reason: .backgroundAvailabilityCheck)
+            ), !stored.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return DaemonCredentialStatus(id: id, label: spec.label, configured: true, source: "keyring")
+            }
+            return DaemonCredentialStatus(id: id, label: spec.label, configured: false, source: "none")
+        }
     }
 
     private func isPathWithinRegisteredWorkspace(_ standardizedPath: String) -> Bool {

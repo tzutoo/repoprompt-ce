@@ -74,6 +74,47 @@ export interface DaemonVCSStatusResponse {
   entries: DaemonVCSStatusEntry[];
 }
 
+export interface DaemonAgentTranscriptEntry {
+  id: string;
+  role: string;
+  text: string;
+  timestampISO8601: string;
+}
+
+export interface DaemonAgentSessionSummary {
+  id: string;
+  title: string;
+  providerId: string;
+  workspaceId: string | null;
+  status: string;
+  messageCount: number;
+}
+
+export interface DaemonAgentSessionDetail {
+  summary: DaemonAgentSessionSummary;
+  messages: DaemonAgentTranscriptEntry[];
+}
+
+export interface DaemonOverseerLink {
+  id: string;
+  overseerSessionId: string;
+  targetSessionId: string;
+  active: boolean;
+}
+
+export interface DaemonCredentialStatus {
+  id: string;
+  label: string;
+  configured: boolean;
+  source: string;
+}
+
+export interface DaemonSettingsSnapshot {
+  defaultExportFormat: 'xml' | 'markdown';
+  autoApproveSafeReads: boolean;
+  backgroundDaemonMode: boolean;
+}
+
 export type UpgradeDecision =
   | { kind: 'compatibleReuse' }
   | { kind: 'restartForUpgrade' }
@@ -161,5 +202,57 @@ export class DaemonClient {
 
   vcsStatus(): Promise<DaemonVCSStatusResponse> {
     return this.transport.call('vcs.status');
+  }
+
+  listAgentSessions(): Promise<{ sessions: DaemonAgentSessionSummary[] }> {
+    return this.transport.call('agent.list_sessions');
+  }
+
+  createAgentSession(providerId: string, title?: string): Promise<DaemonAgentSessionDetail> {
+    return this.transport.call('agent.create_session', { providerId, ...(title ? { title } : {}) });
+  }
+
+  getAgentSession(sessionId: string): Promise<DaemonAgentSessionDetail> {
+    return this.transport.call('agent.get_session', { sessionId });
+  }
+
+  sendAgentMessage(sessionId: string, text: string): Promise<DaemonAgentSessionDetail> {
+    return this.transport.call('agent.send_message', { sessionId, text });
+  }
+
+  stopAgentSession(sessionId: string): Promise<DaemonAgentSessionDetail> {
+    return this.transport.call('agent.stop_session', { sessionId });
+  }
+
+  listOverseerLinks(): Promise<{ links: DaemonOverseerLink[] }> {
+    return this.transport.call('overseer.list_links');
+  }
+
+  createOverseerLink(overseerSessionId: string, targetSessionId: string): Promise<DaemonOverseerLink> {
+    return this.transport.call('overseer.create_link', { overseerSessionId, targetSessionId });
+  }
+
+  revokeOverseerLink(linkId: string): Promise<DaemonOverseerLink> {
+    return this.transport.call('overseer.revoke_link', { linkId });
+  }
+
+  getSettings(): Promise<DaemonSettingsSnapshot> {
+    return this.transport.call('settings.get');
+  }
+
+  updateSettings(patch: Partial<DaemonSettingsSnapshot>): Promise<DaemonSettingsSnapshot> {
+    return this.transport.call('settings.update', patch);
+  }
+
+  credentialsStatus(): Promise<{ credentials: DaemonCredentialStatus[] }> {
+    return this.transport.call('credentials.status');
+  }
+
+  setCredential(id: string, value: string): Promise<{ credentials: DaemonCredentialStatus[] }> {
+    return this.transport.call('credentials.set', { id, value });
+  }
+
+  deleteCredential(id: string): Promise<{ credentials: DaemonCredentialStatus[] }> {
+    return this.transport.call('credentials.delete', { id });
   }
 }

@@ -1,9 +1,14 @@
 import { create } from 'zustand';
 import {
+  DaemonAgentSessionDetail,
+  DaemonAgentSessionSummary,
   DaemonClient,
+  DaemonCredentialStatus,
   DaemonHelloResponse,
+  DaemonOverseerLink,
   DaemonPromptExportResponse,
   DaemonSearchMatch,
+  DaemonSettingsSnapshot,
   DaemonTreeEntry,
   DaemonVCSStatusResponse,
   DaemonWorkspaceSummary,
@@ -26,6 +31,11 @@ export interface WorkbenchState {
   exportFormat: 'xml' | 'markdown';
   lastExport: DaemonPromptExportResponse | null;
   vcsStatus: DaemonVCSStatusResponse | null;
+  agentSessions: DaemonAgentSessionSummary[];
+  activeAgentSession: DaemonAgentSessionDetail | null;
+  overseerLinks: DaemonOverseerLink[];
+  settings: DaemonSettingsSnapshot;
+  credentials: DaemonCredentialStatus[];
 
   setClient: (client: DaemonClient) => void;
   connect: () => Promise<void>;
@@ -37,6 +47,16 @@ export interface WorkbenchState {
   setExportFormat: (format: 'xml' | 'markdown') => Promise<void>;
   refreshExport: () => Promise<DaemonPromptExportResponse | null>;
   selectedEstimatedTokens: () => number;
+  refreshAgentAndSettings: () => Promise<void>;
+  createAgentSession: (providerId: string, title?: string) => Promise<void>;
+  selectAgentSession: (sessionId: string) => Promise<void>;
+  sendAgentMessage: (text: string) => Promise<void>;
+  stopActiveAgentSession: () => Promise<void>;
+  createOverseerLink: (overseerSessionId: string, targetSessionId: string) => Promise<void>;
+  revokeOverseerLink: (linkId: string) => Promise<void>;
+  updateSettings: (patch: Partial<DaemonSettingsSnapshot>) => Promise<void>;
+  setCredential: (id: string, value: string) => Promise<void>;
+  deleteCredential: (id: string) => Promise<void>;
 }
 
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
@@ -56,6 +76,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   exportFormat: 'xml',
   lastExport: null,
   vcsStatus: null,
+  agentSessions: [],
+  activeAgentSession: null,
+  overseerLinks: [],
+  settings: {
+    defaultExportFormat: 'xml',
+    autoApproveSafeReads: true,
+    backgroundDaemonMode: false,
+  },
+  credentials: [],
 
   setClient: (client) => set({ client }),
 
@@ -63,6 +92,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     try {
       const hello = await get().client.hello();
       set({ connected: true, hello, error: null });
+      await get().refreshAgentAndSettings();
     } catch (err) {
       set({ connected: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -166,5 +196,116 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       .reduce((acc, entry) => acc + entry.estimatedTokens, 0);
     const promptTokens = promptText.length > 0 ? Math.max(1, Math.ceil(promptText.length / 4)) : 0;
     return fileTokens + promptTokens;
+  },
+
+  refreshAgentAndSettings: async () => {
+    const client = get().client;
+    try {
+      const [{ sessions }, { links }, settings, { credentials }] = await Promise.all([
+        client.listAgentSessions(),
+        client.listOverseerLinks(),
+        client.getSettings(),
+        client.credentialsStatus(),
+      ]);
+      set({
+        agentSessions: sessions,
+        overseerLinks: links,
+        settings,
+        exportFormat: settings.defaultExportFormat,
+        credentials,
+      });
+    } catch {
+      // Keep workbench usable if older daemon lacks Wave 2-3 namespaces.
+    }
+  },
+
+  createAgentSession: async (providerId, title) => {
+    try {
+      const detail = await get().client.createAgentSession(providerId, title);
+      const { sessions } = await get().client.listAgentSessions();
+      set({ agentSessions: sessions, activeAgentSession: detail, error: null });
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  selectAgentSession: async (sessionId) => {
+    try {
+      const detail = await get().client.getAgentSession(sessionId);
+      set({ activeAgentSession: detail, error: null });
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  sendAgentMessage: async (text) => {
+    const active = get().activeAgentSession;
+    if (!active || !text.trim()) return;
+    try {
+      const detail = await get().client.sendAgentMessage(active.summary.id, text);
+      const { sessions } = await get().client.listAgentSessions();
+      set({ activeAgentSession: detail, agentSessions: sessions, error: null });
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  stopActiveAgentSession: async () => {
+    const active = get().activeAgentSession;
+    if (!active) return;
+    try {
+      const detail = await get().client.stopAgentSession(active.summary.id);
+      const { sessions } = await get().client.listAgentSessions();
+      set({ activeAgentSession: detail, agentSessions: sessions, error: null });
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  createOverseerLink: async (overseerSessionId, targetSessionId) => {
+    try {
+      await get().client.createOverseerLink(overseerSessionId, targetSessionId);
+      const { links } = await get().client.listOverseerLinks();
+      set({ overseerLinks: links, error: null });
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  revokeOverseerLink: async (linkId) => {
+    try {
+      await get().client.revokeOverseerLink(linkId);
+      const { links } = await get().client.listOverseerLinks();
+      set({ overseerLinks: links, error: null });
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  updateSettings: async (patch) => {
+    try {
+      const settings = await get().client.updateSettings(patch);
+      set({ settings, exportFormat: settings.defaultExportFormat, error: null });
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  setCredential: async (id, value) => {
+    try {
+      const { credentials } = await get().client.setCredential(id, value);
+      set({ credentials, error: null });
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  deleteCredential: async (id) => {
+    try {
+      const { credentials } = await get().client.deleteCredential(id);
+      set({ credentials, error: null });
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
   },
 }));
