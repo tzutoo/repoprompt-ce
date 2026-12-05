@@ -14,6 +14,7 @@
 #include "file_descriptor_path.h"
 #include "path_search.h"
 #include "repo_gitignore.h"
+#include "repo_platform_credentials.h"
 #include "repo_platform_crypto.h"
 #include "repo_platform_io.h"
 #include "repo_platform_process.h"

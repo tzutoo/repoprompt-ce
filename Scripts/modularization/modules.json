@@ -365,7 +365,10 @@
     },
     "RepoPromptSecureStorage": {
       "source_root": "Sources/RepoPromptSecureStorage",
-      "allowed_dependencies": [],
+      "allowed_dependencies": [
+        "RepoPromptC",
+        "RepoPromptPlatform"
+      ],
       "test_target": "RepoPromptSecureStorageTests",
       "app_free_tests": true
     },

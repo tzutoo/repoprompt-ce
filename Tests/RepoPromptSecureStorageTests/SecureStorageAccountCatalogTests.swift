@@ -92,6 +92,7 @@ final class SecureStorageAccountCatalogTests: XCTestCase {
         let root = try RepoRoot.url()
         let sourceRoot = root.appendingPathComponent("Sources/RepoPromptSecureStorage", isDirectory: true)
         let allowedFiles: Set = [
+            "Sources/RepoPromptSecureStorage/CrossPlatformSecureStorageBackends.swift",
             "Sources/RepoPromptSecureStorage/EphemeralSecureKeyValueStore.swift",
             "Sources/RepoPromptSecureStorage/KeychainService.swift",
             "Sources/RepoPromptSecureStorage/SecureKeyService.swift",

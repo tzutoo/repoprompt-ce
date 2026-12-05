@@ -28,7 +28,7 @@ package protocol SecureKeyValueStorageBackend: AnyObject, Sendable {
     ) throws
 }
 
-extension SecureKeyValueStorageBackend {
+package extension SecureKeyValueStorageBackend {
     func create(
         _ value: String,
         for key: String,
@@ -154,28 +154,34 @@ package enum SecureKeyValueStorageFactory {
     }
 
     static func selection(for decision: RuntimeSecureStorageDecision) -> SecureKeyValueStorageSelection {
-        let backend: SecureKeyValueStorageBackend = switch decision.domain {
-        case .officialDeveloperID:
-            KeychainService.officialV2Shared
-        case .successorOfficialDeveloperID:
-            // The successor identity has no legacy fallback service. It stays ephemeral
-            // until bootstrap installs an authenticated committed-bridge override.
-            EphemeralSecureKeyValueStore.shared
-        case .localSelfSigned:
-            // Defense in depth for manually constructed or legacy decisions:
-            // local signing continuity must never select a persistent secret store.
-            EphemeralSecureKeyValueStore.shared
-        case .appleDevelopmentDebug:
-            if decision.appleDevelopmentTeamIdentifier == RuntimeCodeSigningPolicy.signingTeamIdentifier {
-                KeychainService.debugShared
-            } else if let teamIdentifier = decision.appleDevelopmentTeamIdentifier {
-                KeychainService.appleDevelopmentDebug(teamIdentifier: teamIdentifier)
-            } else {
+        #if canImport(Security) && os(macOS)
+            let backend: SecureKeyValueStorageBackend = switch decision.domain {
+            case .officialDeveloperID:
+                KeychainService.officialV2Shared
+            case .successorOfficialDeveloperID:
+                // The successor identity has no legacy fallback service. It stays ephemeral
+                // until bootstrap installs an authenticated committed-bridge override.
+                EphemeralSecureKeyValueStore.shared
+            case .localSelfSigned:
+                // Defense in depth for manually constructed or legacy decisions:
+                // local signing continuity must never select a persistent secret store.
+                EphemeralSecureKeyValueStore.shared
+            case .appleDevelopmentDebug:
+                if decision.appleDevelopmentTeamIdentifier == RuntimeCodeSigningPolicy.signingTeamIdentifier {
+                    KeychainService.debugShared
+                } else if let teamIdentifier = decision.appleDevelopmentTeamIdentifier {
+                    KeychainService.appleDevelopmentDebug(teamIdentifier: teamIdentifier)
+                } else {
+                    EphemeralSecureKeyValueStore.shared
+                }
+            case .ephemeral:
                 EphemeralSecureKeyValueStore.shared
             }
-        case .ephemeral:
-            EphemeralSecureKeyValueStore.shared
-        }
-        return SecureKeyValueStorageSelection(decision: decision, backend: backend)
+            return SecureKeyValueStorageSelection(decision: decision, backend: backend)
+        #elseif os(Windows)
+            return SecureKeyValueStorageSelection(decision: decision, backend: WindowsCredentialManagerStore.shared)
+        #else
+            return SecureKeyValueStorageSelection(decision: decision, backend: LinuxSecureKeyValueStore.shared)
+        #endif
     }
 }

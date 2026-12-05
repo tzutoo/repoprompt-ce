@@ -380,6 +380,7 @@ let package = Package(
         ),
         .target(
             name: "RepoPromptSecureStorage",
+            dependencies: ["RepoPromptC", "RepoPromptPlatform"],
             path: "Sources/RepoPromptSecureStorage",
             swiftSettings: [
                 .define("DEBUG", .when(configuration: .debug))
@@ -527,7 +528,8 @@ let package = Package(
             ],
             linkerSettings: [
                 .linkedLibrary("sqlite3", .when(platforms: [.macOS, .linux])),
-                .linkedLibrary("bcrypt", .when(platforms: [.windows]))
+                .linkedLibrary("bcrypt", .when(platforms: [.windows])),
+                .linkedLibrary("advapi32", .when(platforms: [.windows]))
             ]
         ),
         .target(
