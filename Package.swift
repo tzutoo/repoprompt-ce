@@ -312,6 +312,7 @@ let package = Package(
         .target(
             name: "RepoPromptFoundation",
             dependencies: [
+                "RepoPromptPlatform",
                 "RepoPromptWorkspaceCore",
                 "RepoPromptCodeMapCore"
             ],
@@ -385,7 +386,7 @@ let package = Package(
         ),
         .target(
             name: "RepoPromptInstrumentation",
-            dependencies: ["RepoPromptFoundation", "RepoPromptShared"],
+            dependencies: ["RepoPromptFoundation", "RepoPromptPlatform", "RepoPromptShared"],
             path: "Sources/RepoPromptInstrumentation",
             swiftSettings: [
                 .define("DEBUG", .when(configuration: .debug))
@@ -504,7 +505,11 @@ let package = Package(
         ),
         .target(
             name: "RepoPromptShared",
-            dependencies: [.product(name: "RepoPromptRemoteProtocol", package: remoteNetworkingPackage)],
+            dependencies: [
+                "RepoPromptC",
+                "RepoPromptPlatform",
+                .product(name: "RepoPromptRemoteProtocol", package: remoteNetworkingPackage)
+            ],
             path: "Sources/RepoPromptShared",
             swiftSettings: swift6LanguageMode + [
                 .define("DEBUG", .when(configuration: .debug))

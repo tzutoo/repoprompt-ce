@@ -52,4 +52,4 @@ jobs:
         run: swift test --package-path Packages/RepoPromptAgentProviders
       - name: Build and test Phase 0/1 cross-platform core targets
         run: |
-          swift test --filter "RepoPrompt(Platform|RegexCore|CodeMapCore|WorkspaceCore|ProviderQuota|AIContracts|AgentProviderContracts)Tests"
+          swift test --filter "RepoPrompt(Platform|RegexCore|CodeMapCore|WorkspaceCore|ProviderQuota|AIContracts|AgentProviderContracts|Foundation|Instrumentation)Tests"

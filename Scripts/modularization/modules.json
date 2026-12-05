@@ -206,6 +206,7 @@
       "source_root": "Sources/RepoPromptFoundation",
       "allowed_dependencies": [
         "RepoPromptCodeMapCore",
+        "RepoPromptPlatform",
         "RepoPromptWorkspaceCore"
       ],
       "test_target": "RepoPromptFoundationTests",
@@ -221,6 +222,7 @@
       "source_root": "Sources/RepoPromptInstrumentation",
       "allowed_dependencies": [
         "RepoPromptFoundation",
+        "RepoPromptPlatform",
         "RepoPromptShared"
       ],
       "test_target": "RepoPromptInstrumentationTests",
@@ -366,7 +368,10 @@
     },
     "RepoPromptShared": {
       "source_root": "Sources/RepoPromptShared",
-      "allowed_dependencies": []
+      "allowed_dependencies": [
+        "RepoPromptC",
+        "RepoPromptPlatform"
+      ]
     },
     "RepoPromptTestSupport": {
       "source_root": "Tests/RepoPromptTestSupport",

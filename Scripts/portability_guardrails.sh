@@ -27,6 +27,8 @@ hardened_targets=(
   "Sources/RepoPromptWorkspaceCore"
   "Sources/RepoPromptRegexCore"
   "Sources/RepoPromptCodeMapCore"
+  "Sources/RepoPromptFoundation"
+  "Sources/RepoPromptInstrumentation"
   "Packages/RepoPromptAgentProviders/Sources"
 )
 

@@ -1,5 +1,5 @@
-import CryptoKit
 import Foundation
+import RepoPromptPlatform
 
 /// Correlation identity shared by the app, transport, bridge ledger, and CLI proxy.
 ///
@@ -39,7 +39,7 @@ public struct MCPRequestTimelineIdentity: Equatable, Sendable {
     ) -> String? {
         guard let jsonRPCRequestID, let connectionID, let connectionGeneration, let requestOrdinal else { return nil }
         let seed = "\(connectionID)|\(jsonRPCRequestID.description)|\(connectionGeneration)|\(requestOrdinal)"
-        let digest = Array(SHA256.hash(data: Data(seed.utf8)).prefix(16))
+        let digest = Array(PlatformCrypto.sha256(Data(seed.utf8)).prefix(16))
         var bytes = digest
         bytes[6] = (bytes[6] & 0x0F) | 0x50
         bytes[8] = (bytes[8] & 0x3F) | 0x80

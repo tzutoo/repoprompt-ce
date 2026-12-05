@@ -1,16 +1,17 @@
 import Foundation
+import RepoPromptPlatform
 
-package enum WorkspaceRestoreStartupPhase: String, Sendable {
+package enum WorkspaceRestoreStartupPhase: String {
     case oversightIntentLoad, oversightLaunchSeed, oversightRestoreAdmission
     case oversightDiscoveryAdoption, oversightDiscoveryCompletion, oversightDiscoveryBarrier
 }
 
-package enum WorkspaceRestoreOversightOutcome: String, Sendable {
+package enum WorkspaceRestoreOversightOutcome: String {
     case restored, blocked, terminal
     case endpointUnresolved = "endpoint_unresolved"
 }
 
-package enum WorkspaceRestoreLaneAddFailureBranch: String, Sendable {
+package enum WorkspaceRestoreLaneAddFailureBranch: String {
     case targetBindingOrProvenance = "target_binding_or_provenance"
     case restorationProof = "restoration_proof"
     case addFailed = "add_failed"
@@ -58,14 +59,38 @@ package extension WorkspaceRestorePerfRecording {
 package struct NoopWorkspaceRestorePerfRecorder: WorkspaceRestorePerfRecording {
     package init() {}
 
-    package var isEnabled: Bool { false }
-    package func timestampMSIfEnabled() -> Double? { nil }
-    package func timestampMS() -> Double { CFAbsoluteTimeGetCurrent() * 1000 }
-    package func elapsedMS(since startMS: Double) -> Double { timestampMS() - startMS }
-    package func formatMS(_ value: Double) -> String { String(format: "%.1fms", value) }
-    package func formatElapsedMS(since startMS: Double) -> String { formatMS(elapsedMS(since: startMS)) }
-    package func shortID(_ id: UUID?) -> String { id?.uuidString.prefix(8).description ?? "nil" }
-    @MainActor package func nextAgentActivationTrueCount() -> Int { 0 }
+    package var isEnabled: Bool {
+        false
+    }
+
+    package func timestampMSIfEnabled() -> Double? {
+        nil
+    }
+
+    package func timestampMS() -> Double {
+        PlatformClock.monotonicSeconds() * 1000
+    }
+
+    package func elapsedMS(since startMS: Double) -> Double {
+        timestampMS() - startMS
+    }
+
+    package func formatMS(_ value: Double) -> String {
+        String(format: "%.1fms", value)
+    }
+
+    package func formatElapsedMS(since startMS: Double) -> String {
+        formatMS(elapsedMS(since: startMS))
+    }
+
+    package func shortID(_ id: UUID?) -> String {
+        id?.uuidString.prefix(8).description ?? "nil"
+    }
+
+    @MainActor package func nextAgentActivationTrueCount() -> Int {
+        0
+    }
+
     package func log(_: @autoclosure () -> String) {}
     package func event(_: String, fields _: [String: String] = [:]) {}
 }

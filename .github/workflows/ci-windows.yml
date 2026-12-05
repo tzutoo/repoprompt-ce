@@ -43,4 +43,4 @@ jobs:
       - name: Build and test Phase 0/1 cross-platform core targets
         shell: pwsh
         run: |
-          swift test --filter "RepoPrompt(Platform|RegexCore|CodeMapCore|WorkspaceCore|ProviderQuota|AIContracts|AgentProviderContracts)Tests"
+          swift test --filter "RepoPrompt(Platform|RegexCore|CodeMapCore|WorkspaceCore|ProviderQuota|AIContracts|AgentProviderContracts|Foundation|Instrumentation)Tests"
