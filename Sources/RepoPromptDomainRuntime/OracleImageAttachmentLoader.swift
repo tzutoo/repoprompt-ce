@@ -1,5 +1,10 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
 
 package struct OracleAttachmentRequest: Equatable {
@@ -36,7 +41,7 @@ package struct OracleImagePhysicalRootCapture: Equatable {
         beforeAcquiringResolvedRoot: (() throws -> Void)? = nil
     ) throws -> OracleImagePhysicalRootCapture {
         let physicalRootPath = StandardizedPath.absolute(physicalRootPath)
-        guard let resolvedPath = physicalRootPath.withCString({ Darwin.realpath($0, nil) }) else {
+        guard let resolvedPath = physicalRootPath.withCString({ realpath($0, nil) }) else {
             throw OracleAttachmentLoadError.missingOrUnreadable(index: index)
         }
         defer { free(resolvedPath) }
@@ -45,18 +50,23 @@ package struct OracleImagePhysicalRootCapture: Equatable {
         let resolvedPhysicalRootPath = String(cString: resolvedPath)
         try beforeAcquiringResolvedRoot?()
         let descriptor = try openResolvedDirectoryWithoutSymlinks(resolvedPhysicalRootPath, index: index)
-        defer { Darwin.close(descriptor) }
+        defer { close(descriptor) }
         var info = stat()
         guard fstat(descriptor, &info) == 0 else {
             throw OracleAttachmentLoadError.missingOrUnreadable(index: index)
         }
+        #if canImport(Darwin)
+            let rootGeneration = info.st_gen
+        #else
+            let rootGeneration: UInt32 = 0
+        #endif
         return OracleImagePhysicalRootCapture(
             physicalRootPath: physicalRootPath,
             resolvedPhysicalRootPath: resolvedPhysicalRootPath,
             rootIdentity: OracleImageRootIdentity(
                 device: info.st_dev,
                 inode: info.st_ino,
-                generation: info.st_gen,
+                generation: rootGeneration,
                 mode: info.st_mode
             )
         )
@@ -64,14 +74,14 @@ package struct OracleImagePhysicalRootCapture: Equatable {
 
     /// Acquire every resolved component without following a substitution made after resolution.
     package static func openResolvedDirectoryWithoutSymlinks(_ path: String, index: Int) throws -> Int32 {
-        var descriptor = Darwin.open("/", O_SEARCH | O_CLOEXEC)
+        var descriptor = open("/", PlatformFileIO.directorySearchOpenFlags | O_CLOEXEC)
         guard descriptor >= 0 else { throw OracleAttachmentLoadError.missingOrUnreadable(index: index) }
         do {
             let components = path.split(separator: "/")
             for (offset, component) in components.enumerated() {
-                let access = offset == components.count - 1 ? O_RDONLY | O_DIRECTORY : O_SEARCH
+                let access = offset == components.count - 1 ? O_RDONLY | O_DIRECTORY : PlatformFileIO.directorySearchOpenFlags
                 let next = String(component).withCString {
-                    Darwin.openat(descriptor, $0, access | O_NOFOLLOW | O_CLOEXEC)
+                    openat(descriptor, $0, access | O_NOFOLLOW | O_CLOEXEC)
                 }
                 guard next >= 0 else {
                     if errno == ELOOP || errno == ENOTDIR {
@@ -79,12 +89,12 @@ package struct OracleImagePhysicalRootCapture: Equatable {
                     }
                     throw OracleAttachmentLoadError.missingOrUnreadable(index: index)
                 }
-                Darwin.close(descriptor)
+                close(descriptor)
                 descriptor = next
             }
             return descriptor
         } catch {
-            Darwin.close(descriptor)
+            close(descriptor)
             throw error
         }
     }
@@ -322,8 +332,8 @@ package struct OracleAttachmentLoader {
         var opened: [OpenedImage] = []
         defer {
             for item in opened {
-                Darwin.close(item.fileDescriptor)
-                Darwin.close(item.rootDescriptor)
+                close(item.fileDescriptor)
+                close(item.rootDescriptor)
             }
         }
 
@@ -377,11 +387,11 @@ package struct OracleAttachmentLoader {
                         byteCount: byteCount
                     ))
                 } catch {
-                    Darwin.close(fileDescriptor)
+                    close(fileDescriptor)
                     throw error
                 }
             } catch {
-                Darwin.close(rootDescriptor)
+                close(rootDescriptor)
                 throw error
             }
         }
@@ -406,7 +416,7 @@ package struct OracleAttachmentLoader {
                 relativePath: item.resolution.relativePath,
                 index: item.request.index
             )
-            defer { Darwin.close(reopened) }
+            defer { close(reopened) }
             let reopenedIdentity = try fileIdentity(reopened, index: item.request.index)
             guard reopenedIdentity == item.identity else {
                 throw OracleAttachmentLoadError.changedWhileReading(index: item.request.index)
@@ -607,7 +617,7 @@ package struct OracleAttachmentLoader {
         do {
             for component in components.dropLast() {
                 let next = component.withCString {
-                    Darwin.openat(
+                    openat(
                         directoryDescriptor,
                         $0,
                         O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
@@ -619,11 +629,11 @@ package struct OracleAttachmentLoader {
                     }
                     throw OracleAttachmentLoadError.missingOrUnreadable(index: index)
                 }
-                Darwin.close(directoryDescriptor)
+                close(directoryDescriptor)
                 directoryDescriptor = next
             }
             let descriptor = filename.withCString {
-                Darwin.openat(
+                openat(
                     directoryDescriptor,
                     $0,
                     O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC
@@ -635,10 +645,10 @@ package struct OracleAttachmentLoader {
                 }
                 throw OracleAttachmentLoadError.missingOrUnreadable(index: index)
             }
-            Darwin.close(directoryDescriptor)
+            close(directoryDescriptor)
             return descriptor
         } catch {
-            Darwin.close(directoryDescriptor)
+            close(directoryDescriptor)
             throw error
         }
     }
@@ -648,10 +658,15 @@ package struct OracleAttachmentLoader {
         guard fstat(descriptor, &info) == 0 else {
             throw OracleAttachmentLoadError.changedWhileReading(index: index)
         }
+        #if canImport(Darwin)
+            let generation = info.st_gen
+        #else
+            let generation: UInt32 = 0
+        #endif
         return OracleImageRootIdentity(
             device: info.st_dev,
             inode: info.st_ino,
-            generation: info.st_gen,
+            generation: generation,
             mode: info.st_mode
         )
     }
@@ -661,16 +676,29 @@ package struct OracleAttachmentLoader {
         guard fstat(descriptor, &info) == 0 else {
             throw OracleAttachmentLoadError.changedWhileReading(index: index)
         }
+        #if canImport(Darwin)
+            let generation = info.st_gen
+            let modifiedSeconds = info.st_mtimespec.tv_sec
+            let modifiedNanoseconds = info.st_mtimespec.tv_nsec
+            let changedSeconds = info.st_ctimespec.tv_sec
+            let changedNanoseconds = info.st_ctimespec.tv_nsec
+        #else
+            let generation: UInt32 = 0
+            let modifiedSeconds = info.st_mtim.tv_sec
+            let modifiedNanoseconds = info.st_mtim.tv_nsec
+            let changedSeconds = info.st_ctim.tv_sec
+            let changedNanoseconds = info.st_ctim.tv_nsec
+        #endif
         return FileIdentity(
             device: info.st_dev,
             inode: info.st_ino,
-            generation: info.st_gen,
+            generation: generation,
             mode: info.st_mode,
             size: info.st_size,
-            modifiedSeconds: info.st_mtimespec.tv_sec,
-            modifiedNanoseconds: info.st_mtimespec.tv_nsec,
-            changedSeconds: info.st_ctimespec.tv_sec,
-            changedNanoseconds: info.st_ctimespec.tv_nsec
+            modifiedSeconds: modifiedSeconds,
+            modifiedNanoseconds: modifiedNanoseconds,
+            changedSeconds: changedSeconds,
+            changedNanoseconds: changedNanoseconds
         )
     }
 
@@ -684,7 +712,7 @@ package struct OracleAttachmentLoader {
             try Task.checkCancellation()
             let count = data.withUnsafeMutableBytes { buffer -> Int in
                 guard let base = buffer.baseAddress else { return 0 }
-                return Darwin.read(
+                return read(
                     descriptor,
                     base.advanced(by: offset),
                     min(64 * 1024, byteCount - offset)

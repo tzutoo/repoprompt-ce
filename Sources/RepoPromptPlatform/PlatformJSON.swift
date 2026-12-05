@@ -5,6 +5,10 @@ import Foundation
 
 /// Cross-platform JSON scalar disambiguation replacing `CFGetTypeID` / `CFBooleanGetTypeID` checks.
 public enum PlatformJSON {
+    public static func isBoolean(_ value: Any) -> Bool {
+        boolValue(value) != nil
+    }
+
     public static func boolValue(_ value: Any) -> Bool? {
         #if canImport(CoreFoundation)
             guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {

@@ -1,7 +1,7 @@
-import CryptoKit
 import Foundation
+import RepoPromptPlatform
 
-package enum MCPDomainToolRegistryError: Error, Equatable, Sendable {
+package enum MCPDomainToolRegistryError: Error, Equatable {
     case emptyRegistration
     case invalidWindowID(Int)
     case duplicateToolName(String)
@@ -11,7 +11,7 @@ package enum MCPDomainToolRegistryError: Error, Equatable, Sendable {
     case conflictingDefinition(toolName: String)
 }
 
-package struct MCPDomainToolScopePresence: Equatable, Sendable {
+package struct MCPDomainToolScopePresence: Equatable {
     package let revision: UInt64
     package let isComplete: Bool
 
@@ -21,33 +21,35 @@ package struct MCPDomainToolScopePresence: Equatable, Sendable {
     }
 }
 
-package struct MCPDomainToolCatalogSnapshot: Sendable {
+package struct MCPDomainToolCatalogSnapshot {
     package let revision: UInt64
     package let definitions: [MCPDomainToolDefinition]
     package let fingerprintsByToolName: [String: MCPDomainToolFingerprint]
     package let activeScopesByToolName: [String: Set<MCPDomainToolRegistrationScope>]
     package let catalogFingerprint: String
 
-    package var toolNames: [String] { definitions.map(\.name) }
+    package var toolNames: [String] {
+        definitions.map(\.name)
+    }
 }
 
-package enum MCPDomainRegistryRemoval: Equatable, Sendable {
+package enum MCPDomainRegistryRemoval: Equatable {
     case removed
     case unchanged
 }
 
-package enum MCPDomainToolRegistrationDisposition: Equatable, Sendable {
+package enum MCPDomainToolRegistrationDisposition: Equatable {
     case inserted
     case replaced
     case unchanged
 }
 
-package struct MCPDomainToolRegistrationResult: Equatable, Sendable {
+package struct MCPDomainToolRegistrationResult: Equatable {
     package let handle: MCPDomainToolRegistrationHandle
     package let disposition: MCPDomainToolRegistrationDisposition
 }
 
-package struct MCPDomainToolRegistryDiagnostics: Equatable, Sendable {
+package struct MCPDomainToolRegistryDiagnostics: Equatable {
     package let registrationCount: Int
     package let exactScopedToolCount: Int
     package let canonicalToolCount: Int
@@ -57,7 +59,7 @@ package struct MCPDomainToolRegistryDiagnostics: Equatable, Sendable {
     package let scopePresenceCount: Int
 }
 
-package struct MCPDomainToolRegistrationRequest: Sendable {
+package struct MCPDomainToolRegistrationRequest {
     package let registrationID: MCPDomainToolRegistrationID
     package let scope: MCPDomainToolRegistrationScope
     package let routeToolSupport: MCPRouteToolSupport
@@ -77,17 +79,17 @@ package struct MCPDomainToolRegistrationRequest: Sendable {
 }
 
 package actor MCPDomainToolRegistry {
-    private struct ScopedToolKey: Hashable, Sendable {
+    private struct ScopedToolKey: Hashable {
         let scope: MCPDomainToolRegistrationScope
         let toolName: String
     }
 
-    private struct CanonicalDefinitionIndex: Sendable {
+    private struct CanonicalDefinitionIndex {
         let fingerprint: MCPDomainToolFingerprint
         var registrationIDs: Set<MCPDomainToolRegistrationID>
     }
 
-    private struct Registration: Sendable {
+    private struct Registration {
         let handle: MCPDomainToolRegistrationHandle
         let scope: MCPDomainToolRegistrationScope
         let routeToolSupport: MCPRouteToolSupport
@@ -341,9 +343,7 @@ package actor MCPDomainToolRegistry {
             fingerprintsByName[definition.name].map { (definition.name, $0) }
         })
         let catalogBytes = definitions.compactMap { fingerprints[$0.name]?.digest }.joined(separator: "\n")
-        let catalogFingerprint = SHA256.hash(data: Data(catalogBytes.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
+        let catalogFingerprint = PlatformCrypto.sha256Hex(Data(catalogBytes.utf8))
         return MCPDomainToolCatalogSnapshot(
             revision: revision,
             definitions: definitions,

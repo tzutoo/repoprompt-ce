@@ -1,8 +1,8 @@
-import CryptoKit
 import Foundation
 import MCP
 import RepoPromptC
 import RepoPromptCodeMapCore
+import RepoPromptPlatform
 
 package extension DomainPhysicalToolRequest {
     func mcpArguments() throws -> [String: Value] {
@@ -488,7 +488,7 @@ package struct MCPDomainCanonicalWorkspaceService {
         }
         let snapshot = CodeMapCoreSourceSnapshot(
             rawByteCount: data.count,
-            rawSHA256: CodeMapRawSourceDigest(bytes: Data(SHA256.hash(data: data))),
+            rawSHA256: CodeMapRawSourceDigest(bytes: PlatformCrypto.sha256(data)),
             decoderPolicy: .workspaceAutomaticV1,
             decodeResult: .decoded(
                 CodeMapDecodedSource(text: content, detectedEncodingRawValue: String.Encoding.utf8.rawValue)

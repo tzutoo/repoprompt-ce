@@ -1,6 +1,10 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import os
+import RepoPromptPlatform
 
 /// One durable replacement that would discard `discardedBytes` (#335).
 ///
@@ -9,8 +13,8 @@ import os
 /// exists (writing one if needed) or refuses the replacement. The backup file is the only record
 /// that the obligation was met, so the check is recomputed from the bytes on every replacement and
 /// survives restarts and process boundaries.
-package struct DomainDurableReplacement: Sendable {
-    package enum Location: String, Codable, Sendable {
+package struct DomainDurableReplacement {
+    package enum Location: String, Codable {
         /// The canonical `workspace.json` bytes on disk.
         case savedDocument = "saved_document"
         /// The working-journal document bytes (the dirty working copy startup would restore).
@@ -42,7 +46,7 @@ package struct DomainDurableReplacement: Sendable {
 /// Host-provided policy that runs inside the domain workspace locks, before any journal or document
 /// mutation. Throwing refuses the replacement; nothing durable changes. Implementations must not
 /// call back into the domain runtime and must not require the main actor.
-package struct DomainDurableReplacementGuard: Sendable {
+package struct DomainDurableReplacementGuard {
     package let protect: @Sendable (DomainDurableReplacement) throws -> Void
 
     package init(protect: @escaping @Sendable (DomainDurableReplacement) throws -> Void) {
@@ -73,7 +77,7 @@ package struct DomainDurableReplacementGuard: Sendable {
     }
 }
 
-package enum DomainRecoveryBackupError: Error, Equatable, Sendable {
+package enum DomainRecoveryBackupError: Error, Equatable {
     /// Something other than a regular file occupies the backup locator. It is never removed.
     case conflictingEntry(String)
     case writeFailed(String)
@@ -273,7 +277,7 @@ package enum DomainRecoveryBackup {
     }
 
     #if DEBUG
-        private static let directorySyncFailureForTesting = OSAllocatedUnfairLock<Int32?>(initialState: nil)
+        private static let directorySyncFailureForTesting = PlatformLockedState<Int32?>(initialState: nil)
 
         /// Makes every directory sync fail with `errno` (nil restores real syncing).
         package static func setDirectorySyncFailureForTesting(_ errno: Int32?) {
@@ -293,7 +297,7 @@ package enum DomainRecoveryBackup {
                 guard let baseAddress = rawBuffer.baseAddress else { return }
                 var written = 0
                 while written < rawBuffer.count {
-                    let count = Darwin.write(descriptor, baseAddress.advanced(by: written), rawBuffer.count - written)
+                    let count = write(descriptor, baseAddress.advanced(by: written), rawBuffer.count - written)
                     guard count > 0 else {
                         throw DomainRecoveryBackupError.writeFailed("write_failed_\(errno)")
                     }

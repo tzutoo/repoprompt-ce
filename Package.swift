@@ -301,6 +301,7 @@ let package = Package(
                 "RepoPromptWorkspaceCore",
                 "RepoPromptC",
                 "RepoPromptCodeMapCore",
+                "RepoPromptPlatform",
                 .product(name: "Logging", package: "swift-log"),
                 .product(name: "MCP", package: "swift-sdk")
             ],

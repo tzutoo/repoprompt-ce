@@ -1,5 +1,5 @@
 import Foundation
-import UniformTypeIdentifiers
+import RepoPromptPlatform
 
 // MARK: - Drop classification
 
@@ -7,26 +7,27 @@ import UniformTypeIdentifiers
 /// remain editor content. File validity is checked by the loader, which reports per-item failures.
 package enum AgentAttachmentDropClassifier {
     package static func accepts(typeIdentifiers: [String]) -> Bool {
-        typeIdentifiers.contains { identifier in
-            if identifier == "Apple PNG pasteboard type" || identifier == "NeXT TIFF v4.0 pasteboard type" { return true }
-            guard let type = UTType(identifier) else { return false }
-            return type.conforms(to: .fileURL) || type.conforms(to: .image)
-        }
+        typeIdentifiers.contains(where: PlatformUTType.acceptsDropTypeIdentifier)
     }
 }
 
 // MARK: - Drop tracking
 
 /// Captures the pane's drag-start tab before asynchronous providers load their attachments.
-package struct AgentAttachmentDropTracker: Sendable, Equatable {
+package struct AgentAttachmentDropTracker: Equatable {
     package private(set) var capturedTabID: UUID?
     package private(set) var acceptsAttachments: Bool?
     private var dragID: String?
 
     package init() {}
 
-    package var isActive: Bool { acceptsAttachments != nil }
-    package var isHighlighted: Bool { acceptsAttachments == true }
+    package var isActive: Bool {
+        acceptsAttachments != nil
+    }
+
+    package var isHighlighted: Bool {
+        acceptsAttachments == true
+    }
 
     package mutating func begin(tabID: UUID?, acceptsAttachments: Bool, dragID: String) {
         // A shared drag pasteboard generation survives pane/editor handoffs. A new drag must
@@ -52,7 +53,7 @@ package struct AgentAttachmentDropTracker: Sendable, Equatable {
 
 // MARK: - Attach guard
 
-package enum AgentImageAttachmentBlockReason: Sendable, Equatable {
+package enum AgentImageAttachmentBlockReason: Equatable {
     case noActiveTab
     case agentBusy
     case providerUnsupported(providerName: String)
@@ -88,7 +89,7 @@ package enum AgentImageAttachmentGuard {
 
 /// Cached, off-main `fileExists` lookups for attachment cards, so a redraw never touches the disk.
 package final class AgentImageAttachmentAvailabilityResolver: @unchecked Sendable {
-    package enum Availability: Sendable, Equatable {
+    package enum Availability: Equatable {
         case available
         case missing
     }

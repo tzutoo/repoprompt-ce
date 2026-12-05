@@ -1,6 +1,5 @@
-import CoreFoundation
-import CryptoKit
 import Foundation
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
 
 package enum DomainWorkspaceStoragePath {
@@ -393,7 +392,7 @@ package enum DomainWorkspaceDocumentError: Error, Equatable {
 
 package enum DomainContentDigest {
     package static func sha256(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        PlatformCrypto.sha256Hex(data)
     }
 }
 
@@ -456,7 +455,7 @@ private enum DomainWorkspaceDocumentDecoder {
 
     private static func persistedDate(forKey key: String, in object: [String: Any]) -> Date? {
         guard let value = object[key] as? NSNumber,
-              CFGetTypeID(value) != CFBooleanGetTypeID(),
+              !PlatformJSON.isBoolean(value),
               value.doubleValue.isFinite
         else {
             return nil

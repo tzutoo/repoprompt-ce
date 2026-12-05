@@ -1,5 +1,10 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptPlatform
 
 package struct HostResourceSample: Equatable {
     package enum Pressure: Int { case normal, warning, critical }
@@ -122,7 +127,9 @@ package struct HostResourceCapacity: Equatable {
 /// headroom recovers, while CPU-only work remains able to progress.
 final class HostResourceMonitor: @unchecked Sendable {
     private let queue = DispatchQueue(label: "repoprompt.host-resource-capacity", qos: .utility)
-    private let memorySource: DispatchSourceMemoryPressure
+    #if canImport(Darwin)
+        private let memorySource: DispatchSourceMemoryPressure
+    #endif
     private let timer: DispatchSourceTimer
     private var pressure = HostResourceMonitor.currentMemoryPressure(fallback: .normal) // confined to queue
     private var recovery = HostResourceRecovery()
@@ -136,14 +143,18 @@ final class HostResourceMonitor: @unchecked Sendable {
 
     init(capacity: HostResourceCapacity = .baseline, onChange: @escaping @Sendable (HostResourceCapacity) -> Void) {
         cachedCapacity = capacity
-        memorySource = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: queue)
+        #if canImport(Darwin)
+            memorySource = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: queue)
+        #endif
         timer = DispatchSource.makeTimerSource(queue: queue)
-        memorySource.setEventHandler { [weak self] in
-            guard let self else { return }
-            let event = memorySource.data
-            pressure = event.contains(.critical) ? .critical : event.contains(.warning) ? .warning : .normal
-            refresh(onChange)
-        }
+        #if canImport(Darwin)
+            memorySource.setEventHandler { [weak self] in
+                guard let self else { return }
+                let event = memorySource.data
+                pressure = event.contains(.critical) ? .critical : event.contains(.warning) ? .warning : .normal
+                refresh(onChange)
+            }
+        #endif
         timer.setEventHandler { [weak self] in
             guard let self, activityLock.withLock({ busy || refreshPending }) else { return }
             refresh(onChange)
@@ -151,7 +162,9 @@ final class HostResourceMonitor: @unchecked Sendable {
         // One cheap activity check every two seconds; expensive probes skip idle periods.
         // No dispatch submission, timer re-arm or sysctl on the normal acquire/release path.
         timer.schedule(deadline: .now() + .seconds(2), repeating: .seconds(2), leeway: .milliseconds(250))
-        memorySource.resume()
+        #if canImport(Darwin)
+            memorySource.resume()
+        #endif
         timer.resume()
     }
 
@@ -169,7 +182,9 @@ final class HostResourceMonitor: @unchecked Sendable {
     }
 
     deinit {
-        memorySource.cancel()
+        #if canImport(Darwin)
+            memorySource.cancel()
+        #endif
         timer.cancel()
     }
 
@@ -201,18 +216,32 @@ final class HostResourceMonitor: @unchecked Sendable {
     }
 
     static func currentMemoryPressure(fallback: HostResourceSample.Pressure) -> HostResourceSample.Pressure {
-        var raw: Int32 = 0
-        var size = MemoryLayout<Int32>.size
-        guard sysctlbyname("kern.memorystatus_vm_pressure_level", &raw, &size, nil, 0) == 0 else { return fallback }
-        let event = DispatchSource.MemoryPressureEvent(rawValue: UInt(raw))
-        return event.contains(.critical) ? .critical : event.contains(.warning) ? .warning : .normal
+        #if canImport(Darwin)
+            var raw: Int32 = 0
+            var size = MemoryLayout<Int32>.size
+            guard sysctlbyname("kern.memorystatus_vm_pressure_level", &raw, &size, nil, 0) == 0 else { return fallback }
+            let event = DispatchSource.MemoryPressureEvent(rawValue: UInt(raw))
+            return event.contains(.critical) ? .critical : event.contains(.warning) ? .warning : .normal
+        #else
+            guard let mem = PlatformHostMetrics.memoryBytes(), mem.totalBytes > 0 else { return fallback }
+            let availableRatio = Double(mem.availableBytes) / Double(mem.totalBytes)
+            if availableRatio < 0.08 { return .critical }
+            if availableRatio < 0.16 { return .warning }
+            return .normal
+        #endif
     }
 
     private static let pageBytes: UInt64 = {
-        let host = mach_host_self()
-        defer { mach_port_deallocate(mach_task_self_, host) }
-        var size: vm_size_t = 0
-        return host_page_size(host, &size) == KERN_SUCCESS ? UInt64(size) : UInt64(max(1, sysconf(_SC_PAGESIZE)))
+        #if canImport(Darwin)
+            let host = mach_host_self()
+            defer { mach_port_deallocate(mach_task_self_, host) }
+            var size: vm_size_t = 0
+            return host_page_size(host, &size) == KERN_SUCCESS ? UInt64(size) : UInt64(max(1, sysconf(_SC_PAGESIZE)))
+        #elseif canImport(Glibc)
+            return UInt64(max(1, sysconf(Int32(_SC_PAGESIZE))))
+        #else
+            return 4096
+        #endif
     }()
 
     struct MemorySnapshot {
@@ -221,23 +250,28 @@ final class HostResourceMonitor: @unchecked Sendable {
     }
 
     static func memorySnapshot() -> MemorySnapshot? {
-        var stats = vm_statistics64()
-        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.stride / MemoryLayout<integer_t>.stride)
-        let host = mach_host_self()
-        defer { mach_port_deallocate(mach_task_self_, host) }
-        let status = withUnsafeMutablePointer(to: &stats) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                host_statistics64(host, HOST_VM_INFO64, $0, &count)
+        #if canImport(Darwin)
+            var stats = vm_statistics64()
+            var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.stride / MemoryLayout<integer_t>.stride)
+            let host = mach_host_self()
+            defer { mach_port_deallocate(mach_task_self_, host) }
+            let status = withUnsafeMutablePointer(to: &stats) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                    host_statistics64(host, HOST_VM_INFO64, $0, &count)
+                }
             }
-        }
-        guard status == KERN_SUCCESS else { return nil }
-        // Speculative pages are ALREADY in free_count. Inactive includes compressible
-        // anonymous pages, so this is only an estimate; growth debt and critical events
-        // cover the case where reclaiming those pages is itself stressing the host.
-        return MemorySnapshot(
-            available: (UInt64(stats.free_count) + UInt64(stats.inactive_count)) * pageBytes,
-            growthPages: stats.compressions &+ stats.swapouts
-        )
+            guard status == KERN_SUCCESS else { return nil }
+            // Speculative pages are ALREADY in free_count. Inactive includes compressible
+            // anonymous pages, so this is only an estimate; growth debt and critical events
+            // cover the case where reclaiming those pages is itself stressing the host.
+            return MemorySnapshot(
+                available: (UInt64(stats.free_count) + UInt64(stats.inactive_count)) * pageBytes,
+                growthPages: stats.compressions &+ stats.swapouts
+            )
+        #else
+            guard let mem = PlatformHostMetrics.memoryBytes() else { return nil }
+            return MemorySnapshot(available: mem.availableBytes, growthPages: 0)
+        #endif
     }
 
     static func sample(
@@ -247,19 +281,30 @@ final class HostResourceMonitor: @unchecked Sendable {
         growth: UInt64 = 0
     ) -> HostResourceSample {
         let info = ProcessInfo.processInfo
-        var performanceCores: Int32 = 0
-        var size = MemoryLayout<Int32>.size
-        if sysctlbyname("hw.perflevel0.logicalcpu", &performanceCores, &size, nil, 0) != 0 {
-            performanceCores = Int32(clamping: info.activeProcessorCount)
-        }
-        var descriptors = rlimit()
-        let limit = getrlimit(RLIMIT_NOFILE, &descriptors) == 0 ? Int(clamping: descriptors.rlim_cur) : 256
-        let thermal: HostResourceSample.Pressure = switch info.thermalState {
-        case .nominal, .fair: .normal
-        case .serious: .warning
-        case .critical: .critical
-        @unknown default: .warning
-        }
+        #if canImport(Darwin)
+            var performanceCores: Int32 = 0
+            var size = MemoryLayout<Int32>.size
+            if sysctlbyname("hw.perflevel0.logicalcpu", &performanceCores, &size, nil, 0) != 0 {
+                performanceCores = Int32(clamping: info.activeProcessorCount)
+            }
+            var descriptors = rlimit()
+            let limit = getrlimit(RLIMIT_NOFILE, &descriptors) == 0 ? Int(clamping: descriptors.rlim_cur) : 256
+            let thermal: HostResourceSample.Pressure = switch info.thermalState {
+            case .nominal, .fair: .normal
+            case .serious: .warning
+            case .critical: .critical
+            @unknown default: .warning
+            }
+        #else
+            let performanceCores = Int32(clamping: info.activeProcessorCount)
+            #if canImport(Glibc)
+                var descriptors = rlimit()
+                let limit = getrlimit(Int32(RLIMIT_NOFILE.rawValue), &descriptors) == 0 ? Int(clamping: descriptors.rlim_cur) : 1024
+            #else
+                let limit = 4096
+            #endif
+            let thermal: HostResourceSample.Pressure = .normal
+        #endif
         return HostResourceSample(
             logicalCores: info.activeProcessorCount, performanceCores: max(1, Int(performanceCores)),
             memoryBytes: info.physicalMemory, memoryPressure: memoryPressure,

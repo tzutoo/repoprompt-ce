@@ -1,5 +1,5 @@
 import Foundation
-import os
+import RepoPromptPlatform
 import RepoPromptShared
 
 /// Per-call context for one window-exclusive mutation call. It carries release-visible stage
@@ -10,7 +10,7 @@ import RepoPromptShared
 package final class MCPDomainMutationCall: @unchecked Sendable {
     @TaskLocal package static var current: MCPDomainMutationCall?
 
-    package enum Stage: String, Sendable {
+    package enum Stage: String {
         case connectionLaneQueue = "queue.connection_lane"
         case windowLeaseQueue = "queue.window_lease"
         case lease
@@ -19,14 +19,14 @@ package final class MCPDomainMutationCall: @unchecked Sendable {
         case write
     }
 
-    package enum Outcome: String, Sendable {
+    package enum Outcome: String {
         case completed
         case expired
         case cancelled
         case failed
     }
 
-    package struct Span: Sendable {
+    package struct Span {
         fileprivate let stage: Stage
         fileprivate let start: ContinuousClock.Instant
         fileprivate let detail: String?
@@ -44,7 +44,7 @@ package final class MCPDomainMutationCall: @unchecked Sendable {
     private var sequence: UInt64 = 0
     private var windowID: Int?
 
-    private static let logger = Logger(subsystem: "com.repoprompt.ce", category: "MutationCall")
+    private static let logger = PlatformLogger(subsystem: "com.repoprompt.ce", category: "MutationCall")
 
     package init(
         invocationID: UUID,
@@ -93,7 +93,7 @@ package final class MCPDomainMutationCall: @unchecked Sendable {
         if let detail { line += " phase=\(detail)" }
         if let duration { line += " duration_ms=\(Self.milliseconds(duration))" }
         if let outcome { line += " outcome=\(outcome.rawValue)" }
-        Self.logger.notice("\(line, privacy: .public)")
+        Self.logger.notice(line)
         #if DEBUG
             Self.debugObserverLock.withLock { Self.debugObserver }?(line)
         #endif

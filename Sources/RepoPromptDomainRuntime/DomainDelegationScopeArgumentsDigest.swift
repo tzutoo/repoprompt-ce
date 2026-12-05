@@ -1,6 +1,6 @@
-import CryptoKit
 import Foundation
 import MCP
+import RepoPromptPlatform
 
 /// Canonical digest of an administration call's operation arguments, so a batch confirmation card
 /// authorizes exactly the arguments the user saw rather than any arguments sent under the same key.
@@ -20,6 +20,6 @@ package enum DomainDelegationScopeArgumentsDigest {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let data = (try? encoder.encode(Value.object(bound))) ?? Data()
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return PlatformCrypto.sha256Hex(data)
     }
 }

@@ -1,6 +1,10 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import os
+import RepoPromptPlatform
 
 struct DomainPendingSave: Codable {
     let operationID: UUID
@@ -125,7 +129,7 @@ enum DomainExternalDocumentProbe {
     case cancelled
 }
 
-enum DomainSavedConsolidationMarkerStatus: Sendable {
+enum DomainSavedConsolidationMarkerStatus {
     case unmarked
     case marked
     case unreadable
@@ -194,7 +198,7 @@ enum DomainPersistenceError: Error, Equatable {
     case recoveryBackupRequired(location: String, reason: String)
 }
 
-package struct DomainPersistenceDataSnapshot: Sendable {
+package struct DomainPersistenceDataSnapshot {
     package let data: Data?
     package let digest: String?
 
@@ -205,7 +209,7 @@ package struct DomainPersistenceDataSnapshot: Sendable {
 }
 
 package final class DomainBlockingCancellation: Sendable {
-    private let state = OSAllocatedUnfairLock(initialState: false)
+    private let state = PlatformLockedState(initialState: false)
 
     func cancel() {
         state.withLock { $0 = true }
@@ -426,13 +430,33 @@ package struct DomainPersistenceCoordinator {
         runtimeRoot.appendingPathComponent("oracle", isDirectory: true)
     }
 
-    private var journalDirectory: URL { runtimeRoot.appendingPathComponent("working-journals", isDirectory: true) }
-    private var revisionDirectory: URL { runtimeRoot.appendingPathComponent("revisions", isDirectory: true) }
-    private var deletionDirectory: URL { runtimeRoot.appendingPathComponent("deletion-tombstones", isDirectory: true) }
-    private var lockDirectory: URL { runtimeRoot.appendingPathComponent("locks", isDirectory: true) }
-    private var settingsDirectory: URL { runtimeRoot.appendingPathComponent("settings", isDirectory: true) }
-    private var rollbackRoot: URL { runtimeRoot.appendingPathComponent("rollback", isDirectory: true) }
-    private var policyURL: URL { settingsDirectory.appendingPathComponent("runtime-policy.json") }
+    private var journalDirectory: URL {
+        runtimeRoot.appendingPathComponent("working-journals", isDirectory: true)
+    }
+
+    private var revisionDirectory: URL {
+        runtimeRoot.appendingPathComponent("revisions", isDirectory: true)
+    }
+
+    private var deletionDirectory: URL {
+        runtimeRoot.appendingPathComponent("deletion-tombstones", isDirectory: true)
+    }
+
+    private var lockDirectory: URL {
+        runtimeRoot.appendingPathComponent("locks", isDirectory: true)
+    }
+
+    private var settingsDirectory: URL {
+        runtimeRoot.appendingPathComponent("settings", isDirectory: true)
+    }
+
+    private var rollbackRoot: URL {
+        runtimeRoot.appendingPathComponent("rollback", isDirectory: true)
+    }
+
+    private var policyURL: URL {
+        settingsDirectory.appendingPathComponent("runtime-policy.json")
+    }
 
     private var protectedMutationPolicyURL: URL {
         settingsDirectory.appendingPathComponent("protected-mutations.json")
@@ -481,8 +505,13 @@ package struct DomainPersistenceCoordinator {
             .appendingPathComponent("agent-sessions.json")
     }
 
-    private var catalogURL: URL { runtimeRoot.appendingPathComponent("workspace-catalog.json") }
-    private var indexURL: URL { workspaceRoot.appendingPathComponent("workspacesIndex.json") }
+    private var catalogURL: URL {
+        runtimeRoot.appendingPathComponent("workspace-catalog.json")
+    }
+
+    private var indexURL: URL {
+        workspaceRoot.appendingPathComponent("workspacesIndex.json")
+    }
 
     private func journalURL(_ workspaceID: UUID) -> URL {
         journalDirectory.appendingPathComponent("\(workspaceID.uuidString).json")
@@ -2361,7 +2390,7 @@ package enum DomainPersistenceLock {
                 guard let baseAddress = rawBuffer.baseAddress else { return }
                 var written = 0
                 while written < rawBuffer.count {
-                    let count = Darwin.write(
+                    let count = write(
                         descriptor,
                         baseAddress.advanced(by: written),
                         rawBuffer.count - written
@@ -2399,13 +2428,13 @@ package enum DomainPersistenceLock {
     /// Injects a recovery-backup refusal at a persistence entry point, so tests can exercise the
     /// authority's handling on recovery sub-paths that rarely discard bytes in practice.
     package enum DomainPersistenceRecoveryFaultsForTesting {
-        package enum Site: String, Sendable {
+        package enum Site: String {
             case working
             case conflictRebase
             case externalReload
         }
 
-        private static let armed = OSAllocatedUnfairLock<Set<Site>>(initialState: [])
+        private static let armed = PlatformLockedState<Set<Site>>(initialState: [])
 
         package static func arm(_ sites: Set<Site>) {
             armed.withLock { $0 = sites }

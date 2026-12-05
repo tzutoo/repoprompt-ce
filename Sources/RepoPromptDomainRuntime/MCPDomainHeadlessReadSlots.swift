@@ -1,11 +1,15 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import OSLog
+import RepoPromptPlatform
 
 /// Cross-process FIFO admission. A locked claim is a live waiter; unlocked claims are
 /// crash leftovers. Registration/pruning use one short turnstile lock, never held for I/O.
 package enum MCPDomainHeadlessReadSlots {
-    private static let logger = Logger(subsystem: "com.repoprompt.ce", category: "HeadlessReadAdmission")
+    private static let logger = PlatformLogger(subsystem: "com.repoprompt.ce", category: "HeadlessReadAdmission")
     private static let warnings = WarningState()
 
     package static func deadline(timeout: Duration = .seconds(15)) -> MCPDomainAdmissionDeadline {
@@ -63,12 +67,17 @@ package enum MCPDomainHeadlessReadSlots {
     }
 
     private static func defaultDirectory() throws -> URL {
-        let length = confstr(_CS_DARWIN_USER_TEMP_DIR, nil, 0)
-        guard length > 1 else { throw POSIXError(.EPERM) }
-        var buffer = [CChar](repeating: 0, count: length)
-        guard confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count) == length else { throw POSIXError(.EPERM) }
-        return URL(fileURLWithPath: String(decoding: buffer.dropLast().map { UInt8(bitPattern: $0) }, as: UTF8.self), isDirectory: true)
-            .appendingPathComponent("repoprompt-ce-headless-file-reads", isDirectory: true)
+        #if os(macOS)
+            let length = confstr(_CS_DARWIN_USER_TEMP_DIR, nil, 0)
+            guard length > 1 else { throw POSIXError(.EPERM) }
+            var buffer = [CChar](repeating: 0, count: length)
+            guard confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count) == length else { throw POSIXError(.EPERM) }
+            return URL(fileURLWithPath: String(decoding: buffer.dropLast().map { UInt8(bitPattern: $0) }, as: UTF8.self), isDirectory: true)
+                .appendingPathComponent("repoprompt-ce-headless-file-reads", isDirectory: true)
+        #else
+            return FileManager.default.temporaryDirectory
+                .appendingPathComponent("repoprompt-ce-headless-file-reads-\(getuid())", isDirectory: true)
+        #endif
     }
 
     private static func failure() -> POSIXError {

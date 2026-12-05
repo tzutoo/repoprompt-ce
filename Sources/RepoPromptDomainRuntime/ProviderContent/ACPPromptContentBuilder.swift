@@ -1,6 +1,6 @@
 import Foundation
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
-import UniformTypeIdentifiers
 
 package enum ACPPromptContentBuilder {
     package enum Error: LocalizedError, Equatable {
@@ -105,9 +105,7 @@ package enum ACPPromptContentBuilder {
         for candidate in candidates {
             let ext = candidate?.trimmingCharacters(in: CharacterSet(charactersIn: ".").union(.whitespacesAndNewlines)) ?? ""
             guard !ext.isEmpty else { continue }
-            if let mimeType = UTType(filenameExtension: ext)?.preferredMIMEType,
-               mimeType.lowercased().hasPrefix("image/")
-            {
+            if let mimeType = PlatformUTType.preferredImageMIMEType(forFilenameExtension: ext) {
                 return mimeType
             }
         }

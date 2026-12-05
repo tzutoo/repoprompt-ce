@@ -1,5 +1,10 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptPlatform
 
 /// Bounded physical reads for standalone hosts. Permits stay owned by the worker until it
 /// settles; cancellation never frees capacity while a filesystem call is still running.
@@ -154,12 +159,21 @@ package enum MCPDomainHeadlessFileReader {
         var pathMetadata = stat()
         guard fstat(fd, &after) == 0, stat(path, &pathMetadata) == 0,
               before.st_size == after.st_size,
-              before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
-              before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
-              before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec,
-              before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec,
               before.st_ino == pathMetadata.st_ino, before.st_dev == pathMetadata.st_dev
         else { throw ReadError.changedDuringRead }
+        #if canImport(Darwin)
+            guard before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
+                  before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
+                  before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec,
+                  before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec
+            else { throw ReadError.changedDuringRead }
+        #else
+            guard before.st_mtim.tv_sec == after.st_mtim.tv_sec,
+                  before.st_mtim.tv_nsec == after.st_mtim.tv_nsec,
+                  before.st_ctim.tv_sec == after.st_ctim.tv_sec,
+                  before.st_ctim.tv_nsec == after.st_ctim.tv_nsec
+            else { throw ReadError.changedDuringRead }
+        #endif
         return selection.result
     }
 
@@ -182,12 +196,12 @@ package enum MCPDomainHeadlessFileReader {
     /// without following any new symlink, including parent components replaced during admission.
     private static func openWithoutSymlinks(_ path: String) throws -> Int32 {
         let parts = path.split(separator: "/").map(String.init)
-        var directory = open("/", O_SEARCH | O_NOFOLLOW | O_CLOEXEC)
+        var directory = open("/", PlatformFileIO.directorySearchOpenFlags | O_NOFOLLOW | O_CLOEXEC)
         guard directory >= 0 else { throw POSIXError(.EIO) }
         defer { close(directory) }
         for (index, part) in parts.enumerated() {
             let isLeaf = index == parts.count - 1
-            let flags = O_NOFOLLOW | O_CLOEXEC | (isLeaf ? O_RDONLY | O_NONBLOCK : O_SEARCH)
+            let flags = O_NOFOLLOW | O_CLOEXEC | (isLeaf ? O_RDONLY | O_NONBLOCK : PlatformFileIO.directorySearchOpenFlags)
             let next = openat(directory, part, flags)
             guard next >= 0 else {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO, userInfo: [NSFilePathErrorKey: path, "component": part])

@@ -1,6 +1,10 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import os
+import RepoPromptPlatform
 
 package enum OracleGroupClaimError: Error, LocalizedError, Equatable {
     case ownerMismatch
@@ -30,7 +34,7 @@ package final class OracleGroupClaim: @unchecked Sendable {
     package let invocationID: UUID
     package let runID: UUID
     package let runtimeID: UUID
-    private let state: OSAllocatedUnfairLock<State>
+    private let state: PlatformLockedState<State>
 
     fileprivate init(
         id: UUID,
@@ -47,7 +51,7 @@ package final class OracleGroupClaim: @unchecked Sendable {
         self.invocationID = invocationID
         self.runID = runID
         self.runtimeID = runtimeID
-        state = OSAllocatedUnfairLock(initialState: State(descriptor: descriptor))
+        state = PlatformLockedState(initialState: State(descriptor: descriptor))
     }
 
     package var isReleased: Bool {
@@ -142,7 +146,7 @@ package struct OracleGroupClaimManager {
                     guard let base = buffer.baseAddress else { return }
                     var written = 0
                     while written < buffer.count {
-                        let count = Darwin.write(
+                        let count = write(
                             descriptor,
                             base.advanced(by: written),
                             buffer.count - written

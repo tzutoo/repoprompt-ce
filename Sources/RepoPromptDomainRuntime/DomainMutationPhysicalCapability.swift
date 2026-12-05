@@ -1,5 +1,10 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptC
 
 package enum DomainMutationPhysicalCapabilityError: Error, Equatable, LocalizedError {
     case scopeUnavailable
@@ -45,7 +50,7 @@ package enum DomainMutationPhysicalCapabilityError: Error, Equatable, LocalizedE
     }
 }
 
-package struct DomainMutationTrashTarget: Sendable {
+package struct DomainMutationTrashTarget {
     package let url: URL
     package let expectedDevice: dev_t
     package let expectedInode: ino_t
@@ -86,14 +91,16 @@ package final class DomainMutationPhysicalCapability: @unchecked Sendable {
     private func checkedTrashTarget(for path: String) throws -> DomainMutationTrashTarget {
         let plan = try lease.plan(for: path)
         guard let parent = try plan.existingParent(),
-              let leaf = try lookup(parent: parent, name: plan.leaf, path: path) else {
+              let leaf = try lookup(parent: parent, name: plan.leaf, path: path)
+        else {
             throw DomainMutationPhysicalCapabilityError.sourceMissing(path)
         }
         guard leaf.isRegular || leaf.mode == mode_t(S_IFDIR) else {
             throw DomainMutationPhysicalCapabilityError.invalidComponent(path)
         }
         guard let admitted = plan.admittedItem,
-              leaf.device == dev_t(admitted.device), leaf.inode == ino_t(admitted.inode) else {
+              leaf.device == dev_t(admitted.device), leaf.inode == ino_t(admitted.inode)
+        else {
             throw DomainMutationPathFenceError.pathResolutionChanged(path)
         }
         var pinned = stat()
@@ -148,12 +155,11 @@ package final class DomainMutationPhysicalCapability: @unchecked Sendable {
             throw DomainMutationPhysicalCapabilityError.destinationExists(destination.absolutePath)
         }
 
-        let result = renameatx_np(
+        let result = rpce_rename_exclusive(
             sourceParent.fd,
             source.leaf,
             destinationParent.fd,
-            destination.leaf,
-            UInt32(RENAME_EXCL)
+            destination.leaf
         )
         guard result == 0 else {
             let code = errno
@@ -479,7 +485,7 @@ package final class DomainMutationPhysicalCapability: @unchecked Sendable {
         while offset < data.count {
             let count = data.withUnsafeBytes { buffer -> Int in
                 guard let base = buffer.baseAddress else { return 0 }
-                return Darwin.write(descriptor, base.advanced(by: offset), data.count - offset)
+                return Int(rpce_write_no_sigpipe(descriptor, base.advanced(by: offset), data.count - offset))
             }
             guard count > 0 else {
                 let code = count == 0 ? EIO : errno
@@ -731,7 +737,7 @@ private final class DomainMutationPhysicalDescriptor: @unchecked Sendable {
     }
 
     deinit {
-        Darwin.close(fd)
+        close(fd)
     }
 }
 
