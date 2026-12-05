@@ -243,3 +243,69 @@ public struct DaemonWorkspaceSummary: Codable, Sendable, Equatable {
         self.promptLength = promptLength
     }
 }
+
+public struct DaemonTreeEntry: Codable, Sendable, Equatable {
+    public let relativePath: String
+    public let name: String
+    public let isDirectory: Bool
+    public let sizeBytes: Int
+    public let estimatedTokens: Int
+
+    public init(relativePath: String, name: String, isDirectory: Bool, sizeBytes: Int, estimatedTokens: Int) {
+        self.relativePath = relativePath
+        self.name = name
+        self.isDirectory = isDirectory
+        self.sizeBytes = sizeBytes
+        self.estimatedTokens = estimatedTokens
+    }
+}
+
+public struct DaemonSearchMatch: Codable, Sendable, Equatable {
+    public let relativePath: String
+    public let lineNumber: Int?
+    public let preview: String
+
+    public init(relativePath: String, lineNumber: Int?, preview: String) {
+        self.relativePath = relativePath
+        self.lineNumber = lineNumber
+        self.preview = preview
+    }
+}
+
+public struct DaemonPromptExportResponse: Codable, Sendable, Equatable {
+    public let format: String
+    public let selectedFileCount: Int
+    public let totalEstimatedTokens: Int
+    public let renderedText: String
+
+    public init(format: String, selectedFileCount: Int, totalEstimatedTokens: Int, renderedText: String) {
+        self.format = format
+        self.selectedFileCount = selectedFileCount
+        self.totalEstimatedTokens = totalEstimatedTokens
+        self.renderedText = renderedText
+    }
+}
+
+public struct DaemonVCSStatusEntry: Codable, Sendable, Equatable {
+    public let status: String
+    public let path: String
+
+    public init(status: String, path: String) {
+        self.status = status
+        self.path = path
+    }
+}
+
+public struct DaemonVCSStatusResponse: Codable, Sendable, Equatable {
+    public let isGitRepo: Bool
+    public let branch: String?
+    public let clean: Bool
+    public let entries: [DaemonVCSStatusEntry]
+
+    public init(isGitRepo: Bool, branch: String?, clean: Bool, entries: [DaemonVCSStatusEntry]) {
+        self.isGitRepo = isGitRepo
+        self.branch = branch
+        self.clean = clean
+        self.entries = entries
+    }
+}

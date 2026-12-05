@@ -240,6 +240,48 @@ final class RepoPromptDaemonCoreTests: XCTestCase {
         )
         XCTAssertEqual(getPrompt.result?.objectValue?["text"]?.stringValue, "Review hello.txt")
 
+        // 3b. Context Workbench RPCs: workspace.tree, workspace.search, prompt.export, vcs.status.
+        let treeResp = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(method: "workspace.tree", token: token.rawValue),
+            to: endpoint
+        )
+        XCTAssertTrue(treeResp.ok)
+        let treeEntries = treeResp.result?.objectValue?["entries"]?.arrayValue ?? []
+        XCTAssertTrue(treeEntries.contains { $0.objectValue?["relativePath"]?.stringValue == "hello.txt" })
+
+        let searchResp = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(
+                method: "workspace.search",
+                token: token.rawValue,
+                params: ["query": .string("cross-platform"), "mode": .string("content")]
+            ),
+            to: endpoint
+        )
+        XCTAssertTrue(searchResp.ok)
+        let matches = searchResp.result?.objectValue?["matches"]?.arrayValue ?? []
+        XCTAssertEqual(matches.count, 1)
+        XCTAssertEqual(matches.first?.objectValue?["relativePath"]?.stringValue, "hello.txt")
+
+        let exportResp = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(
+                method: "prompt.export",
+                token: token.rawValue,
+                params: ["format": .string("xml")]
+            ),
+            to: endpoint
+        )
+        XCTAssertTrue(exportResp.ok)
+        let exportedText = exportResp.result?.objectValue?["renderedText"]?.stringValue ?? ""
+        XCTAssertTrue(exportedText.contains("<user_instructions>\nReview hello.txt\n</user_instructions>"))
+        XCTAssertTrue(exportedText.contains("<file path=\"hello.txt\">"))
+
+        let vcsResp = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(method: "vcs.status", token: token.rawValue),
+            to: endpoint
+        )
+        XCTAssertTrue(vcsResp.ok)
+        XCTAssertEqual(vcsResp.result?.objectValue?["isGitRepo"]?.boolValue, false)
+
         // 4. Upgrade handoff refused while an active run is registered.
         await host.registerActiveRun(id: "run-1")
         let blockedRestart = try await RepoPromptDaemonClient.requestRestartForUpgrade(

@@ -259,11 +259,15 @@ public actor RepoPromptDaemonHost {
                     "providers.status",
                     "workspace.list",
                     "workspace.open",
+                    "workspace.tree",
+                    "workspace.search",
                     "workspace.read_file",
                     "selection.get",
                     "selection.set",
                     "prompt.get",
-                    "prompt.set"
+                    "prompt.set",
+                    "prompt.export",
+                    "vcs.status"
                 ],
                 providers: providerCatalog.currentSnapshot()
             )
@@ -387,11 +391,49 @@ public actor RepoPromptDaemonHost {
             let encoded = (try? DaemonJSONValue.fromEncodable(summaries)) ?? .array([])
             return (.success(id: request.id, result: .object(["workspaces": encoded])), false)
 
+        case "workspace.tree":
+            guard let id = resolvedWorkspaceID(from: request.params),
+                  let ws = workspaces[id],
+                  let rootPath = ws.rootPaths.first
+            else {
+                return (.failure(id: request.id, code: "no_workspace", message: "No workspace is currently open."), false)
+            }
+            let maxEntries = min(max(request.params?["maxEntries"]?.intValue ?? 2000, 1), 10000)
+            let entries = Self.enumerateWorkspaceTree(rootPath: rootPath, maxEntries: maxEntries)
+            let encoded = (try? DaemonJSONValue.fromEncodable(entries)) ?? .array([])
+            return (.success(id: request.id, result: .object(["rootPath": .string(rootPath), "entries": encoded])), false)
+
+        case "workspace.search":
+            guard let id = resolvedWorkspaceID(from: request.params),
+                  let ws = workspaces[id],
+                  let rootPath = ws.rootPaths.first
+            else {
+                return (.failure(id: request.id, code: "no_workspace", message: "No workspace is currently open."), false)
+            }
+            guard let query = request.params?["query"]?.stringValue, !query.isEmpty else {
+                return (.failure(id: request.id, code: "invalid_params", message: "Missing 'query' parameter."), false)
+            }
+            let mode = request.params?["mode"]?.stringValue ?? "both"
+            let maxResults = min(max(request.params?["maxResults"]?.intValue ?? 100, 1), 500)
+            let matches = Self.searchWorkspace(rootPath: rootPath, query: query, mode: mode, maxResults: maxResults)
+            let encoded = (try? DaemonJSONValue.fromEncodable(matches)) ?? .array([])
+            return (.success(id: request.id, result: .object(["matches": encoded])), false)
+
         case "workspace.read_file":
-            guard let filePath = request.params?["path"]?.stringValue, !filePath.isEmpty else {
+            guard let rawPath = request.params?["path"]?.stringValue, !rawPath.isEmpty else {
                 return (.failure(id: request.id, code: "invalid_params", message: "Missing 'path' parameter."), false)
             }
-            let resolvedURL = URL(fileURLWithPath: filePath).resolvingSymlinksInPath().standardizedFileURL
+            let fileURL = if PlatformPath.isAbsoluteNativePath(rawPath) {
+                URL(fileURLWithPath: rawPath)
+            } else if let id = resolvedWorkspaceID(from: request.params),
+                      let ws = workspaces[id],
+                      let rootPath = ws.rootPaths.first
+            {
+                URL(fileURLWithPath: rootPath, isDirectory: true).appendingPathComponent(rawPath)
+            } else {
+                URL(fileURLWithPath: rawPath)
+            }
+            let resolvedURL = fileURL.resolvingSymlinksInPath().standardizedFileURL
             guard isPathWithinRegisteredWorkspace(resolvedURL.path) else {
                 return (.failure(id: request.id, code: "access_denied", message: "Path is outside any open workspace root."), false)
             }
@@ -430,6 +472,26 @@ public actor RepoPromptDaemonHost {
             ws.promptText = request.params?["text"]?.stringValue ?? ""
             workspaces[id] = ws
             return (.success(id: request.id, result: .object(["text": .string(ws.promptText)])), false)
+
+        case "prompt.export":
+            guard let id = resolvedWorkspaceID(from: request.params), let ws = workspaces[id] else {
+                return (.failure(id: request.id, code: "no_workspace", message: "No workspace is currently open."), false)
+            }
+            let format = request.params?["format"]?.stringValue?.lowercased() ?? "xml"
+            let exported = Self.renderPromptExport(workspace: ws, format: format)
+            let encoded = (try? DaemonJSONValue.fromEncodable(exported)) ?? .null
+            return (.success(id: request.id, result: encoded), false)
+
+        case "vcs.status":
+            guard let id = resolvedWorkspaceID(from: request.params),
+                  let ws = workspaces[id],
+                  let rootPath = ws.rootPaths.first
+            else {
+                return (.failure(id: request.id, code: "no_workspace", message: "No workspace is currently open."), false)
+            }
+            let vcsStatus = Self.readGitStatus(rootPath: rootPath)
+            let encoded = (try? DaemonJSONValue.fromEncodable(vcsStatus)) ?? .null
+            return (.success(id: request.id, result: encoded), false)
 
         default:
             return (
@@ -472,6 +534,175 @@ public actor RepoPromptDaemonHost {
         #else
             return "unknown"
         #endif
+    }
+
+    private static let ignoredDirectoryNames: Set<String> = [
+        ".git", ".build", ".swiftpm", "node_modules", "target", "DerivedData", ".next", "dist", "__pycache__"
+    ]
+
+    private static func enumerateWorkspaceTree(rootPath: String, maxEntries: Int) -> [DaemonTreeEntry] {
+        let rootURL = URL(fileURLWithPath: rootPath, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
+        let rootPrefix = rootURL.path.hasSuffix("/") ? rootURL.path : rootURL.path + "/"
+        guard let enumerator = FileManager.default.enumerator(
+            at: rootURL,
+            includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
+            options: [.skipsPackageDescendants]
+        ) else {
+            return []
+        }
+
+        var entries: [DaemonTreeEntry] = []
+        while let item = enumerator.nextObject() as? URL {
+            let name = item.lastPathComponent
+            let values = try? item.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
+            let isDir = values?.isDirectory ?? false
+            if isDir, ignoredDirectoryNames.contains(name) {
+                enumerator.skipDescendants()
+                continue
+            }
+            let fullPath = item.resolvingSymlinksInPath().standardizedFileURL.path
+            guard fullPath.hasPrefix(rootPrefix) else { continue }
+            let relative = String(fullPath.dropFirst(rootPrefix.count))
+            let sizeBytes = isDir ? 0 : (values?.fileSize ?? 0)
+            let estTokens = isDir ? 0 : max(sizeBytes > 0 ? 1 : 0, (sizeBytes + 3) / 4)
+            entries.append(
+                DaemonTreeEntry(
+                    relativePath: relative,
+                    name: name,
+                    isDirectory: isDir,
+                    sizeBytes: sizeBytes,
+                    estimatedTokens: estTokens
+                )
+            )
+            if entries.count >= maxEntries { break }
+        }
+        return entries.sorted { PlatformString.naturalCompare($0.relativePath, $1.relativePath) == .orderedAscending }
+    }
+
+    private static func searchWorkspace(
+        rootPath: String,
+        query: String,
+        mode: String,
+        maxResults: Int
+    ) -> [DaemonSearchMatch] {
+        let lowerQuery = query.lowercased()
+        let tree = enumerateWorkspaceTree(rootPath: rootPath, maxEntries: 4000)
+        let rootURL = URL(fileURLWithPath: rootPath, isDirectory: true)
+        var results: [DaemonSearchMatch] = []
+
+        for entry in tree where !entry.isDirectory {
+            if results.count >= maxResults { break }
+            if mode == "path" || mode == "both" {
+                if entry.relativePath.lowercased().contains(lowerQuery) {
+                    results.append(DaemonSearchMatch(relativePath: entry.relativePath, lineNumber: nil, preview: entry.relativePath))
+                    if mode == "path" || results.count >= maxResults { continue }
+                }
+            }
+            if mode == "content" || mode == "both", entry.sizeBytes <= 512 * 1024 {
+                let fileURL = rootURL.appendingPathComponent(entry.relativePath)
+                guard let content = try? String(contentsOf: fileURL, encoding: .utf8) else { continue }
+                let lines = content.split(separator: "\n", omittingEmptySubsequences: false)
+                for (index, line) in lines.enumerated() {
+                    if line.lowercased().contains(lowerQuery) {
+                        let snippet = String(line.trimmingCharacters(in: .whitespaces).prefix(200))
+                        results.append(
+                            DaemonSearchMatch(
+                                relativePath: entry.relativePath,
+                                lineNumber: index + 1,
+                                preview: snippet
+                            )
+                        )
+                        if results.count >= maxResults { break }
+                    }
+                }
+            }
+        }
+        return results
+    }
+
+    private static func renderPromptExport(workspace: WorkspaceState, format: String) -> DaemonPromptExportResponse {
+        let rootURL = workspace.rootPaths.first.map { URL(fileURLWithPath: $0, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL }
+        var sections: [String] = []
+        var fileCount = 0
+
+        if !workspace.promptText.isEmpty {
+            if format == "markdown" {
+                sections.append("## Prompt\n\n\(workspace.promptText)")
+            } else {
+                sections.append("<user_instructions>\n\(workspace.promptText)\n</user_instructions>")
+            }
+        }
+
+        for rawPath in workspace.selectedPaths {
+            guard let rootURL else { continue }
+            let targetURL = PlatformPath.isAbsoluteNativePath(rawPath)
+                ? URL(fileURLWithPath: rawPath).resolvingSymlinksInPath().standardizedFileURL
+                : rootURL.appendingPathComponent(rawPath).resolvingSymlinksInPath().standardizedFileURL
+            let rootPrefix = rootURL.path.hasSuffix("/") ? rootURL.path : rootURL.path + "/"
+            guard targetURL.path.hasPrefix(rootPrefix) else { continue }
+            guard let content = try? String(contentsOf: targetURL, encoding: .utf8) else { continue }
+            let rel = String(targetURL.path.dropFirst(rootPrefix.count))
+            fileCount += 1
+            if format == "markdown" {
+                sections.append("### `\(rel)`\n\n```\n\(content)\n```")
+            } else {
+                sections.append("<file path=\"\(rel)\">\n\(content)\n</file>")
+            }
+        }
+
+        let rendered = sections.joined(separator: "\n\n")
+        let tokens = max(rendered.isEmpty ? 0 : 1, (rendered.utf8.count + 3) / 4)
+        return DaemonPromptExportResponse(
+            format: format,
+            selectedFileCount: fileCount,
+            totalEstimatedTokens: tokens,
+            renderedText: rendered
+        )
+    }
+
+    private static func readGitStatus(rootPath: String) -> DaemonVCSStatusResponse {
+        let process = Process()
+        let pathEnv = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        #if os(Windows)
+            let gitBinaryName = "git.exe"
+            let fallbackGitPath = #"C:\Program Files\Git\cmd\git.exe"#
+        #else
+            let gitBinaryName = "git"
+            let fallbackGitPath = "/usr/bin/git"
+        #endif
+        let gitPath = PlatformEnvironment.splitPathVariable(pathEnv)
+            .map { URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent(gitBinaryName).path }
+            .first(where: { FileManager.default.isExecutableFile(atPath: $0) }) ?? fallbackGitPath
+        process.executableURL = URL(fileURLWithPath: gitPath)
+        process.arguments = ["-C", rootPath, "status", "--porcelain=v1", "-b"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = Pipe()
+        do {
+            try process.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0,
+                  let text = String(data: data, encoding: .utf8)
+            else {
+                return DaemonVCSStatusResponse(isGitRepo: false, branch: nil, clean: true, entries: [])
+            }
+            var branch: String?
+            var entries: [DaemonVCSStatusEntry] = []
+            for line in text.split(separator: "\n") {
+                if line.hasPrefix("## ") {
+                    let header = String(line.dropFirst(3))
+                    branch = header.components(separatedBy: "...").first?.trimmingCharacters(in: .whitespaces)
+                } else if line.count >= 4 {
+                    let status = String(line.prefix(2)).trimmingCharacters(in: .whitespaces)
+                    let path = String(line.dropFirst(3))
+                    entries.append(DaemonVCSStatusEntry(status: status.isEmpty ? "M" : status, path: path))
+                }
+            }
+            return DaemonVCSStatusResponse(isGitRepo: true, branch: branch, clean: entries.isEmpty, entries: entries)
+        } catch {
+            return DaemonVCSStatusResponse(isGitRepo: false, branch: nil, clean: true, entries: [])
+        }
     }
 }
 

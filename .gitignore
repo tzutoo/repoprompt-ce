@@ -45,6 +45,12 @@ docs/plans/*
 __pycache__/
 *.pyc
 
+# Cross-platform Desktop UI (Tauri v2 / Node / Rust) build artifacts
+Apps/RepoPromptDesktop/node_modules/
+Apps/RepoPromptDesktop/dist/
+Apps/RepoPromptDesktop/src-tauri/target/
+Apps/RepoPromptDesktop/src-tauri/gen/
+
 # macOS metadata
 .DS_Store
 .AppleDouble
