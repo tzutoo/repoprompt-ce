@@ -14,6 +14,10 @@ public enum PlatformCryptoError: Error, Equatable, Sendable {
 public enum PlatformCrypto {
     public static let sha256ByteCount = 32
 
+    public static func sha1(_ data: Data) -> Data {
+        Data(Insecure.SHA1.hash(data: data))
+    }
+
     public static func sha256(_ data: Data) -> Data {
         Data(SHA256.hash(data: data))
     }

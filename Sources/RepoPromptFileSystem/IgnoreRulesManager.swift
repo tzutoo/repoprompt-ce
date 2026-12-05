@@ -1,9 +1,9 @@
-import CryptoKit
 import Foundation
 import RepoPromptFoundation
-#if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
+import RepoPromptPlatform
+#if canImport(Darwin)
     import Darwin // for stat()
-#else
+#elseif canImport(Glibc)
     import Glibc
 #endif
 
@@ -120,7 +120,11 @@ package actor IgnoreRulesManager {
             let dev = safeDeviceID(st.st_dev)
             let ino = UInt64(st.st_ino)
             #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
-                let mtime = UInt64(st.st_mtimespec.tv_sec)
+                #if canImport(Darwin)
+                    let mtime = UInt64(st.st_mtimespec.tv_sec)
+                #else
+                    let mtime = UInt64(st.st_mtim.tv_sec)
+                #endif
             #else
                 let mtime = UInt64(st.st_mtim.tv_sec)
             #endif
@@ -308,22 +312,20 @@ package actor IgnoreRulesManager {
         }
         // Preserve catalog identities when respecting .gitignore. A leading non-UTF-8
         // byte isolates the opt-out catalogs from the unadorned UTF-8 ignore defaults.
-        return SHA256.hash(data: Data([0xFF]) + Data(content.utf8)).map { String(format: "%02x", $0) }.joined()
+        return PlatformCrypto.sha256Hex(Data([0xFF]) + Data(content.utf8))
     }
 
     package nonisolated static func globalIgnoreDefaultsDigest(for content: String) -> String {
-        Data(SHA256.hash(data: Data(content.utf8)))
-            .map { String(format: "%02x", $0) }
-            .joined()
+        PlatformCrypto.sha256Hex(Data(content.utf8))
     }
 
     package nonisolated static func loadMandatoryGitIgnoreContent(
         at url: URL,
         maximumBytes: Int = 4 * 1024 * 1024
     ) throws -> String {
-        let descriptor = Darwin.open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        let descriptor = PlatformPOSIX.open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         guard descriptor >= 0 else { throw MandatoryGitIgnoreControlError.unavailable }
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
         var before = stat()
         guard fstat(descriptor, &before) == 0 else {
             throw MandatoryGitIgnoreControlError.unavailable
@@ -335,7 +337,7 @@ package actor IgnoreRulesManager {
         var buffer = Data(count: 64 * 1024)
         while true {
             try Task.checkCancellation()
-            let amount = buffer.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
+            let amount = buffer.withUnsafeMutableBytes { PlatformPOSIX.read(descriptor, $0.baseAddress, $0.count) }
             if amount == 0 {
                 break
             }
@@ -359,13 +361,22 @@ package actor IgnoreRulesManager {
               before.st_dev == after.st_dev,
               before.st_ino == after.st_ino,
               before.st_size == after.st_size,
-              before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
-              before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
-              before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec,
-              before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec,
               rebound.st_dev == before.st_dev,
               rebound.st_ino == before.st_ino
         else { throw MandatoryGitIgnoreControlError.changedDuringRead }
+        #if canImport(Darwin)
+            guard before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
+                  before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
+                  before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec,
+                  before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec
+            else { throw MandatoryGitIgnoreControlError.changedDuringRead }
+        #else
+            guard before.st_mtim.tv_sec == after.st_mtim.tv_sec,
+                  before.st_mtim.tv_nsec == after.st_mtim.tv_nsec,
+                  before.st_ctim.tv_sec == after.st_ctim.tv_sec,
+                  before.st_ctim.tv_nsec == after.st_ctim.tv_nsec
+            else { throw MandatoryGitIgnoreControlError.changedDuringRead }
+        #endif
         return try decodeMandatoryGitIgnoreContent(data, maximumBytes: maximumBytes)
     }
 

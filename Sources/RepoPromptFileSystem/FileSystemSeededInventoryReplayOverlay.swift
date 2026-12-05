@@ -1,5 +1,10 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptPlatform
 
 package enum FileSystemSeededInventoryChange: UInt8, Equatable {
     case file = 1
@@ -70,7 +75,7 @@ private final class FileSystemSeededInventoryChangeSpillStore: @unchecked Sendab
         let descriptor = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         guard descriptor >= 0 else { throw FileSystemSeedReplayError.inventoryNotInstalled }
         guard Self.identity(descriptor) == identity else {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw FileSystemSeedReplayError.inventoryNotInstalled
         }
         return descriptor
@@ -84,12 +89,19 @@ private final class FileSystemSeededInventoryChangeSpillStore: @unchecked Sendab
               status.st_mode & 0o7777 == 0o600,
               status.st_size >= 0
         else { return nil }
+        #if canImport(Darwin)
+            let modSec = Int64(status.st_mtimespec.tv_sec)
+            let modNsec = Int64(status.st_mtimespec.tv_nsec)
+        #else
+            let modSec = Int64(status.st_mtim.tv_sec)
+            let modNsec = Int64(status.st_mtim.tv_nsec)
+        #endif
         return FileSystemSeededInventorySpillIdentity(
             device: safeDeviceID(status.st_dev),
             inode: UInt64(status.st_ino),
             byteCount: UInt64(status.st_size),
-            modificationSeconds: Int64(status.st_mtimespec.tv_sec),
-            modificationNanoseconds: Int64(status.st_mtimespec.tv_nsec)
+            modificationSeconds: modSec,
+            modificationNanoseconds: modNsec
         )
     }
 }
@@ -179,7 +191,7 @@ package final class FileSystemSeededInventoryChangeSegmentReader {
         offset = startingAt
     }
 
-    deinit { Darwin.close(descriptor) }
+    deinit { PlatformPOSIX.close(descriptor) }
 
     package func next() throws -> FileSystemSeededInventoryChangeEntry? {
         guard offset < byteCount else { return nil }
@@ -257,7 +269,7 @@ private final class FileSystemSeededInventoryChangeSegmentWriter {
 
     deinit {
         if !isClosed {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             try? FileManager.default.removeItem(at: fileURL)
         }
     }
@@ -289,7 +301,7 @@ private final class FileSystemSeededInventoryChangeSegmentWriter {
     func finish() throws -> FileSystemSeededInventoryChangeSegment {
         guard !isClosed,
               let identity = FileSystemSeededInventoryChangeSpillStore.identity(descriptor),
-              Darwin.close(descriptor) == 0
+              PlatformPOSIX.close(descriptor) == 0
         else { throw FileSystemSeedReplayError.inventoryNotInstalled }
         isClosed = true
         return FileSystemSeededInventoryChangeSegment(
@@ -306,7 +318,7 @@ private final class FileSystemSeededInventoryChangeSegmentWriter {
             guard let base = raw.baseAddress else { return }
             var written = 0
             while written < raw.count {
-                let amount = Darwin.write(descriptor, base.advanced(by: written), raw.count - written)
+                let amount = PlatformPOSIX.write(descriptor, base.advanced(by: written), raw.count - written)
                 if amount < 0, errno == EINTR {
                     continue
                 }

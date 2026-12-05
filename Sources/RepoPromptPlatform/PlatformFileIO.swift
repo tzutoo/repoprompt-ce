@@ -271,6 +271,15 @@ public enum PlatformUTType: String, Sendable, Equatable {
         }
 
         @discardableResult
+        public static func open(_ path: UnsafePointer<CChar>, _ oflag: Int32, _ mode: mode_t) -> Int32 {
+            #if canImport(Darwin)
+                return Darwin.open(path, oflag, mode)
+            #else
+                return Glibc.open(path, oflag, mode)
+            #endif
+        }
+
+        @discardableResult
         public static func close(_ fd: Int32) -> Int32 {
             #if canImport(Darwin)
                 return Darwin.close(fd)

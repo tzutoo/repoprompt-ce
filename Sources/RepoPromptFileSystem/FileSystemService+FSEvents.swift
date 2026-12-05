@@ -1,10 +1,17 @@
-import Combine
-import CoreFoundation
-import CoreServices
+#if canImport(Combine)
+    import Combine
+#endif
+#if canImport(CoreFoundation)
+    import CoreFoundation
+#endif
+#if canImport(CoreServices)
+    import CoreServices
+#endif
 import Dispatch
 import Foundation
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
 
 package struct FSEventCallbackEntry {
@@ -97,44 +104,46 @@ extension FileSystemService {
         try startFSEventStream()
         var activationStreamGeneration: UInt64?
         var activationDeliveryGeneration: FSEventAsyncDeliveryBarrier.Generation?
-        if let stream = fseventStreamRef {
-            let streamGeneration = fseventStreamGeneration
-            activationStreamGeneration = streamGeneration
-            let deliveryGeneration = fseventDeliveryBarrier.currentGeneration
-            activationDeliveryGeneration = deliveryGeneration
-            let flushTarget = FSEventStreamFlushAsync(stream)
-            let delivered = await fseventDeliveryBarrier.waitUntilDelivered(
-                flushTarget,
-                generation: deliveryGeneration
-            )
-            guard fseventStreamGeneration == streamGeneration else {
-                if fseventRecoveryRequired || fseventRecoveryGate.isRequired {
-                    throw FileSystemWatcherActivationError.eventIDsWrapped(path: path)
+        #if canImport(CoreServices)
+            if let stream = fseventStreamRef {
+                let streamGeneration = fseventStreamGeneration
+                activationStreamGeneration = streamGeneration
+                let deliveryGeneration = fseventDeliveryBarrier.currentGeneration
+                activationDeliveryGeneration = deliveryGeneration
+                let flushTarget = FSEventStreamFlushAsync(stream)
+                let delivered = await fseventDeliveryBarrier.waitUntilDelivered(
+                    flushTarget,
+                    generation: deliveryGeneration
+                )
+                guard fseventStreamGeneration == streamGeneration else {
+                    if fseventRecoveryRequired || fseventRecoveryGate.isRequired {
+                        throw FileSystemWatcherActivationError.eventIDsWrapped(path: path)
+                    }
+                    return
                 }
-                return
-            }
-            guard delivered else {
-                if fseventDeliveryBarrier.currentGeneration != deliveryGeneration {
+                guard delivered else {
+                    if fseventDeliveryBarrier.currentGeneration != deliveryGeneration {
+                        fseventRecoveryRequired = true
+                        stopFSEventStream(expectedGeneration: streamGeneration)
+                        throw FileSystemWatcherActivationError.eventIDsWrapped(path: path)
+                    }
+                    stopFSEventStream(expectedGeneration: streamGeneration)
+                    throw FileSystemWatcherActivationError.deliveryBarrierTimedOut(path: path)
+                }
+                // FSEventStreamFlushAsync is scoped to this stream. Crossing the
+                // same stream's dispatch queue makes callbacks queued before the
+                // flush marker visible before the accepted-ingress cut; it does not
+                // impose a global event-ID watermark across roots.
+                fseventCallbackQueue.sync {}
+                guard fseventDeliveryBarrier.currentGeneration == deliveryGeneration,
+                      !fseventRecoveryGate.isRequired
+                else {
                     fseventRecoveryRequired = true
                     stopFSEventStream(expectedGeneration: streamGeneration)
                     throw FileSystemWatcherActivationError.eventIDsWrapped(path: path)
                 }
-                stopFSEventStream(expectedGeneration: streamGeneration)
-                throw FileSystemWatcherActivationError.deliveryBarrierTimedOut(path: path)
             }
-            // FSEventStreamFlushAsync is scoped to this stream. Crossing the
-            // same stream's dispatch queue makes callbacks queued before the
-            // flush marker visible before the accepted-ingress cut; it does not
-            // impose a global event-ID watermark across roots.
-            fseventCallbackQueue.sync {}
-            guard fseventDeliveryBarrier.currentGeneration == deliveryGeneration,
-                  !fseventRecoveryGate.isRequired
-            else {
-                fseventRecoveryRequired = true
-                stopFSEventStream(expectedGeneration: streamGeneration)
-                throw FileSystemWatcherActivationError.eventIDsWrapped(path: path)
-            }
-        }
+        #endif
         let acceptedCut = captureAcceptedWatcherWatermark()
         _ = await flushPendingEventsNow(throughAcceptedWatcherWatermark: acceptedCut)
         guard !fseventRecoveryRequired,
@@ -702,43 +711,55 @@ extension FileSystemService {
         else {
             throw FileSystemWatcherActivationError.eventIDsWrapped(path: path)
         }
-        guard fseventStreamRef == nil else { return }
+        #if canImport(CoreServices)
+            guard fseventStreamRef == nil else { return }
 
-        let ingressGeneration = watcherIngressGeneration
-        guard let (streamGeneration, deliveryGeneration) = fseventRecoveryGate.withRecoveryLockIfClear({
-            fseventStreamGeneration &+= 1
-            watcherIngressMailbox.startAccepting(for: ingressGeneration)
-            return (fseventStreamGeneration, fseventDeliveryBarrier.reset())
-        }) else {
-            throw FileSystemWatcherActivationError.eventIDsWrapped(path: path)
-        }
-        fseventCallbackContextPointer = Unmanaged.passRetained(
-            FileSystemServiceFSEventCallbackContext(
-                service: self,
-                deliveryGeneration: deliveryGeneration,
-                streamGeneration: streamGeneration,
-                ingressGeneration: ingressGeneration
+            let ingressGeneration = watcherIngressGeneration
+            guard let (streamGeneration, deliveryGeneration) = fseventRecoveryGate.withRecoveryLockIfClear({
+                fseventStreamGeneration &+= 1
+                watcherIngressMailbox.startAccepting(for: ingressGeneration)
+                return (fseventStreamGeneration, fseventDeliveryBarrier.reset())
+            }) else {
+                throw FileSystemWatcherActivationError.eventIDsWrapped(path: path)
+            }
+            fseventCallbackContextPointer = Unmanaged.passRetained(
+                FileSystemServiceFSEventCallbackContext(
+                    service: self,
+                    deliveryGeneration: deliveryGeneration,
+                    streamGeneration: streamGeneration,
+                    ingressGeneration: ingressGeneration
+                )
+            ).toOpaque()
+
+            var streamContext = FSEventStreamContext(
+                version: 0,
+                info: fseventCallbackContextPointer,
+                retain: nil,
+                release: nil,
+                copyDescription: nil
             )
-        ).toOpaque()
 
-        var streamContext = FSEventStreamContext(
-            version: 0,
-            info: fseventCallbackContextPointer,
-            retain: nil,
-            release: nil,
-            copyDescription: nil
-        )
+            let flags = FSEventStreamCreateFlags(
+                kFSEventStreamCreateFlagUseCFTypes
+                    | kFSEventStreamCreateFlagFileEvents
+                    | kFSEventStreamCreateFlagNoDefer
+            )
 
-        let flags = FSEventStreamCreateFlags(
-            kFSEventStreamCreateFlagUseCFTypes
-                | kFSEventStreamCreateFlagFileEvents
-                | kFSEventStreamCreateFlagNoDefer
-        )
-
-        #if DEBUG
-            if watcherActivationFailurePointForTesting == .streamCreation {
-                fseventStreamRef = nil
-            } else {
+            #if DEBUG
+                if watcherActivationFailurePointForTesting == .streamCreation {
+                    fseventStreamRef = nil
+                } else {
+                    fseventStreamRef = FSEventStreamCreate(
+                        kCFAllocatorDefault,
+                        Self.fseventCallback,
+                        &streamContext,
+                        [path] as CFArray,
+                        nextFSEventStreamStartEventID,
+                        0,
+                        flags
+                    )
+                }
+            #else
                 fseventStreamRef = FSEventStreamCreate(
                     kCFAllocatorDefault,
                     Self.fseventCallback,
@@ -748,41 +769,77 @@ extension FileSystemService {
                     0,
                     flags
                 )
+            #endif
+
+            guard let stream = fseventStreamRef else {
+                releaseFSEventCallbackContext()
+                resetWatcherIngressState()
+                throw FileSystemWatcherActivationError.streamCreationFailed(path: path)
             }
+
+            FSEventStreamSetDispatchQueue(stream, fseventCallbackQueue)
+            #if DEBUG
+                let didStart = watcherActivationFailurePointForTesting == .streamStart ? false : FSEventStreamStart(stream)
+            #else
+                let didStart = FSEventStreamStart(stream)
+            #endif
+            if !didStart {
+                // Clean up to avoid leaks
+                FSEventStreamInvalidate(stream)
+                FSEventStreamRelease(stream)
+                fseventStreamRef = nil
+                releaseFSEventCallbackContext()
+                resetWatcherIngressState()
+                throw FileSystemWatcherActivationError.streamStartFailed(path: path)
+            }
+            fileSystemDebugLog("FSEventStream started for path: \(path) from event ID \(nextFSEventStreamStartEventID)")
         #else
-            fseventStreamRef = FSEventStreamCreate(
-                kCFAllocatorDefault,
-                Self.fseventCallback,
-                &streamContext,
-                [path] as CFArray,
-                nextFSEventStreamStartEventID,
-                0,
-                flags
+            guard platformWatcher == nil else { return }
+
+            let ingressGeneration = watcherIngressGeneration
+            guard let (streamGeneration, deliveryGeneration) = fseventRecoveryGate.withRecoveryLockIfClear({
+                fseventStreamGeneration &+= 1
+                watcherIngressMailbox.startAccepting(for: ingressGeneration)
+                return (fseventStreamGeneration, fseventDeliveryBarrier.reset())
+            }) else {
+                throw FileSystemWatcherActivationError.eventIDsWrapped(path: path)
+            }
+            let callbackContext = FileSystemServiceFSEventCallbackContext(
+                service: self,
+                deliveryGeneration: deliveryGeneration,
+                streamGeneration: streamGeneration,
+                ingressGeneration: ingressGeneration
             )
+            guard let watcher = PlatformDirectoryWatcher(
+                rootPath: path,
+                initialEventID: nextFSEventStreamStartEventID,
+                onEvents: { [callbackContext] events in
+                    guard let service = callbackContext.service else { return }
+                    guard service.fseventDeliveryBarrier.currentGeneration == callbackContext.deliveryGeneration else {
+                        return
+                    }
+                    let entries = events.map { event in
+                        FSEventCallbackEntry(
+                            path: Self.deepCopySwiftString(event.path),
+                            flags: event.flags,
+                            id: event.eventID
+                        )
+                    }
+                    guard !entries.isEmpty else { return }
+                    Self.deliverFSEventPayload(
+                        FSEventCallbackPayload(entries: entries),
+                        service: service,
+                        callbackContext: callbackContext,
+                        rawCount: entries.count
+                    )
+                }
+            ) else {
+                resetWatcherIngressState()
+                throw FileSystemWatcherActivationError.streamStartFailed(path: path)
+            }
+            platformWatcher = watcher
+            fileSystemDebugLog("PlatformDirectoryWatcher started for path: \(path)")
         #endif
-
-        guard let stream = fseventStreamRef else {
-            releaseFSEventCallbackContext()
-            resetWatcherIngressState()
-            throw FileSystemWatcherActivationError.streamCreationFailed(path: path)
-        }
-
-        FSEventStreamSetDispatchQueue(stream, fseventCallbackQueue)
-        #if DEBUG
-            let didStart = watcherActivationFailurePointForTesting == .streamStart ? false : FSEventStreamStart(stream)
-        #else
-            let didStart = FSEventStreamStart(stream)
-        #endif
-        if !didStart {
-            // Clean up to avoid leaks
-            FSEventStreamInvalidate(stream)
-            FSEventStreamRelease(stream)
-            fseventStreamRef = nil
-            releaseFSEventCallbackContext()
-            resetWatcherIngressState()
-            throw FileSystemWatcherActivationError.streamStartFailed(path: path)
-        }
-        fileSystemDebugLog("FSEventStream started for path: \(path) from event ID \(nextFSEventStreamStartEventID)")
     }
 
     @discardableResult
@@ -797,36 +854,50 @@ extension FileSystemService {
         }
         guard didAdvanceGeneration else { return false }
 
-        guard let stream = fseventStreamRef else {
-            releaseFSEventCallbackContext()
+        #if canImport(CoreServices)
+            guard let stream = fseventStreamRef else {
+                releaseFSEventCallbackContext()
+                resetWatcherIngressState()
+                fileSystemDebugLog("stream could not be stopped")
+                return true
+            }
+            nextFSEventStreamStartEventID = max(
+                nextFSEventStreamStartEventID,
+                FSEventStreamGetLatestEventId(stream)
+            )
+            let callbackContextPointer = fseventCallbackContextPointer
+            if let callbackContextPointer {
+                Unmanaged<FileSystemServiceFSEventCallbackContext>
+                    .fromOpaque(callbackContextPointer)
+                    .takeUnretainedValue()
+                    .detach()
+            }
+            fseventStreamRef = nil
+            fseventCallbackContextPointer = nil
             resetWatcherIngressState()
-            fileSystemDebugLog("stream could not be stopped")
-            return true
-        }
-        nextFSEventStreamStartEventID = max(
-            nextFSEventStreamStartEventID,
-            FSEventStreamGetLatestEventId(stream)
-        )
-        let callbackContextPointer = fseventCallbackContextPointer
-        if let callbackContextPointer {
-            Unmanaged<FileSystemServiceFSEventCallbackContext>
-                .fromOpaque(callbackContextPointer)
-                .takeUnretainedValue()
-                .detach()
-        }
-        fseventStreamRef = nil
-        fseventCallbackContextPointer = nil
-        resetWatcherIngressState()
 
-        let teardown = FileSystemServiceFSEventTeardownHandle(
-            stream: stream,
-            callbackContextPointer: callbackContextPointer
-        )
-        fseventCallbackQueue.async {
-            teardown.finish()
-        }
-        fileSystemDebugLog("FSEventStream stopped for path: \(path)")
-        return true
+            let teardown = FileSystemServiceFSEventTeardownHandle(
+                stream: stream,
+                callbackContextPointer: callbackContextPointer
+            )
+            fseventCallbackQueue.async {
+                teardown.finish()
+            }
+            fileSystemDebugLog("FSEventStream stopped for path: \(path)")
+            return true
+        #else
+            guard let watcher = platformWatcher else {
+                resetWatcherIngressState()
+                return true
+            }
+            nextFSEventStreamStartEventID = max(nextFSEventStreamStartEventID, watcher.latestEventID())
+            platformWatcher = nil
+            resetWatcherIngressState()
+            fseventCallbackQueue.async {
+                watcher.stop()
+            }
+            return true
+        #endif
     }
 
     private func releaseFSEventCallbackContext() {
@@ -848,78 +919,80 @@ extension FileSystemService {
         String(decoding: Array(source.utf8), as: UTF8.self)
     }
 
-    package nonisolated static func deepCopyEventPath(_ source: CFString) -> String? {
-        let length = CFStringGetLength(source)
-        if length == 0 {
-            return ""
-        }
-
-        let utf8Encoding = CFStringBuiltInEncodings.UTF8.rawValue
-        if let directUTF8 = CFStringGetCStringPtr(source, utf8Encoding) {
-            return String(cString: directUTF8)
-        }
-        let maxBufferSize = max(CFStringGetMaximumSizeForEncoding(length, utf8Encoding) + 1, 1)
-        var utf8Buffer = [CChar](repeating: 0, count: maxBufferSize)
-        let copiedUTF8 = utf8Buffer.withUnsafeMutableBufferPointer { buffer in
-            CFStringGetCString(source, buffer.baseAddress, buffer.count, utf8Encoding)
-        }
-        if copiedUTF8 {
-            return String(cString: utf8Buffer)
-        }
-
-        var utf16Buffer = [UniChar](repeating: 0, count: length)
-        CFStringGetCharacters(
-            source,
-            CFRange(location: 0, length: length),
-            &utf16Buffer
-        )
-        return String(utf16CodeUnits: utf16Buffer, count: utf16Buffer.count)
-    }
-
-    package nonisolated static func buildOwnedFSEventPayload(
-        numEvents: Int,
-        eventPaths: UnsafeMutableRawPointer,
-        eventFlags: UnsafePointer<FSEventStreamEventFlags>,
-        eventIds: UnsafePointer<FSEventStreamEventId>
-    ) -> FSEventCallbackPayload? {
-        let cfArray = Unmanaged<CFArray>.fromOpaque(eventPaths).takeUnretainedValue()
-        let safeCount = min(numEvents, CFArrayGetCount(cfArray))
-        guard safeCount > 0 else { return nil }
-
-        var entries: [FSEventCallbackEntry] = []
-        entries.reserveCapacity(safeCount)
-
-        for index in 0 ..< safeCount {
-            guard let rawValue = CFArrayGetValueAtIndex(cfArray, index) else { continue }
-            let cfObject = unsafeBitCast(rawValue, to: CFTypeRef.self)
-            let copiedPath: String?
-            if CFGetTypeID(cfObject) == CFStringGetTypeID() {
-                let cfString = unsafeBitCast(rawValue, to: CFString.self)
-                copiedPath = deepCopyEventPath(cfString)
-            } else if let string = cfObject as? String {
-                copiedPath = deepCopySwiftString(string)
-            } else {
-                #if DEBUG
-                    if enableDebugLogging {
-                        print("DEBUG: Dropping unexpected FSEvent path payload at index \(index): \(type(of: cfObject))")
-                    }
-                #endif
-                copiedPath = nil
+    #if canImport(CoreFoundation)
+        package nonisolated static func deepCopyEventPath(_ source: CFString) -> String? {
+            let length = CFStringGetLength(source)
+            if length == 0 {
+                return ""
             }
 
-            guard let copiedPath else { continue }
-            entries.append(
-                FSEventCallbackEntry(
-                    path: copiedPath,
-                    flags: eventFlags[index],
-                    id: eventIds[index]
-                )
+            let utf8Encoding = CFStringBuiltInEncodings.UTF8.rawValue
+            if let directUTF8 = CFStringGetCStringPtr(source, utf8Encoding) {
+                return String(cString: directUTF8)
+            }
+            let maxBufferSize = max(CFStringGetMaximumSizeForEncoding(length, utf8Encoding) + 1, 1)
+            var utf8Buffer = [CChar](repeating: 0, count: maxBufferSize)
+            let copiedUTF8 = utf8Buffer.withUnsafeMutableBufferPointer { buffer in
+                CFStringGetCString(source, buffer.baseAddress, buffer.count, utf8Encoding)
+            }
+            if copiedUTF8 {
+                return String(cString: utf8Buffer)
+            }
+
+            var utf16Buffer = [UniChar](repeating: 0, count: length)
+            CFStringGetCharacters(
+                source,
+                CFRange(location: 0, length: length),
+                &utf16Buffer
             )
+            return String(utf16CodeUnits: utf16Buffer, count: utf16Buffer.count)
         }
 
-        guard !entries.isEmpty else { return nil }
-        return FSEventCallbackPayload(entries: entries)
-    }
+        package nonisolated static func buildOwnedFSEventPayload(
+            numEvents: Int,
+            eventPaths: UnsafeMutableRawPointer,
+            eventFlags: UnsafePointer<FSEventStreamEventFlags>,
+            eventIds: UnsafePointer<FSEventStreamEventId>
+        ) -> FSEventCallbackPayload? {
+            let cfArray = Unmanaged<CFArray>.fromOpaque(eventPaths).takeUnretainedValue()
+            let safeCount = min(numEvents, CFArrayGetCount(cfArray))
+            guard safeCount > 0 else { return nil }
+
+            var entries: [FSEventCallbackEntry] = []
+            entries.reserveCapacity(safeCount)
+
+            for index in 0 ..< safeCount {
+                guard let rawValue = CFArrayGetValueAtIndex(cfArray, index) else { continue }
+                let cfObject = unsafeBitCast(rawValue, to: CFTypeRef.self)
+                let copiedPath: String?
+                if CFGetTypeID(cfObject) == CFStringGetTypeID() {
+                    let cfString = unsafeBitCast(rawValue, to: CFString.self)
+                    copiedPath = deepCopyEventPath(cfString)
+                } else if let string = cfObject as? String {
+                    copiedPath = deepCopySwiftString(string)
+                } else {
+                    #if DEBUG
+                        if enableDebugLogging {
+                            print("DEBUG: Dropping unexpected FSEvent path payload at index \(index): \(type(of: cfObject))")
+                        }
+                    #endif
+                    copiedPath = nil
+                }
+
+                guard let copiedPath else { continue }
+                entries.append(
+                    FSEventCallbackEntry(
+                        path: copiedPath,
+                        flags: eventFlags[index],
+                        id: eventIds[index]
+                    )
+                )
+            }
+
+            guard !entries.isEmpty else { return nil }
+            return FSEventCallbackPayload(entries: entries)
+        }
+    #endif
 
     /// Invalidates the callback-owned stream cut while holding the same lock
     /// used by seeded publication permits. The returned owner notification must
@@ -932,39 +1005,50 @@ extension FileSystemService {
         }
     }
 
-    /// The static callback that FSEvents uses to report changes. We hand off to Task to enter the actor context.
-    package static let fseventCallback: FSEventStreamCallback = {
-        _, context, numEvents, eventPaths, eventFlags, eventIds in
-        // Context must be valid
-        guard let context else { return }
-        let callbackContext = Unmanaged<FileSystemServiceFSEventCallbackContext>
-            .fromOpaque(context)
-            .takeUnretainedValue()
-        guard let service = callbackContext.service else { return }
+    #if canImport(CoreServices)
+        /// The static callback that FSEvents uses to report changes. We hand off to Task to enter the actor context.
+        package static let fseventCallback: FSEventStreamCallback = {
+            _, context, numEvents, eventPaths, eventFlags, eventIds in
+            // Context must be valid
+            guard let context else { return }
+            let callbackContext = Unmanaged<FileSystemServiceFSEventCallbackContext>
+                .fromOpaque(context)
+                .takeUnretainedValue()
+            guard let service = callbackContext.service else { return }
 
-        let count = Int(numEvents)
-        guard count > 0 else { return }
+            let count = Int(numEvents)
+            guard count > 0 else { return }
 
-        // Although these are non-optional in the API, guard against unexpected null pointers defensively
-        if Int(bitPattern: eventPaths) == 0 {
-            return
-        }
-        if Int(bitPattern: eventFlags) == 0 {
-            return
-        }
-        if Int(bitPattern: eventIds) == 0 {
-            return
-        }
+            // Although these are non-optional in the API, guard against unexpected null pointers defensively
+            if Int(bitPattern: eventPaths) == 0 {
+                return
+            }
+            if Int(bitPattern: eventFlags) == 0 {
+                return
+            }
+            if Int(bitPattern: eventIds) == 0 {
+                return
+            }
 
-        guard service.fseventDeliveryBarrier.currentGeneration == callbackContext.deliveryGeneration else {
-            return
+            guard service.fseventDeliveryBarrier.currentGeneration == callbackContext.deliveryGeneration else {
+                return
+            }
+            guard let payload = buildOwnedFSEventPayload(
+                numEvents: count,
+                eventPaths: eventPaths,
+                eventFlags: eventFlags,
+                eventIds: eventIds
+            ) else { return }
+            deliverFSEventPayload(payload, service: service, callbackContext: callbackContext, rawCount: count)
         }
-        guard let payload = buildOwnedFSEventPayload(
-            numEvents: count,
-            eventPaths: eventPaths,
-            eventFlags: eventFlags,
-            eventIds: eventIds
-        ) else { return }
+    #endif
+
+    package nonisolated static func deliverFSEventPayload(
+        _ payload: FSEventCallbackPayload,
+        service: FileSystemService,
+        callbackContext: FileSystemServiceFSEventCallbackContext,
+        rawCount count: Int
+    ) {
         let hasWrappedJournal = payload.entries.contains { entry in
             (entry.flags & FSEventStreamEventFlags(kFSEventStreamEventFlagEventIdsWrapped)) != 0
         }

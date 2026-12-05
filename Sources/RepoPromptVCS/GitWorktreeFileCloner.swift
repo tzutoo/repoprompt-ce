@@ -1,5 +1,11 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptC
+import RepoPromptPlatform
 
 package struct GitWorktreeFileClonerError: Error, Equatable, CustomStringConvertible {
     package let operation: String
@@ -35,7 +41,9 @@ package enum GitWorktreeFileCloner {
     ) -> Int32
 
     package static let systemClone: CloneSyscall = { source, directory, name, flags in
-        fclonefileat(source, directory, name, flags) == 0 ? 0 : errno
+        name.withCString { cName in
+            rpce_clone_file_fd_at(source, directory, cName, flags)
+        }
     }
 
     package enum Outcome: Equatable {
@@ -162,14 +170,58 @@ package enum GitWorktreeFileCloner {
             let code = errno
             return code == EEXIST ? .destinationExists : .failed(operation: "create-destination", errno: code)
         }
-        let result = fcopyfile(source, destination, nil, copyfile_flags_t(COPYFILE_ALL))
-        let copyErrno = errno
-        close(destination)
-        guard result == 0 else {
-            unlinkat(destinationDirectory, name, 0)
-            return .failed(operation: "copy", errno: copyErrno)
-        }
-        return .copied
+        #if canImport(Darwin)
+            let result = fcopyfile(source, destination, nil, copyfile_flags_t(COPYFILE_ALL))
+            let copyErrno = errno
+            close(destination)
+            guard result == 0 else {
+                unlinkat(destinationDirectory, name, 0)
+                return .failed(operation: "copy", errno: copyErrno)
+            }
+            return .copied
+        #else
+            guard lseek(source, 0, SEEK_SET) >= 0 else {
+                let err = errno
+                close(destination)
+                unlinkat(destinationDirectory, name, 0)
+                return .failed(operation: "copy-seek", errno: err)
+            }
+            var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+            var copyErrno: Int32 = 0
+            var succeeded = true
+            while true {
+                let bytesRead = buffer.withUnsafeMutableBytes { PlatformPOSIX.read(source, $0.baseAddress, $0.count) }
+                if bytesRead == 0 {
+                    break
+                }
+                if bytesRead < 0 {
+                    if errno == EINTR { continue }
+                    copyErrno = errno
+                    succeeded = false
+                    break
+                }
+                var written = 0
+                while written < bytesRead {
+                    let count = buffer.withUnsafeBytes { raw in
+                        PlatformPOSIX.write(destination, raw.baseAddress!.advanced(by: written), bytesRead - written)
+                    }
+                    if count < 0 {
+                        if errno == EINTR { continue }
+                        copyErrno = errno
+                        succeeded = false
+                        break
+                    }
+                    written += count
+                }
+                if !succeeded { break }
+            }
+            close(destination)
+            guard succeeded else {
+                unlinkat(destinationDirectory, name, 0)
+                return .failed(operation: "copy", errno: copyErrno)
+            }
+            return .copied
+        #endif
     }
 
     private static func normalizeCheckoutMetadata(
@@ -185,11 +237,17 @@ package enum GitWorktreeFileCloner {
             return .failed(operation: "stat-destination", errno: errno)
         }
         guard status.st_mode & S_IFMT == S_IFREG else {
-            return .failed(operation: "destination-type", errno: EFTYPE)
+            #if canImport(Darwin)
+                return .failed(operation: "destination-type", errno: EFTYPE)
+            #else
+                return .failed(operation: "destination-type", errno: EINVAL)
+            #endif
         }
-        if status.st_flags != 0, fchflags(descriptor, 0) != 0 {
-            return .failed(operation: "clear-flags", errno: errno)
-        }
+        #if canImport(Darwin)
+            if status.st_flags != 0, fchflags(descriptor, 0) != 0 {
+                return .failed(operation: "clear-flags", errno: errno)
+            }
+        #endif
         if let failure = removeExtendedAttributes(descriptor) {
             return failure
         }
@@ -201,22 +259,46 @@ package enum GitWorktreeFileCloner {
     }
 
     private static func removeExtendedAttributes(_ descriptor: Int32) -> Outcome? {
-        let size = flistxattr(descriptor, nil, 0, 0)
-        guard size >= 0 else { return .failed(operation: "list-xattr", errno: errno) }
-        guard size > 0 else { return nil }
-        var buffer = [CChar](repeating: 0, count: size)
-        let length = flistxattr(descriptor, &buffer, size, 0)
-        guard length >= 0 else { return .failed(operation: "list-xattr", errno: errno) }
-        var start = 0
-        for index in 0 ..< length where buffer[index] == 0 {
-            defer { start = index + 1 }
-            guard index > start else { continue }
-            let attributeName = Array(buffer[start ... index])
-            if fremovexattr(descriptor, attributeName, 0) != 0, errno != ENOATTR {
-                return .failed(operation: "remove-xattr", errno: errno)
+        #if canImport(Darwin)
+            let size = flistxattr(descriptor, nil, 0, 0)
+            guard size >= 0 else { return .failed(operation: "list-xattr", errno: errno) }
+            guard size > 0 else { return nil }
+            var buffer = [CChar](repeating: 0, count: size)
+            let length = flistxattr(descriptor, &buffer, size, 0)
+            guard length >= 0 else { return .failed(operation: "list-xattr", errno: errno) }
+            var start = 0
+            for index in 0 ..< length where buffer[index] == 0 {
+                defer { start = index + 1 }
+                guard index > start else { continue }
+                let attributeName = Array(buffer[start ... index])
+                if fremovexattr(descriptor, attributeName, 0) != 0, errno != ENOATTR {
+                    return .failed(operation: "remove-xattr", errno: errno)
+                }
             }
-        }
-        return nil
+            return nil
+        #elseif canImport(Glibc)
+            let size = flistxattr(descriptor, nil, 0)
+            if size < 0 {
+                if errno == EOPNOTSUPP || errno == ENOTSUP { return nil }
+                return .failed(operation: "list-xattr", errno: errno)
+            }
+            guard size > 0 else { return nil }
+            var buffer = [CChar](repeating: 0, count: size)
+            let length = flistxattr(descriptor, &buffer, size)
+            guard length >= 0 else { return .failed(operation: "list-xattr", errno: errno) }
+            var start = 0
+            for index in 0 ..< length where buffer[index] == 0 {
+                defer { start = index + 1 }
+                guard index > start else { continue }
+                let attributeName = Array(buffer[start ... index])
+                if fremovexattr(descriptor, attributeName) != 0, errno != ENODATA {
+                    return .failed(operation: "remove-xattr", errno: errno)
+                }
+            }
+            return nil
+        #else
+            return nil
+        #endif
     }
 
     /// Walks directory descriptors below one trusted root without following symlinks.

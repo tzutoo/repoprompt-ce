@@ -1,6 +1,10 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptPlatform
 
 package struct WorkspaceRootNamespaceManifestResourcePolicy: Equatable {
     package static let `default` = WorkspaceRootNamespaceManifestResourcePolicy()
@@ -59,7 +63,7 @@ package struct WorkspaceRootNamespaceFinalAccumulator {
 package struct WorkspaceRootNamespaceSpillFormat: SpillBackedSortedArtifactFormat {
     package let fileExtension = "manifest"
     package let maximumEncodedHeaderByteCount = WorkspaceRootNamespaceManifestCodec.magic.count + 8 +
-        1024 * 1024 + SHA256.byteCount
+        1024 * 1024 + PlatformCrypto.sha256ByteCount
     package let maximumEncodedFooterByteCount = 1 + WorkspaceRootNamespaceManifestCodec.footerPayloadByteCount
 
     package func error(_ failure: SpillBackedSortedArtifactFailure) -> any Error {
@@ -302,7 +306,7 @@ package final class WorkspaceRootNamespaceManifestLease: @unchecked Sendable {
         do {
             return try WorkspaceRootNamespaceManifestReader(descriptor: descriptor, lease: self)
         } catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }

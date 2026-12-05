@@ -1,5 +1,11 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptC
+import RepoPromptPlatform
 
 package enum CodeMapSecureFileRemovalError: Error, Equatable {
     case insecureEntry
@@ -65,7 +71,7 @@ package enum CodeMapSecureFileRemoval {
         }
         defer {
             if ownsDescriptor {
-                Darwin.close(descriptor)
+                PlatformPOSIX.close(descriptor)
             }
         }
 
@@ -79,12 +85,11 @@ package enum CodeMapSecureFileRemoval {
         var privateName: String?
         for _ in 0 ..< maximumPrivateNameAttempts {
             let candidate = ".delete.\(getpid()).\(UUID().uuidString.lowercased())"
-            if renameatx_np(
+            if rpce_rename_exclusive(
                 parentDescriptor,
                 name,
                 parentDescriptor,
-                candidate,
-                UInt32(RENAME_EXCL)
+                candidate
             ) == 0 {
                 privateName = candidate
                 break
@@ -167,10 +172,17 @@ package enum CodeMapSecureFileRemoval {
             permissions = status.st_mode & mode_t(0o777)
             linkCount = status.st_nlink
             size = status.st_size
-            modificationSeconds = Int64(status.st_mtimespec.tv_sec)
-            modificationNanoseconds = Int64(status.st_mtimespec.tv_nsec)
-            statusChangeSeconds = Int64(status.st_ctimespec.tv_sec)
-            statusChangeNanoseconds = Int64(status.st_ctimespec.tv_nsec)
+            #if canImport(Darwin)
+                modificationSeconds = Int64(status.st_mtimespec.tv_sec)
+                modificationNanoseconds = Int64(status.st_mtimespec.tv_nsec)
+                statusChangeSeconds = Int64(status.st_ctimespec.tv_sec)
+                statusChangeNanoseconds = Int64(status.st_ctimespec.tv_nsec)
+            #else
+                modificationSeconds = Int64(status.st_mtim.tv_sec)
+                modificationNanoseconds = Int64(status.st_mtim.tv_nsec)
+                statusChangeSeconds = Int64(status.st_ctim.tv_sec)
+                statusChangeNanoseconds = Int64(status.st_ctim.tv_nsec)
+            #endif
         }
 
         func isSecureRegular(in expectedDevice: dev_t) -> Bool {

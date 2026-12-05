@@ -305,6 +305,7 @@
       "allowed_dependencies": [
         "RepoPromptFoundation",
         "RepoPromptDomainRuntime",
+        "RepoPromptPlatform",
         "RepoPromptWorkspaceCore",
         "RepoPromptC"
       ],
@@ -314,7 +315,9 @@
     "RepoPromptVCS": {
       "source_root": "Sources/RepoPromptVCS",
       "allowed_dependencies": [
+        "RepoPromptC",
         "RepoPromptFoundation",
+        "RepoPromptPlatform",
         "RepoPromptProcess",
         "RepoPromptInstrumentation",
         "RepoPromptDomainRuntime",

@@ -249,6 +249,14 @@ int rpce_clone_file_path(const char *src_path, const char *dst_path) {
     return SUCCEEDED(hr) ? 0 : EIO;
 }
 
+int rpce_clone_file_fd_at(int src_fd, int dst_dir_fd, const char *dst_name, uint32_t flags) {
+    (void)src_fd;
+    (void)dst_dir_fd;
+    (void)dst_name;
+    (void)flags;
+    return ENOTSUP;
+}
+
 #else /* POSIX: macOS & Linux */
 
 #include <fcntl.h>
@@ -463,6 +471,32 @@ int rpce_clone_file_path(const char *src_path, const char *dst_path) {
     }
     return saved;
 #else
+    return ENOTSUP;
+#endif
+}
+
+int rpce_clone_file_fd_at(int src_fd, int dst_dir_fd, const char *dst_name, uint32_t flags) {
+    if (src_fd < 0 || dst_dir_fd < 0 || !dst_name) return EINVAL;
+#if defined(__APPLE__)
+    return fclonefileat(src_fd, dst_dir_fd, dst_name, flags) == 0 ? 0 : errno;
+#elif defined(__linux__)
+    (void)flags;
+    struct stat st;
+    if (fstat(src_fd, &st) != 0) return errno;
+    int dst_fd = openat(dst_dir_fd, dst_name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, st.st_mode & 0777);
+    if (dst_fd < 0) return errno;
+    int rc = ioctl(dst_fd, FICLONE, src_fd);
+    int saved = rc == 0 ? 0 : errno;
+    close(dst_fd);
+    if (saved != 0) {
+        (void)unlinkat(dst_dir_fd, dst_name, 0);
+        if (saved == EOPNOTSUPP || saved == ENOTTY || saved == EINVAL || saved == EXDEV) {
+            return ENOTSUP;
+        }
+    }
+    return saved;
+#else
+    (void)flags;
     return ENOTSUP;
 #endif
 }

@@ -1,7 +1,11 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptFileSystem
+import RepoPromptPlatform
 
 package enum GitRawOutputSpoolError: Error, Equatable {
     case invalidConfiguration
@@ -87,7 +91,7 @@ package final class GitRawOutputSpool: @unchecked Sendable {
         do {
             try Self.createSecureDirectory(chosenDirectory)
             try Self.admitDisk(at: chosenDirectory, policy: resourcePolicy)
-            let opened = Darwin.open(
+            let opened = PlatformPOSIX.open(
                 fileURL.path,
                 O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
                 S_IRUSR | S_IWUSR
@@ -99,7 +103,7 @@ package final class GitRawOutputSpool: @unchecked Sendable {
             try Self.validateSecureRegularFile(opened)
         } catch {
             if descriptor >= 0 {
-                _ = Darwin.close(descriptor)
+                _ = PlatformPOSIX.close(descriptor)
                 descriptor = -1
             }
             try? FileManager.default.removeItem(at: chosenDirectory)
@@ -179,7 +183,7 @@ package final class GitRawOutputSpool: @unchecked Sendable {
             return
         }
         if descriptor >= 0 {
-            _ = Darwin.close(descriptor)
+            _ = PlatformPOSIX.close(descriptor)
             descriptor = -1
         }
         isClosed = true
@@ -190,7 +194,7 @@ package final class GitRawOutputSpool: @unchecked Sendable {
     private func failLocked(_ error: GitRawOutputSpoolError) throws -> Never {
         terminalError = error
         if descriptor >= 0 {
-            _ = Darwin.close(descriptor)
+            _ = PlatformPOSIX.close(descriptor)
             descriptor = -1
         }
         isClosed = true
@@ -222,14 +226,25 @@ package final class GitRawOutputSpool: @unchecked Sendable {
         guard value.st_size >= 0 else {
             throw GitRawOutputSpoolError.corrupt("negative spool size")
         }
+        #if canImport(Darwin)
+            let modSec = Int64(value.st_mtimespec.tv_sec)
+            let modNsec = Int64(value.st_mtimespec.tv_nsec)
+            let ctimeSec = Int64(value.st_ctimespec.tv_sec)
+            let ctimeNsec = Int64(value.st_ctimespec.tv_nsec)
+        #else
+            let modSec = Int64(value.st_mtim.tv_sec)
+            let modNsec = Int64(value.st_mtim.tv_nsec)
+            let ctimeSec = Int64(value.st_ctim.tv_sec)
+            let ctimeNsec = Int64(value.st_ctim.tv_nsec)
+        #endif
         return GitRawOutputSpoolDescriptorIdentity(
             device: safeDeviceID(value.st_dev),
             inode: UInt64(value.st_ino),
             byteCount: UInt64(value.st_size),
-            modificationSeconds: Int64(value.st_mtimespec.tv_sec),
-            modificationNanoseconds: Int64(value.st_mtimespec.tv_nsec),
-            statusChangeSeconds: Int64(value.st_ctimespec.tv_sec),
-            statusChangeNanoseconds: Int64(value.st_ctimespec.tv_nsec)
+            modificationSeconds: modSec,
+            modificationNanoseconds: modNsec,
+            statusChangeSeconds: ctimeSec,
+            statusChangeNanoseconds: ctimeNsec
         )
     }
 
@@ -238,7 +253,7 @@ package final class GitRawOutputSpool: @unchecked Sendable {
         while offset < data.count {
             let written = data.withUnsafeBytes { bytes -> Int in
                 guard let baseAddress = bytes.baseAddress else { return -1 }
-                return Darwin.write(descriptor, baseAddress.advanced(by: offset), data.count - offset)
+                return PlatformPOSIX.write(descriptor, baseAddress.advanced(by: offset), data.count - offset)
             }
             if written > 0 {
                 offset += written
@@ -310,13 +325,13 @@ package final class GitRawOutputSpoolLease: @unchecked Sendable {
     }
 
     deinit {
-        _ = Darwin.close(descriptor)
+        _ = PlatformPOSIX.close(descriptor)
         try? FileManager.default.removeItem(at: directoryURL)
     }
 
     package func makeReader() throws -> GitRawOutputSpoolReader {
         try validateIdentity()
-        let readerDescriptor = Darwin.open(fileURL.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        let readerDescriptor = PlatformPOSIX.open(fileURL.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         guard readerDescriptor >= 0 else {
             throw GitRawOutputSpoolError.io(operation: "spool-reader-open", code: errno)
         }
@@ -325,7 +340,7 @@ package final class GitRawOutputSpoolLease: @unchecked Sendable {
                 throw GitRawOutputSpoolError.corrupt("spool reader identity mismatch")
             }
         } catch {
-            _ = Darwin.close(readerDescriptor)
+            _ = PlatformPOSIX.close(readerDescriptor)
             throw error
         }
         return GitRawOutputSpoolReader(
@@ -340,11 +355,11 @@ package final class GitRawOutputSpoolLease: @unchecked Sendable {
     /// A separate reader may subsequently parse the same leased artifact.
     package func sha256Digest() throws -> Data {
         let reader = try makeReader()
-        var digest = SHA256()
+        var digest = PlatformSHA256Hasher()
         while let chunk = try reader.nextChunk() {
             digest.update(data: chunk)
         }
-        return Data(digest.finalize())
+        return digest.finalizeData()
     }
 
     fileprivate func validateIdentity() throws {
@@ -385,7 +400,7 @@ package final class GitRawOutputSpoolReader: @unchecked Sendable {
     }
 
     deinit {
-        _ = Darwin.close(descriptor)
+        _ = PlatformPOSIX.close(descriptor)
     }
 
     package func nextChunk() throws -> Data? {
@@ -394,7 +409,7 @@ package final class GitRawOutputSpoolReader: @unchecked Sendable {
         try lease.validateIdentity()
         var buffer = Data(count: readChunkByteCount)
         let amount = buffer.withUnsafeMutableBytes { bytes in
-            Darwin.read(descriptor, bytes.baseAddress, bytes.count)
+            PlatformPOSIX.read(descriptor, bytes.baseAddress, bytes.count)
         }
         if amount > 0 {
             buffer.removeSubrange(amount ..< buffer.count)
@@ -450,7 +465,7 @@ package final class GitProcessPipeSpoolDrain: @unchecked Sendable {
 
     deinit {
         if let ownedDescriptor {
-            _ = Darwin.close(ownedDescriptor)
+            _ = PlatformPOSIX.close(ownedDescriptor)
         }
     }
 
@@ -466,7 +481,7 @@ package final class GitProcessPipeSpoolDrain: @unchecked Sendable {
         let flags = fcntl(descriptor, F_GETFL)
         guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) >= 0 else {
             let failure = errno
-            _ = Darwin.close(descriptor)
+            _ = PlatformPOSIX.close(descriptor)
             throw GitRawOutputSpoolError.io(operation: "spool-pipe-nonblock", code: failure)
         }
         return GitProcessPipeSpoolDrain(
@@ -558,7 +573,7 @@ package final class GitProcessPipeSpoolDrain: @unchecked Sendable {
         var bytes = [UInt8](repeating: 0, count: spool.resourcePolicy.maximumWriteChunkByteCount)
         while true {
             let amount = bytes.withUnsafeMutableBytes { buffer in
-                Darwin.read(descriptor, buffer.baseAddress, buffer.count)
+                PlatformPOSIX.read(descriptor, buffer.baseAddress, buffer.count)
             }
             if amount > 0 {
                 return .data(Data(bytes.prefix(amount)))
@@ -588,7 +603,7 @@ package final class GitProcessPipeSpoolDrain: @unchecked Sendable {
         isFinished = true
         if let ownedDescriptor {
             self.ownedDescriptor = nil
-            _ = Darwin.close(ownedDescriptor)
+            _ = PlatformPOSIX.close(ownedDescriptor)
         }
     }
 }

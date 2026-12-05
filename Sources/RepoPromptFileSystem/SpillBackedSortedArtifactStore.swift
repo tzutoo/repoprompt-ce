@@ -1,6 +1,10 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptPlatform
 
 package enum SpillBackedSortedArtifactOrdering {
     case ascending
@@ -441,7 +445,7 @@ package final class SpillBackedSortedArtifactStore: @unchecked Sendable {
             do {
                 try synchronizeDirectory(format: format)
                 let descriptor = try Self.openSecureRegularFile(at: finalURL, format: format)
-                defer { Darwin.close(descriptor) }
+                defer { PlatformPOSIX.close(descriptor) }
                 let identity = try Self.descriptorIdentity(descriptor, format: format)
                 guard identity.byteCount == statistics.finalByteCount else {
                     throw format.error(.corrupt("published artifact size mismatch"))
@@ -516,7 +520,7 @@ package final class SpillBackedSortedArtifactStore: @unchecked Sendable {
             )
             return descriptor
         } catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }
@@ -564,7 +568,7 @@ package final class SpillBackedSortedArtifactStore: @unchecked Sendable {
             try validateSecureRegularFile(descriptor, format: format)
             return descriptor
         } catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }
@@ -642,7 +646,7 @@ package final class SpillBackedSortedArtifactStore: @unchecked Sendable {
         guard descriptor >= 0 else {
             throw format.error(.io(operation: "directory-open", code: errno))
         }
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
         while fsync(descriptor) != 0 {
             guard errno == EINTR else {
                 throw format.error(.io(operation: "directory-fsync", code: errno))
@@ -653,7 +657,7 @@ package final class SpillBackedSortedArtifactStore: @unchecked Sendable {
     private func synchronizeDirectoryWithoutFormat() throws {
         let descriptor = open(directoryURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard descriptor >= 0 else { throw CocoaError(.fileWriteUnknown) }
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
         while fsync(descriptor) != 0 {
             guard errno == EINTR else { throw CocoaError(.fileWriteUnknown) }
         }
@@ -898,7 +902,7 @@ package actor SpillBackedSortedArtifactWriter<Format: SpillBackedSortedArtifactF
             uniqueRecords.append(record)
         }
         bufferedRecords = uniqueRecords
-        var reservedRunBytes = UInt64(4 + 8 + SHA256.byteCount)
+        var reservedRunBytes = UInt64(4 + 8 + PlatformCrypto.sha256ByteCount)
         for record in bufferedRecords {
             let payloadCount = try encodedRecord(record).count
             let frameCount = try SpillBackedSortedArtifactChecked.add(
@@ -927,7 +931,7 @@ package actor SpillBackedSortedArtifactWriter<Format: SpillBackedSortedArtifactF
         let run = try makeRunReference()
         let descriptor = try SpillBackedSortedArtifactStore.createSecureFile(at: run.url, format: format)
         var descriptorIsOpen = true
-        var digest = SHA256()
+        var digest = PlatformSHA256Hasher()
         var recordCount: UInt64 = 0
         var runByteCount: UInt64 = 0
         do {
@@ -971,21 +975,21 @@ package actor SpillBackedSortedArtifactWriter<Format: SpillBackedSortedArtifactF
             }
             runByteCount = try SpillBackedSortedArtifactChecked.add(
                 runByteCount,
-                UInt64(4 + 8 + SHA256.byteCount),
+                UInt64(4 + 8 + PlatformCrypto.sha256ByteCount),
                 label: "run byte count",
                 format: format
             )
-            try writeRunFooter(recordCount: recordCount, digest: Data(digest.finalize()), to: descriptor)
+            try writeRunFooter(recordCount: recordCount, digest: digest.finalizeData(), to: descriptor)
             try validateFileSize(descriptor, expected: runByteCount, operation: "run-fstat")
             try synchronize(descriptor)
-            let closeResult = Darwin.close(descriptor)
+            let closeResult = PlatformPOSIX.close(descriptor)
             descriptorIsOpen = false
             guard closeResult == 0 else {
                 throw format.error(.io(operation: "file-close", code: errno))
             }
         } catch {
             if descriptorIsOpen {
-                Darwin.close(descriptor)
+                PlatformPOSIX.close(descriptor)
             }
             try? FileManager.default.removeItem(at: run.url)
             throw error
@@ -1024,7 +1028,7 @@ package actor SpillBackedSortedArtifactWriter<Format: SpillBackedSortedArtifactF
         let output = try makeRunReference()
         let descriptor = try SpillBackedSortedArtifactStore.createSecureFile(at: output.url, format: format)
         var descriptorIsOpen = true
-        var digest = SHA256()
+        var digest = PlatformSHA256Hasher()
         var recordCount: UInt64 = 0
         var runByteCount: UInt64 = 0
         do {
@@ -1069,14 +1073,14 @@ package actor SpillBackedSortedArtifactWriter<Format: SpillBackedSortedArtifactF
             }
             runByteCount = try SpillBackedSortedArtifactChecked.add(
                 runByteCount,
-                UInt64(4 + 8 + SHA256.byteCount),
+                UInt64(4 + 8 + PlatformCrypto.sha256ByteCount),
                 label: "merged run byte count",
                 format: format
             )
-            try writeRunFooter(recordCount: recordCount, digest: Data(digest.finalize()), to: descriptor)
+            try writeRunFooter(recordCount: recordCount, digest: digest.finalizeData(), to: descriptor)
             try validateFileSize(descriptor, expected: runByteCount, operation: "merged-run-fstat")
             try synchronize(descriptor)
-            let closeResult = Darwin.close(descriptor)
+            let closeResult = PlatformPOSIX.close(descriptor)
             descriptorIsOpen = false
             guard closeResult == 0 else {
                 throw format.error(.io(operation: "file-close", code: errno))
@@ -1084,7 +1088,7 @@ package actor SpillBackedSortedArtifactWriter<Format: SpillBackedSortedArtifactF
             return output
         } catch {
             if descriptorIsOpen {
-                Darwin.close(descriptor)
+                PlatformPOSIX.close(descriptor)
             }
             try? FileManager.default.removeItem(at: output.url)
             throw error
@@ -1131,7 +1135,7 @@ package actor SpillBackedSortedArtifactWriter<Format: SpillBackedSortedArtifactF
         let url = workspaceURL.appendingPathComponent("artifact.incomplete")
         let descriptor = try SpillBackedSortedArtifactStore.createSecureFile(at: url, format: format)
         var descriptorIsOpen = true
-        var digest = SHA256()
+        var digest = PlatformSHA256Hasher()
         var accumulator = format.makeFinalAccumulator()
         var recordCount: UInt64 = 0
         do {
@@ -1170,7 +1174,7 @@ package actor SpillBackedSortedArtifactWriter<Format: SpillBackedSortedArtifactF
             }
             let footer = try format.makeFinalFooter(
                 accumulator: accumulator,
-                digest: Data(digest.finalize())
+                digest: digest.finalizeData()
             )
             let footerFrame = try format.encodeFinalFooter(footer)
             try SpillBackedSortedArtifactChecked.validate(
@@ -1190,7 +1194,7 @@ package actor SpillBackedSortedArtifactWriter<Format: SpillBackedSortedArtifactF
                 throw format.error(.io(operation: "artifact-fstat", code: errno))
             }
             let byteCount = UInt64(status.st_size)
-            let closeResult = Darwin.close(descriptor)
+            let closeResult = PlatformPOSIX.close(descriptor)
             descriptorIsOpen = false
             guard closeResult == 0 else {
                 throw format.error(.io(operation: "file-close", code: errno))
@@ -1198,7 +1202,7 @@ package actor SpillBackedSortedArtifactWriter<Format: SpillBackedSortedArtifactF
             return (url, footer, recordCount, byteCount)
         } catch {
             if descriptorIsOpen {
-                Darwin.close(descriptor)
+                PlatformPOSIX.close(descriptor)
             }
             try? FileManager.default.removeItem(at: url)
             throw error
@@ -1441,7 +1445,7 @@ private final class SpillRunCatalogWriter<Format: SpillBackedSortedArtifactForma
     private let finalURL: URL
     private let format: Format
     private var descriptor: Int32
-    private var digest = SHA256()
+    private var digest = PlatformSHA256Hasher()
     private var count: UInt64 = 0
     private var byteCount: UInt64 = 8
     private var isClosed = false
@@ -1454,7 +1458,7 @@ private final class SpillRunCatalogWriter<Format: SpillBackedSortedArtifactForma
         do {
             try SpillBackedSortedArtifactIO.writeAll(Self.magic, to: descriptor, format: format)
         } catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             try? FileManager.default.removeItem(at: incompleteURL)
             throw error
         }
@@ -1489,14 +1493,14 @@ private final class SpillRunCatalogWriter<Format: SpillBackedSortedArtifactForma
         do {
             byteCount = try SpillBackedSortedArtifactChecked.add(
                 byteCount,
-                UInt64(8 + 8 + SHA256.byteCount),
+                UInt64(8 + 8 + PlatformCrypto.sha256ByteCount),
                 label: "run catalog byte count",
                 format: format
             )
             var footer = Data()
             SpillBackedSortedArtifactIO.append(UInt64.max, to: &footer)
             SpillBackedSortedArtifactIO.append(count, to: &footer)
-            footer.append(Data(digest.finalize()))
+            footer.append(digest.finalizeData())
             try SpillBackedSortedArtifactIO.writeAll(footer, to: descriptor, format: format)
             var status = stat()
             guard fstat(descriptor, &status) == 0, status.st_size >= 0 else {
@@ -1506,7 +1510,7 @@ private final class SpillRunCatalogWriter<Format: SpillBackedSortedArtifactForma
                 throw format.error(.corrupt("run catalog size mismatch"))
             }
             try synchronizeFile(descriptor)
-            let closeResult = Darwin.close(descriptor)
+            let closeResult = PlatformPOSIX.close(descriptor)
             descriptor = -1
             guard closeResult == 0 else {
                 throw format.error(.io(operation: "catalog-close", code: errno))
@@ -1527,7 +1531,7 @@ private final class SpillRunCatalogWriter<Format: SpillBackedSortedArtifactForma
         guard !isClosed else { return }
         isClosed = true
         if descriptor >= 0 {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             descriptor = -1
         }
         try? FileManager.default.removeItem(at: incompleteURL)
@@ -1547,7 +1551,7 @@ private final class SpillRunCatalogWriter<Format: SpillBackedSortedArtifactForma
         guard descriptor >= 0 else {
             throw format.error(.io(operation: "catalog-directory-open", code: errno))
         }
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
         while fsync(descriptor) != 0 {
             guard errno == EINTR else {
                 throw format.error(.io(operation: "catalog-directory-fsync", code: errno))
@@ -1563,7 +1567,7 @@ private final class SpillRunCatalogCursor<Format: SpillBackedSortedArtifactForma
 
     private let descriptor: Int32
     private let format: Format
-    private var digest = SHA256()
+    private var digest = PlatformSHA256Hasher()
     private var previousRunID: UInt64?
     private var reachedFooter = false
     private(set) var recordCount: UInt64 = 0
@@ -1581,12 +1585,12 @@ private final class SpillRunCatalogCursor<Format: SpillBackedSortedArtifactForma
                 throw format.error(.corrupt("invalid run catalog header"))
             }
         } catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }
 
-    deinit { Darwin.close(descriptor) }
+    deinit { PlatformPOSIX.close(descriptor) }
 
     func next() throws -> UInt64? {
         if reachedFooter {
@@ -1597,7 +1601,7 @@ private final class SpillRunCatalogCursor<Format: SpillBackedSortedArtifactForma
         if value == UInt64.max {
             let footer = try SpillBackedSortedArtifactIO.readExact(
                 descriptor,
-                count: 8 + SHA256.byteCount,
+                count: 8 + PlatformCrypto.sha256ByteCount,
                 format: format
             )
             let expectedCount = try SpillBackedSortedArtifactIO.decodeUInt64(
@@ -1606,7 +1610,7 @@ private final class SpillRunCatalogCursor<Format: SpillBackedSortedArtifactForma
             )
             let expectedDigest = Data(footer.dropFirst(8))
             guard expectedCount == recordCount,
-                  expectedDigest == Data(digest.finalize())
+                  expectedDigest == digest.finalizeData()
             else { throw format.error(.corrupt("run catalog footer mismatch")) }
             try SpillBackedSortedArtifactIO.requireEndOfFile(
                 descriptor,
@@ -1638,7 +1642,7 @@ private final class SpillRunCursor<Format: SpillBackedSortedArtifactFormat> {
     private let maximumEncodedRecordByteCount: Int
     private let format: Format
     private(set) var record: Format.Record?
-    private var digest = SHA256()
+    private var digest = PlatformSHA256Hasher()
     private var recordCount: UInt64 = 0
     private var reachedFooter = false
 
@@ -1653,19 +1657,19 @@ private final class SpillRunCursor<Format: SpillBackedSortedArtifactFormat> {
             ).record
             try advance()
         } catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }
 
-    deinit { Darwin.close(descriptor) }
+    deinit { PlatformPOSIX.close(descriptor) }
 
     func advance() throws {
         guard !reachedFooter else {
             throw format.error(.corrupt("run read after footer"))
         }
         var first: UInt8 = 0
-        let readCount = Darwin.read(descriptor, &first, 1)
+        let readCount = PlatformPOSIX.read(descriptor, &first, 1)
         if readCount == 0 {
             throw format.error(.corrupt("run missing footer"))
         }
@@ -1685,7 +1689,7 @@ private final class SpillRunCursor<Format: SpillBackedSortedArtifactFormat> {
         if length == UInt32.max {
             let footer = try SpillBackedSortedArtifactIO.readExact(
                 descriptor,
-                count: 8 + SHA256.byteCount,
+                count: 8 + PlatformCrypto.sha256ByteCount,
                 format: format
             )
             let expectedCount = try SpillBackedSortedArtifactIO.decodeUInt64(
@@ -1694,7 +1698,7 @@ private final class SpillRunCursor<Format: SpillBackedSortedArtifactFormat> {
             )
             let expectedDigest = Data(footer.dropFirst(8))
             guard expectedCount == recordCount,
-                  expectedDigest == Data(digest.finalize())
+                  expectedDigest == digest.finalizeData()
             else { throw format.error(.corrupt("run footer mismatch")) }
             try SpillBackedSortedArtifactIO.requireEndOfFile(
                 descriptor,
@@ -1743,7 +1747,7 @@ private enum SpillBackedSortedArtifactIO {
         while offset < count {
             let amount = data.withUnsafeMutableBytes { buffer -> Int in
                 guard let base = buffer.baseAddress else { return -1 }
-                return Darwin.read(descriptor, base.advanced(by: offset), count - offset)
+                return PlatformPOSIX.read(descriptor, base.advanced(by: offset), count - offset)
             }
             if amount > 0 {
                 offset += amount
@@ -1765,7 +1769,7 @@ private enum SpillBackedSortedArtifactIO {
         while offset < data.count {
             let amount = data.withUnsafeBytes { buffer -> Int in
                 guard let base = buffer.baseAddress else { return -1 }
-                return Darwin.write(descriptor, base.advanced(by: offset), data.count - offset)
+                return PlatformPOSIX.write(descriptor, base.advanced(by: offset), data.count - offset)
             }
             if amount > 0 {
                 offset += amount
@@ -1785,7 +1789,7 @@ private enum SpillBackedSortedArtifactIO {
     ) throws {
         var byte: UInt8 = 0
         while true {
-            let count = Darwin.read(descriptor, &byte, 1)
+            let count = PlatformPOSIX.read(descriptor, &byte, 1)
             if count == 0 {
                 return
             }

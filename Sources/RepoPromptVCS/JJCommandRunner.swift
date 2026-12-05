@@ -1,5 +1,5 @@
-import CryptoKit
 import Foundation
+import RepoPromptPlatform
 import RepoPromptProcess
 
 // MARK: - Working-Copy Policy
@@ -141,8 +141,7 @@ public actor JJCommandRunner {
 
     /// Compute SHA256 hash of data.
     public func sha256Hex(_ data: Data) -> String {
-        let digest = SHA256.hash(data: data)
-        return digest.map { String(format: "%02x", $0) }.joined()
+        PlatformCrypto.sha256Hex(data)
     }
 
     /// The argument list jj actually receives for `args` under `workingCopy`.
@@ -179,7 +178,7 @@ public actor JJCommandRunner {
 
         // First, check if it's in PATH
         if let pathEnv = environment["PATH"] {
-            let pathDirs = pathEnv.split(separator: ":").map(String.init)
+            let pathDirs = PlatformEnvironment.splitPathVariable(pathEnv)
             for dir in pathDirs {
                 let candidate = (dir as NSString).appendingPathComponent("jj")
                 if FileManager.default.isExecutableFile(atPath: candidate) {

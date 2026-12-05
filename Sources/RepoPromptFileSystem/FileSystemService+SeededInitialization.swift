@@ -1,6 +1,9 @@
-import CoreServices
+#if canImport(CoreServices)
+    import CoreServices
+#endif
 import Foundation
 import RepoPromptFoundation
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
 
 /// A position in the persistent macOS FSEvents journal.
@@ -171,24 +174,26 @@ package extension FileSystemService {
 
         do {
             try startFSEventStream()
-            if let stream = fseventStreamRef {
-                let streamGeneration = fseventStreamGeneration
-                let deliveryGeneration = fseventDeliveryBarrier.currentGeneration
-                let flushTarget = FSEventStreamFlushAsync(stream)
-                let delivered = await fseventDeliveryBarrier.waitUntilDelivered(
-                    flushTarget,
-                    generation: deliveryGeneration
-                )
-                guard fseventStreamGeneration == streamGeneration else {
-                    seedInitializationState = nil
-                    throw FileSystemSeedReplayError.watcherNotActive
+            #if canImport(CoreServices)
+                if let stream = fseventStreamRef {
+                    let streamGeneration = fseventStreamGeneration
+                    let deliveryGeneration = fseventDeliveryBarrier.currentGeneration
+                    let flushTarget = FSEventStreamFlushAsync(stream)
+                    let delivered = await fseventDeliveryBarrier.waitUntilDelivered(
+                        flushTarget,
+                        generation: deliveryGeneration
+                    )
+                    guard fseventStreamGeneration == streamGeneration else {
+                        seedInitializationState = nil
+                        throw FileSystemSeedReplayError.watcherNotActive
+                    }
+                    guard delivered else {
+                        stopFSEventStream(expectedGeneration: streamGeneration)
+                        seedInitializationState = nil
+                        throw FileSystemSeedReplayError.watcherActivationTimedOut
+                    }
                 }
-                guard delivered else {
-                    stopFSEventStream(expectedGeneration: streamGeneration)
-                    seedInitializationState = nil
-                    throw FileSystemSeedReplayError.watcherActivationTimedOut
-                }
-            }
+            #endif
             seedInitializationState?.deliveryGeneration = fseventDeliveryBarrier.currentGeneration
             try requireCurrentSeedInitialization(initializationID)
             let initialAcceptedWatermark = captureAcceptedWatcherWatermark()

@@ -60,6 +60,10 @@ int rpce_filesystem_reflink_candidate(const char *path);
 // Copy-on-write clone file at UTF-8 paths (fclonefileat / FICLONE / CopyFile2). Returns 0 on success or error code.
 int rpce_clone_file_path(const char *src_path, const char *dst_path);
 
+// Descriptor-relative copy-on-write clone (macOS fclonefileat / Linux FICLONE / Windows ENOTSUP).
+// Returns 0 on success or POSIX errno on failure.
+int rpce_clone_file_fd_at(int src_fd, int dst_dir_fd, const char *dst_name, uint32_t flags);
+
 #ifdef __cplusplus
 }
 #endif

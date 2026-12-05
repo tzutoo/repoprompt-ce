@@ -1,12 +1,15 @@
-import CoreServices
+#if canImport(CoreServices)
+    import CoreServices
+#endif
 import Foundation
 import RepoPromptFoundation
-#if DEBUG || EDIT_FLOW_PERF
+import RepoPromptPlatform
+#if (DEBUG || EDIT_FLOW_PERF) && canImport(os)
     import os
 #endif
 
 package enum FileSystemPublishPerf {
-    #if DEBUG || EDIT_FLOW_PERF
+    #if (DEBUG || EDIT_FLOW_PERF) && canImport(os)
         package typealias State = OSSignpostIntervalState
         package static let signposter = OSSignposter(subsystem: "com.repoprompt.workspace", category: "fs-publish")
         package static var isEnabled: Bool {

@@ -1,6 +1,9 @@
-import CoreServices
+#if canImport(CoreServices)
+    import CoreServices
+#endif
 import Dispatch
 import Foundation
+import RepoPromptPlatform
 
 /// Waits for an asynchronous FSEvents flush target to be observed by the
 /// client callback without blocking a cooperative thread in
