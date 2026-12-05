@@ -30,6 +30,13 @@ int rpce_accept_cloexec(int listen_fd);
 int rpce_host_memory_bytes(uint64_t *out_total_bytes, uint64_t *out_available_bytes);
 int rpce_host_open_handle_count(uint32_t *out_count);
 
+// Non-destructive child exit probe via POSIX waitid(P_PID, pid, ..., WEXITED | WNOHANG | WNOWAIT).
+// Returns:
+//   1  if the child has terminated (exited, killed, or dumped) and is ready to reap
+//   0  if the child is still running
+//  -1  on error (sets *out_errno to errno; e.g. ECHILD if already reaped or not a child)
+int rpce_waitid_probe_exited(int64_t pid, int *out_errno);
+
 #ifdef __cplusplus
 }
 #endif

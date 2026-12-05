@@ -1,6 +1,11 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptFoundation
+import RepoPromptPlatform
 
 package actor CLIEnvironmentCache {
     package static let shared = CLIEnvironmentCache()
@@ -258,7 +263,7 @@ package actor CLIEnvironmentCache {
 
     private static func pathLooksInsufficient(_ pathValue: String?) -> Bool {
         guard let pathValue, !pathValue.isEmpty else { return true }
-        let components = pathValue.split(separator: ":").map(String.init)
+        let components = PlatformEnvironment.splitPathVariable(pathValue)
         let nonSystem = components.filter { !standardSystemPaths.contains($0) }
         return nonSystem.isEmpty
     }
@@ -273,8 +278,8 @@ package actor CLIEnvironmentCache {
             }
         }
         let basePath = (existing?.isEmpty == false ? existing : (defaultSystemPath() ?? fallbackSystemPath)) ?? fallbackSystemPath
-        for part in basePath.split(separator: ":") {
-            appendComponent(String(part))
+        for part in PlatformEnvironment.splitPathVariable(basePath) {
+            appendComponent(part)
         }
         var appendedFallback = false
         for candidate in fallbackPathCandidates {
@@ -287,31 +292,33 @@ package actor CLIEnvironmentCache {
             }
         }
         log("Added fallback PATH entries", enabled: enableLogging && appendedFallback)
-        return components.joined(separator: ":")
+        return components.joined(separator: String(PlatformEnvironment.pathSeparator))
     }
 
     private static func defaultSystemPath() -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/libexec/path_helper")
-        process.arguments = ["-s"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = Pipe()
-        do {
-            try process.run()
-            process.waitUntilExit()
-        } catch {
-            return nil
-        }
-        guard process.terminationStatus == 0 else { return nil }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        guard let output = String(data: data, encoding: .utf8) else { return nil }
-        if let range = output.range(of: "PATH=\"") {
-            let substring = output[range.upperBound...]
-            if let endQuote = substring.firstIndex(of: "\"") {
-                return String(substring[..<endQuote])
+        #if os(macOS)
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/libexec/path_helper")
+            process.arguments = ["-s"]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = Pipe()
+            do {
+                try process.run()
+                process.waitUntilExit()
+            } catch {
+                return nil
             }
-        }
+            guard process.terminationStatus == 0 else { return nil }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            guard let output = String(data: data, encoding: .utf8) else { return nil }
+            if let range = output.range(of: "PATH=\"") {
+                let substring = output[range.upperBound...]
+                if let endQuote = substring.firstIndex(of: "\"") {
+                    return String(substring[..<endQuote])
+                }
+            }
+        #endif
         return nil
     }
 

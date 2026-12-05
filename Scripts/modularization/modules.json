@@ -269,7 +269,9 @@
     "RepoPromptProcess": {
       "source_root": "Sources/RepoPromptProcess",
       "allowed_dependencies": [
+        "RepoPromptC",
         "RepoPromptFoundation",
+        "RepoPromptPlatform",
         "RepoPromptShared"
       ],
       "test_target": "RepoPromptProcessTests",
@@ -347,6 +349,7 @@
         "RepoPromptAIContracts",
         "RepoPromptFoundation",
         "RepoPromptDomainRuntime",
+        "RepoPromptPlatform",
         "RepoPromptProviderQuota",
         "RepoPromptShared"
       ],

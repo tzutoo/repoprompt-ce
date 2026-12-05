@@ -64,5 +64,30 @@ public enum PlatformCrypto {
         return hex
     }
 
-    private static let hexTable: [Character] = Array("0123456789abcdef")
+    fileprivate static let hexTable: [Character] = Array("0123456789abcdef")
+}
+
+public struct PlatformSHA256Hasher: Sendable {
+    private var hasher = SHA256()
+
+    public init() {}
+
+    public mutating func update(data: Data) {
+        hasher.update(data: data)
+    }
+
+    public func finalizeData() -> Data {
+        Data(hasher.finalize())
+    }
+
+    public func finalizeHex() -> String {
+        let digest = hasher.finalize()
+        var hex = ""
+        hex.reserveCapacity(64)
+        for byte in digest {
+            hex.append(PlatformCrypto.hexTable[Int(byte >> 4)])
+            hex.append(PlatformCrypto.hexTable[Int(byte & 0x0F)])
+        }
+        return hex
+    }
 }

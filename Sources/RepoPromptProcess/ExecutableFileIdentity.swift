@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 
 package struct ExecutableFileIdentity: Equatable {
@@ -38,15 +42,27 @@ package struct ExecutableFileIdentity: Equatable {
             throw ExecutableFileIdentityError.notExecutable(canonicalPath)
         }
 
+        #if canImport(Darwin)
+            let modSec = Int64(info.st_mtimespec.tv_sec)
+            let modNsec = Int64(info.st_mtimespec.tv_nsec)
+            let ctimeSec = Int64(info.st_ctimespec.tv_sec)
+            let ctimeNsec = Int64(info.st_ctimespec.tv_nsec)
+        #else
+            let modSec = Int64(info.st_mtim.tv_sec)
+            let modNsec = Int64(info.st_mtim.tv_nsec)
+            let ctimeSec = Int64(info.st_ctim.tv_sec)
+            let ctimeNsec = Int64(info.st_ctim.tv_nsec)
+        #endif
+
         return ExecutableFileIdentity(
             canonicalPath: canonicalPath,
             device: UInt64(bitPattern: Int64(info.st_dev)),
             inode: UInt64(info.st_ino),
             size: Int64(info.st_size),
-            modificationSeconds: Int64(info.st_mtimespec.tv_sec),
-            modificationNanoseconds: Int64(info.st_mtimespec.tv_nsec),
-            statusChangeSeconds: Int64(info.st_ctimespec.tv_sec),
-            statusChangeNanoseconds: Int64(info.st_ctimespec.tv_nsec)
+            modificationSeconds: modSec,
+            modificationNanoseconds: modNsec,
+            statusChangeSeconds: ctimeSec,
+            statusChangeNanoseconds: ctimeNsec
         )
     }
 
@@ -113,24 +129,28 @@ package struct ExecutableFileIdentity: Equatable {
     }
 
     package static func directoryHasNoExtendedACL(atPath directoryPath: String) -> Bool {
-        let descriptor = open(directoryPath, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
-        guard descriptor >= 0 else { return false }
-        defer { close(descriptor) }
+        #if canImport(Darwin)
+            let descriptor = open(directoryPath, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+            guard descriptor >= 0 else { return false }
+            defer { close(descriptor) }
 
-        errno = 0
-        guard let acl = acl_get_fd_np(descriptor, ACL_TYPE_EXTENDED) else {
-            let aclErrno = errno
-            return aclErrno == ENOENT
-        }
-        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+            errno = 0
+            guard let acl = acl_get_fd_np(descriptor, ACL_TYPE_EXTENDED) else {
+                let aclErrno = errno
+                return aclErrno == ENOENT
+            }
+            defer { acl_free(UnsafeMutableRawPointer(acl)) }
 
-        guard acl_valid(acl) == 0 else { return false }
+            guard acl_valid(acl) == 0 else { return false }
 
-        var entry: acl_entry_t?
-        errno = 0
-        let entryResult = acl_get_entry(acl, Int32(ACL_FIRST_ENTRY.rawValue), &entry)
-        let entryErrno = errno
-        return entryResult == -1 && entryErrno == EINVAL
+            var entry: acl_entry_t?
+            errno = 0
+            let entryResult = acl_get_entry(acl, Int32(ACL_FIRST_ENTRY.rawValue), &entry)
+            let entryErrno = errno
+            return entryResult == -1 && entryErrno == EINVAL
+        #else
+            return true
+        #endif
     }
 
     private static func validateTrustedOwnershipAndPermissions(atCanonicalPath canonicalPath: String) throws {

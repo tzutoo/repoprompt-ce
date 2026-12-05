@@ -104,6 +104,32 @@ int rpce_rename_atomic_path(const char *from_path, const char *to_path) {
     return EACCES;
 }
 
+int rpce_open_lock_file(const char *path, rpce_file_handle_t *out_handle) {
+    if (!path || !out_handle) return EINVAL;
+    wchar_t wpath[4096];
+    if (rpce_io_utf8_to_wide(path, wpath, 4096) <= 0) return EINVAL;
+    HANDLE h = CreateFileW(
+        wpath,
+        GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL,
+        OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        NULL
+    );
+    if (h == INVALID_HANDLE_VALUE) {
+        return (int)GetLastError();
+    }
+    out_handle->raw = (intptr_t)h;
+    return 0;
+}
+
+int rpce_close_file_handle(rpce_file_handle_t handle) {
+    HANDLE h = (HANDLE)handle.raw;
+    if (h == INVALID_HANDLE_VALUE || h == NULL) return EBADF;
+    return CloseHandle(h) ? 0 : (int)GetLastError();
+}
+
 int rpce_file_lock(rpce_file_handle_t handle, bool exclusive, bool non_blocking) {
     HANDLE h = (HANDLE)handle.raw;
     if (h == INVALID_HANDLE_VALUE || h == NULL) return EBADF;
@@ -275,6 +301,20 @@ int rpce_rename_exclusive(int from_dir_fd, const char *from_name, int to_dir_fd,
 int rpce_rename_atomic_path(const char *from_path, const char *to_path) {
     if (!from_path || !to_path) return EINVAL;
     return rename(from_path, to_path) == 0 ? 0 : errno;
+}
+
+int rpce_open_lock_file(const char *path, rpce_file_handle_t *out_handle) {
+    if (!path || !out_handle) return EINVAL;
+    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, (mode_t)0600);
+    if (fd < 0) return errno;
+    out_handle->raw = (intptr_t)fd;
+    return 0;
+}
+
+int rpce_close_file_handle(rpce_file_handle_t handle) {
+    int fd = (int)handle.raw;
+    if (fd < 0) return EBADF;
+    return close(fd) == 0 ? 0 : errno;
 }
 
 int rpce_file_lock(rpce_file_handle_t handle, bool exclusive, bool non_blocking) {

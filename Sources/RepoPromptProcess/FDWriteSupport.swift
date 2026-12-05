@@ -1,6 +1,11 @@
-import Darwin
-import Darwin.POSIX.fcntl
+#if canImport(Darwin)
+    import Darwin
+    import Darwin.POSIX.fcntl
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptC
 
 package enum FDWriteError: Error, Equatable {
     case brokenPipe(errno: Int32)
@@ -39,9 +44,9 @@ package enum FDWriteSupport {
 
             var offset = 0
             while offset < rawBuffer.count {
-                let written = Darwin.write(fd, baseAddress.advanced(by: offset), rawBuffer.count - offset)
+                let written = rpce_write_no_sigpipe(fd, baseAddress.advanced(by: offset), rawBuffer.count - offset)
                 if written > 0 {
-                    offset += written
+                    offset += Int(written)
                     continue
                 }
                 if written == 0 {

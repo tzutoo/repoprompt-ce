@@ -87,9 +87,15 @@ extension GlobalSettingsStore: GlobalIgnoreSettingsProviding {
 package enum SettingsProcessEnvironment {
     package static var isUnitTestProcess: Bool {
         #if DEBUG
-            Bundle.main.bundleURL.pathExtension == "xctest"
+            let argv0 = ProcessInfo.processInfo.arguments.first ?? ""
+            let isXCTestBinary = argv0.hasSuffix(".xctest")
+                || ProcessInfo.processInfo.processName.hasSuffix("PackageTests")
                 || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-                || NSClassFromString("XCTestCase") != nil
+            #if canImport(ObjectiveC)
+                return isXCTestBinary || NSClassFromString("XCTestCase") != nil
+            #else
+                return isXCTestBinary
+            #endif
         #else
             false
         #endif

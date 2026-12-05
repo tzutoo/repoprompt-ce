@@ -1,6 +1,6 @@
 import Foundation
-
 import RepoPromptFoundation
+import RepoPromptPlatform
 
 package enum ShellEnvironmentCaptureMode: Hashable, CaseIterable {
     case interactiveLoginShell
@@ -169,8 +169,8 @@ package enum ProcessEnvironmentBuilder {
     }
 
     package static func mergePathValues(primary: String?, secondary: String?) -> String {
-        let primaryComponents = (primary ?? "").split(separator: ":").map(String.init)
-        let secondaryComponents = (secondary ?? "").split(separator: ":").map(String.init)
+        let primaryComponents = PlatformEnvironment.splitPathVariable(primary ?? "")
+        let secondaryComponents = PlatformEnvironment.splitPathVariable(secondary ?? "")
         var ordered: [String] = []
         var seen = Set<String>()
         for path in primaryComponents where !path.isEmpty {
@@ -183,6 +183,6 @@ package enum ProcessEnvironmentBuilder {
                 ordered.append(path)
             }
         }
-        return ordered.joined(separator: ":")
+        return ordered.joined(separator: String(PlatformEnvironment.pathSeparator))
     }
 }

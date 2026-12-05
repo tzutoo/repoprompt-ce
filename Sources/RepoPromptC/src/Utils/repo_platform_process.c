@@ -53,12 +53,19 @@ int rpce_host_open_handle_count(uint32_t *out_count) {
     return 0;
 }
 
+int rpce_waitid_probe_exited(int64_t pid, int *out_errno) {
+    (void)pid;
+    if (out_errno) *out_errno = ENOTSUP;
+    return -1;
+}
+
 #else /* POSIX: macOS & Linux */
 
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #if defined(__APPLE__)
@@ -190,5 +197,33 @@ int rpce_host_open_handle_count(uint32_t *out_count) {
 #else
     return ENOTSUP;
 #endif
+}
+
+int rpce_waitid_probe_exited(int64_t pid, int *out_errno) {
+    if (out_errno) *out_errno = 0;
+    if (pid <= 0) {
+        if (out_errno) *out_errno = EINVAL;
+        return -1;
+    }
+    for (;;) {
+        siginfo_t info;
+        memset(&info, 0, sizeof(info));
+        int rc = waitid(P_PID, (id_t)pid, &info, WEXITED | WNOHANG | WNOWAIT);
+        if (rc == 0) {
+            if (info.si_pid != (pid_t)pid) {
+                return 0;
+            }
+            if (info.si_code == CLD_EXITED || info.si_code == CLD_KILLED || info.si_code == CLD_DUMPED) {
+                return 1;
+            }
+            return 0;
+        }
+        int err = errno;
+        if (err == EINTR) {
+            continue;
+        }
+        if (out_errno) *out_errno = err;
+        return -1;
+    }
 }
 #endif

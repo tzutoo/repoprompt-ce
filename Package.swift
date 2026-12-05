@@ -323,7 +323,7 @@ let package = Package(
         ),
         .target(
             name: "RepoPromptProcess",
-            dependencies: ["RepoPromptFoundation", "RepoPromptShared"],
+            dependencies: ["RepoPromptC", "RepoPromptFoundation", "RepoPromptPlatform", "RepoPromptShared"],
             path: "Sources/RepoPromptProcess",
             swiftSettings: [
                 .define("DEBUG", .when(configuration: .debug))
@@ -373,7 +373,7 @@ let package = Package(
         ),
         .target(
             name: "RepoPromptSettingsCore",
-            dependencies: ["RepoPromptAIContracts", "RepoPromptFoundation", "RepoPromptDomainRuntime", "RepoPromptProviderQuota", "RepoPromptShared"],
+            dependencies: ["RepoPromptAIContracts", "RepoPromptFoundation", "RepoPromptDomainRuntime", "RepoPromptPlatform", "RepoPromptProviderQuota", "RepoPromptShared"],
             path: "Sources/RepoPromptSettingsCore",
             swiftSettings: repoPromptSettingsCoreSwiftSettings
         ),

@@ -927,7 +927,6 @@ print_matches \
 bundle_main_allowed_roots=(
   "Sources/RepoPrompt/"
   "Sources/RepoPromptSecureStorage/"
-  "Sources/RepoPromptSettingsCore/"
 )
 bundle_main_hits="$(grep -R -n -E '(^|[^A-Za-z0-9_])(Bundle\.main|NSImage\(named:)' Sources --include='*.swift' || true)"
 for allowed_root in "${bundle_main_allowed_roots[@]}"; do

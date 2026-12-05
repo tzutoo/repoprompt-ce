@@ -1,8 +1,11 @@
-import Combine
+#if canImport(Combine)
+    import Combine
+#endif
 import Foundation
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
+import RepoPromptPlatform
 import RepoPromptShared
 
 // MARK: - Codex Hook Approval Settings

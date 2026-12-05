@@ -1,6 +1,11 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Dispatch
 import Foundation
+import RepoPromptC
 
 /// Detailed child termination outcome preserving the exited-vs-signaled
 /// distinction that the normalized `Int32` APIs collapse into `128 + signal`.
@@ -76,33 +81,53 @@ private final class ChildStatusReaperRegistry: @unchecked Sendable {
 
     private final class Entry {
         let token: UUID
-        let source: any DispatchSourceProcess
+        #if canImport(Darwin)
+            let source: any DispatchSourceProcess
+        #endif
         let fallbackProbeTimer: any DispatchSourceTimer
         let beforeReap: @Sendable () -> Void
         let completion: @Sendable (Result<ProcessExitStatus, ProcessTerminationError>) -> Void
 
-        init(
-            token: UUID,
-            source: any DispatchSourceProcess,
-            fallbackProbeTimer: any DispatchSourceTimer,
-            beforeReap: @escaping @Sendable () -> Void,
-            completion: @escaping @Sendable (Result<ProcessExitStatus, ProcessTerminationError>) -> Void
-        ) {
-            self.token = token
-            self.source = source
-            self.fallbackProbeTimer = fallbackProbeTimer
-            self.beforeReap = beforeReap
-            self.completion = completion
-        }
+        #if canImport(Darwin)
+            init(
+                token: UUID,
+                source: any DispatchSourceProcess,
+                fallbackProbeTimer: any DispatchSourceTimer,
+                beforeReap: @escaping @Sendable () -> Void,
+                completion: @escaping @Sendable (Result<ProcessExitStatus, ProcessTerminationError>) -> Void
+            ) {
+                self.token = token
+                self.source = source
+                self.fallbackProbeTimer = fallbackProbeTimer
+                self.beforeReap = beforeReap
+                self.completion = completion
+            }
+        #else
+            init(
+                token: UUID,
+                fallbackProbeTimer: any DispatchSourceTimer,
+                beforeReap: @escaping @Sendable () -> Void,
+                completion: @escaping @Sendable (Result<ProcessExitStatus, ProcessTerminationError>) -> Void
+            ) {
+                self.token = token
+                self.fallbackProbeTimer = fallbackProbeTimer
+                self.beforeReap = beforeReap
+                self.completion = completion
+            }
+        #endif
     }
 
-    /// kevent exit delivery is not contractual under load: a process source
-    /// can rarely miss NOTE_EXIT even though it registered while the child was
-    /// alive, which would strand the observer and the child's zombie forever.
-    /// Each registration therefore keeps a low-frequency non-destructive probe
-    /// that self-heals a missed notification through the same token-guarded
-    /// sole-reap path.
-    private static let fallbackProbeInterval: TimeInterval = 0.5
+    // kevent exit delivery is not contractual under load: a process source
+    // can rarely miss NOTE_EXIT even though it registered while the child was
+    // alive, which would strand the observer and the child's zombie forever.
+    // Each registration therefore keeps a low-frequency non-destructive probe
+    // that self-heals a missed notification through the same token-guarded
+    // sole-reap path.
+    #if canImport(Darwin)
+        private static let fallbackProbeInterval: TimeInterval = 0.5
+    #else
+        private static let fallbackProbeInterval: TimeInterval = 0.025
+    #endif
 
     private let queue = DispatchQueue(
         label: "com.repoprompt.process-termination.child-status-registry",
@@ -123,33 +148,43 @@ private final class ChildStatusReaperRegistry: @unchecked Sendable {
             }
 
             let token = UUID()
-            let source = DispatchSource.makeProcessSource(
-                identifier: pid,
-                eventMask: .exit,
-                queue: queue
-            )
             let fallbackProbeTimer = DispatchSource.makeTimerSource(queue: queue)
-            let entry = Entry(
-                token: token,
-                source: source,
-                fallbackProbeTimer: fallbackProbeTimer,
-                beforeReap: beforeReap,
-                completion: completion
-            )
-            entries[pid] = entry
+            #if canImport(Darwin)
+                let source = DispatchSource.makeProcessSource(
+                    identifier: pid,
+                    eventMask: .exit,
+                    queue: queue
+                )
+                let entry = Entry(
+                    token: token,
+                    source: source,
+                    fallbackProbeTimer: fallbackProbeTimer,
+                    beforeReap: beforeReap,
+                    completion: completion
+                )
+                entries[pid] = entry
 
-            source.setRegistrationHandler { [weak self] in
-                self?.probeWithoutBlocking(pid: pid, token: token)
-            }
-            source.setEventHandler { [weak self] in
-                self?.reapAfterExitNotification(pid: pid, token: token)
-            }
-            source.activate()
+                source.setRegistrationHandler { [weak self] in
+                    self?.probeWithoutBlocking(pid: pid, token: token)
+                }
+                source.setEventHandler { [weak self] in
+                    self?.reapAfterExitNotification(pid: pid, token: token)
+                }
+                source.activate()
+            #else
+                let entry = Entry(
+                    token: token,
+                    fallbackProbeTimer: fallbackProbeTimer,
+                    beforeReap: beforeReap,
+                    completion: completion
+                )
+                entries[pid] = entry
+            #endif
 
             fallbackProbeTimer.schedule(
                 deadline: .now() + Self.fallbackProbeInterval,
                 repeating: Self.fallbackProbeInterval,
-                leeway: .milliseconds(100)
+                leeway: .milliseconds(10)
             )
             fallbackProbeTimer.setEventHandler { [weak self] in
                 self?.probeWithoutBlocking(pid: pid, token: token)
@@ -174,24 +209,20 @@ private final class ChildStatusReaperRegistry: @unchecked Sendable {
     private func reap(pid: pid_t, token: UUID, mode: ReapMode) {
         guard let entry = entries[pid], entry.token == token else { return }
 
-        while true {
-            var info = siginfo_t()
-            let probeResult = Darwin.waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT)
-            if probeResult == 0 {
-                guard info.si_pid == pid else { return }
-                break
-            }
-            if errno == EINTR {
-                continue
-            }
-            if errno == ECHILD {
+        var probeErrno: Int32 = 0
+        let probeResult = rpce_waitid_probe_exited(Int64(pid), &probeErrno)
+        if probeResult == 0 {
+            return
+        }
+        if probeResult < 0 {
+            if probeErrno == ECHILD {
                 complete(pid: pid, token: token, result: .failure(.childOwnershipLost(pid: pid)))
                 return
             }
             complete(
                 pid: pid,
                 token: token,
-                result: .failure(.waitFailed(String(cString: strerror(errno))))
+                result: .failure(.waitFailed(String(cString: strerror(probeErrno))))
             )
             return
         }
@@ -246,7 +277,9 @@ private final class ChildStatusReaperRegistry: @unchecked Sendable {
         entry.completion(result)
         guard entries[pid]?.token == token else { return }
         entries.removeValue(forKey: pid)
-        entry.source.cancel()
+        #if canImport(Darwin)
+            entry.source.cancel()
+        #endif
         entry.fallbackProbeTimer.cancel()
     }
 }
@@ -591,23 +624,15 @@ package enum ProcessTermination {
     /// sole reaper. ECHILD also closes PID signaling because the child status
     /// has already been consumed by an observer or ownership was lost.
     package static func childIsTerminalOrAlreadyReaped(_ pid: pid_t) -> Bool {
-        while true {
-            var info = siginfo_t()
-            let result = Darwin.waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT)
-            if result == 0 {
-                guard info.si_pid == pid else { return false }
-                switch info.si_code {
-                case CLD_EXITED, CLD_KILLED, CLD_DUMPED:
-                    return true
-                default:
-                    return false
-                }
-            }
-            if errno == EINTR {
-                continue
-            }
-            return errno == ECHILD
+        var probeErrno: Int32 = 0
+        let result = rpce_waitid_probe_exited(Int64(pid), &probeErrno)
+        if result == 1 {
+            return true
         }
+        if result == 0 {
+            return false
+        }
+        return probeErrno == ECHILD
     }
 
     /// Async convenience wrapper over the callback-based sole-reaper primitive.

@@ -98,6 +98,34 @@ public enum PlatformFileIO {
         #endif
     }
 
+    public static func openLockFile(at url: URL) throws -> rpce_file_handle_t {
+        let path = PlatformPath.fileSystemPath(from: url)
+        var handle = rpce_file_handle_t(raw: -1)
+        let rc = path.withCString { cPath in
+            rpce_open_lock_file(cPath, &handle)
+        }
+        guard rc == 0 else {
+            throw PlatformFileIOError.osError(operation: "openLockFile", code: rc)
+        }
+        return handle
+    }
+
+    public static func closeHandle(_ handle: rpce_file_handle_t) {
+        _ = rpce_close_file_handle(handle)
+    }
+
+    public static func withExclusiveLock<T>(
+        at lockURL: URL,
+        nonBlocking: Bool = true,
+        _ operation: () throws -> T
+    ) throws -> T {
+        let handle = try openLockFile(at: lockURL)
+        defer { closeHandle(handle) }
+        try lock(handle: handle, exclusive: true, nonBlocking: nonBlocking)
+        defer { try? unlock(handle: handle) }
+        return try operation()
+    }
+
     public static func lock(handle: rpce_file_handle_t, exclusive: Bool, nonBlocking: Bool) throws {
         let rc = rpce_file_lock(handle, exclusive, nonBlocking)
         if rc == 0 { return }

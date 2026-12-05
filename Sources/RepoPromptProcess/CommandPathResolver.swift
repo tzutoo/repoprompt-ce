@@ -1,5 +1,10 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptPlatform
 
 #if DEBUG
     private var commandPathResolverDebugLoggingEnabled = false
@@ -139,12 +144,12 @@ package enum CommandPathResolver {
             }
         }
         if let pathValue = environment["PATH"], !pathValue.isEmpty {
-            for component in pathValue.split(separator: ":") {
+            for component in PlatformEnvironment.splitPathVariable(pathValue) {
                 append(path: String(component))
             }
         }
         for rawPath in additionalPaths {
-            for component in rawPath.split(separator: ":") {
+            for component in PlatformEnvironment.splitPathVariable(rawPath) {
                 append(path: String(component))
             }
         }

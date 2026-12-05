@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptPlatform
 
 // SEARCH-HELPER: FileHandleChunkChannel, AsyncStream, chunk ordering, readabilityHandler, backpressure
 /// Provides an ordered, single-consumer async stream of `Data` chunks from a `FileHandle`.
@@ -16,8 +17,7 @@ import Foundation
 /// - Tests:     RepoPromptTests/Process/ProcessCoreTests.swift
 package final class FileHandleChunkChannel: @unchecked Sendable {
     package let stream: AsyncStream<Data>
-    private let continuation: AsyncStream<Data>.Continuation
-    private var lock = os_unfair_lock()
+    private let continuationLock: PlatformLockedState<AsyncStream<Data>.Continuation>
 
     package init(bufferingPolicy: AsyncStream<Data>.Continuation.BufferingPolicy = .unbounded) {
         var captured: AsyncStream<Data>.Continuation?
@@ -27,20 +27,20 @@ package final class FileHandleChunkChannel: @unchecked Sendable {
         guard let captured else {
             fatalError("FileHandleChunkChannel: failed to capture AsyncStream continuation")
         }
-        continuation = captured
+        continuationLock = PlatformLockedState(initialState: captured)
     }
 
     /// Enqueue a data chunk. Safe to call from any thread (including `readabilityHandler` dispatch queues).
     package func yield(_ data: Data) {
-        os_unfair_lock_lock(&lock)
-        _ = continuation.yield(data)
-        os_unfair_lock_unlock(&lock)
+        continuationLock.withLock { continuation in
+            _ = continuation.yield(data)
+        }
     }
 
     /// Signal that no more chunks will be produced (e.g. EOF or shutdown).
     package func finish() {
-        os_unfair_lock_lock(&lock)
-        continuation.finish()
-        os_unfair_lock_unlock(&lock)
+        continuationLock.withLock { continuation in
+            continuation.finish()
+        }
     }
 }

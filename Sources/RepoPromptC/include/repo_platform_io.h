@@ -24,6 +24,13 @@ int rpce_rename_exclusive(int from_dir_fd, const char *from_name, int to_dir_fd,
 // Returns 0 on success, or POSIX/OS error code on failure.
 int rpce_rename_atomic_path(const char *from_path, const char *to_path);
 
+// Open or create a private sidecar lock file handle (0600 on POSIX; SHARE_READ|WRITE|DELETE on Windows).
+// Returns 0 on success with *out_handle populated, or an OS/POSIX error code on failure.
+int rpce_open_lock_file(const char *path, rpce_file_handle_t *out_handle);
+
+// Close a native file handle opened by rpce_open_lock_file.
+int rpce_close_file_handle(rpce_file_handle_t handle);
+
 // Advisory file lock on a native handle (supports exclusive & shared, blocking & non-blocking).
 // Returns 0 on success, or POSIX error code (EWOULDBLOCK on contention).
 int rpce_file_lock(rpce_file_handle_t handle, bool exclusive, bool non_blocking);
