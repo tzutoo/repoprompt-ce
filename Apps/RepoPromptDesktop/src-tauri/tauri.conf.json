@@ -15,9 +15,12 @@
         "title": "RepoPrompt CE",
         "width": 1360,
         "height": 880,
-        "minWidth": 960,
-        "minHeight": 640,
-        "resizable": true
+        "minWidth": 948,
+        "minHeight": 600,
+        "resizable": true,
+        "decorations": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
       }
     ],
     "security": {

@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import { create } from 'zustand';
 import {
   DaemonAgentSessionDetail,
@@ -13,8 +14,385 @@ import {
   DaemonVCSStatusResponse,
   DaemonWorkspaceSummary,
 } from '../protocol/daemonClient';
+import { FontScalePreset } from '../theme/layoutSizing';
+import { WorkspaceColorId, normalizeWorkspaceColorId } from '../theme/workspaceColors';
+
+export type RootRoute = 'workspaceEntry' | 'main';
+export type EntrySubTab = 'landing' | 'onboarding';
+export type AppearanceMode = 'system' | 'light' | 'dark';
+export type ContextDrawerTab = 'selections' | 'prompt' | 'builder';
+export type SidebarTab = 'all' | 'active' | 'pinned' | 'overseers';
+export type ActiveModal = null | 'navigationHUD' | 'mcpStatus' | 'settings';
+export type SubagentPermissionPolicy = 'inherit' | 'mcpOnly' | 'readOnly';
+
+export interface RecentWorkspaceEntry {
+  id: string;
+  name: string;
+  rootPaths: string[];
+  colorId: WorkspaceColorId | null;
+  lastOpenedISO: string;
+}
+
+export interface SessionGroup {
+  id: string;
+  name: string;
+  collapsed: boolean;
+  sessionIds: string[];
+}
+
+export interface SessionMetaOverlay {
+  createdAtISO?: string;
+  updatedAtISO?: string;
+  parentSessionId?: string | null;
+  worktreeLabel?: string | null;
+  mergeAttention?: 'conflicted' | 'awaitingApproval' | 'awaitingCommit' | null;
+  mergeTargetBranch?: string | null;
+  unseenCompleted?: boolean;
+  awaitingApproval?: boolean;
+  creatorSessionId?: string | null;
+}
+
+export interface ProviderPermissionOption {
+  id: string;
+  label: string;
+  description: string;
+  elevated?: boolean;
+}
+
+export interface ProviderModelOption {
+  id: string;
+  displayName: string;
+  thoughtLevel?: string;
+}
+
+export interface ProviderCatalogEntry {
+  id: string;
+  displayName: string;
+  shortBadge: string;
+  kind: 'rpc' | 'acp' | 'cli' | 'http';
+  available: boolean;
+  statusDetail: string;
+  defaultPermission: string;
+  permissionOptions: ProviderPermissionOption[];
+  models: ProviderModelOption[];
+  supportsThinkingLevel?: boolean;
+  supportsSteer?: boolean;
+  supportsCompact?: boolean;
+}
+
+export interface CodeMapIndexState {
+  status: 'idle' | 'indexing' | 'paused' | 'ready' | 'error';
+  progress: number;
+  indexedFiles: number;
+  totalFiles: number;
+  errorMessage: string | null;
+}
+
+export interface MCPConnectedClient {
+  id: string;
+  name: string;
+  pid: number;
+  workspace: string | null;
+  lastSeenISO: string;
+}
+
+export interface MCPLiveEvent {
+  id: string;
+  timestampISO: string;
+  kind: 'server' | 'client' | 'tool' | 'approval';
+  source: string;
+  message: string;
+}
+
+export interface MCPStatusState {
+  running: boolean;
+  endpoint: string | null;
+  clients: MCPConnectedClient[];
+}
+
+export interface OracleModelPreset {
+  id: string;
+  name: string;
+  provider: string;
+  model: string;
+}
+
+export const DEFAULT_ORACLE_MODEL_PRESETS: readonly OracleModelPreset[] = [
+  { id: 'architect-opus', name: 'Architect · Opus', provider: 'Anthropic', model: 'claude-opus-4-6' },
+  { id: 'fast-review-sonnet', name: 'Fast Review · Sonnet', provider: 'Anthropic', model: 'claude-sonnet-4-6' },
+  { id: 'long-context-gemini', name: 'Long Context · Gemini', provider: 'Google Gemini', model: 'gemini-2.5-pro' },
+  { id: 'local-private-qwen', name: 'Local Private · Qwen', provider: 'Ollama', model: 'qwen3-coder:32b' },
+];
+
+export const DEFAULT_MCP_ENABLED_TOOLS_COUNT = 11;
+
+export type NavigationHudScope = 'window' | 'all';
+
+export const PROVIDER_DEFAULT_PERMISSIONS: Record<string, string> = {
+  pi: 'mcpOnly',
+  antigravity: 'autoEdit',
+  codex: 'onRequest',
+  claude: 'default',
+  opencode: 'default',
+  devin: 'default',
+  'grok-build': 'default',
+  cursor: 'default',
+};
+
+export const CANONICAL_AGENT_PROVIDERS: readonly ProviderCatalogEntry[] = [
+  {
+    id: 'pi',
+    displayName: 'Pi Agent',
+    shortBadge: 'Pi',
+    kind: 'rpc',
+    available: false,
+    statusDetail: 'Requires pi binary (--mode rpc) in daemon v2',
+    defaultPermission: 'mcpOnly',
+    supportsThinkingLevel: true,
+    supportsSteer: true,
+    supportsCompact: true,
+    permissionOptions: [
+      { id: 'mcpOnly', label: 'MCP Only', description: 'Fail-closed default (--no-builtin-tools + PiApprovalGate)' },
+      { id: 'readOnly', label: 'Read Only', description: 'Read workspace tools with PiApprovalGate on mutations' },
+      { id: 'fullAccess', label: 'Full Access', description: 'Unrestricted built-in bash/edit/write tools', elevated: true },
+    ],
+    models: [
+      { id: 'pi/auto', displayName: 'Pi Default (Discovered)' },
+      { id: 'anthropic/claude-sonnet-4-5', displayName: 'Claude Sonnet 4.5 (via Pi)' },
+      { id: 'openai/gpt-5', displayName: 'GPT-5 (via Pi)' },
+    ],
+  },
+  {
+    id: 'antigravity',
+    displayName: 'Google Antigravity',
+    shortBadge: 'Antigravity',
+    kind: 'acp',
+    available: false,
+    statusDetail: 'Requires agy acp binary & sign-in in daemon v2',
+    defaultPermission: 'autoEdit',
+    supportsThinkingLevel: true,
+    supportsSteer: true,
+    permissionOptions: [
+      { id: 'default', label: 'Default', description: 'Strict one-time ACP approval for edits and shell commands' },
+      { id: 'autoEdit', label: 'Auto Edit', description: 'Fail-closed default: auto-accept edits, approve commands' },
+      { id: 'yolo', label: 'Yolo', description: 'Full access (--dangerously-skip-permissions); revoking stops session', elevated: true },
+    ],
+    models: [
+      { id: 'gemini-2.5-pro-high', displayName: 'Gemini 2.5 Pro · High', thoughtLevel: 'high' },
+      { id: 'gemini-2.5-pro-medium', displayName: 'Gemini 2.5 Pro · Medium', thoughtLevel: 'medium' },
+      { id: 'claude-sonnet-4-5-thinking', displayName: 'Claude Sonnet 4.5 · Thinking', thoughtLevel: 'high' },
+    ],
+  },
+  {
+    id: 'codex',
+    displayName: 'Codex',
+    shortBadge: 'Codex',
+    kind: 'cli',
+    available: false,
+    statusDetail: 'Checking codex CLI via daemon',
+    defaultPermission: 'onRequest',
+    supportsThinkingLevel: true,
+    permissionOptions: [
+      { id: 'readOnly', label: 'Read Only', description: 'Read-only sandbox, approval required for edits' },
+      { id: 'onRequest', label: 'On Request', description: 'Workspace-write sandbox with approval prompts' },
+      { id: 'fullAccess', label: 'Full Access', description: 'Danger full-access sandbox without prompts', elevated: true },
+    ],
+    models: [
+      { id: 'gpt-5.3-codex', displayName: 'GPT-5.3 Codex' },
+      { id: 'gpt-5.2-codex', displayName: 'GPT-5.2 Codex' },
+    ],
+  },
+  {
+    id: 'claude',
+    displayName: 'Claude Code',
+    shortBadge: 'Claude',
+    kind: 'cli',
+    available: false,
+    statusDetail: 'Checking claude CLI via daemon',
+    defaultPermission: 'default',
+    supportsThinkingLevel: true,
+    permissionOptions: [
+      { id: 'default', label: 'Default', description: 'Approve edits and bash commands interactively' },
+      { id: 'acceptEdits', label: 'Accept Edits', description: 'Auto-approve file edits, prompt for commands' },
+      { id: 'bypassPermissions', label: 'Bypass', description: 'Skip interactive permission checks', elevated: true },
+    ],
+    models: [
+      { id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6' },
+      { id: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6' },
+    ],
+  },
+  {
+    id: 'opencode',
+    displayName: 'OpenCode',
+    shortBadge: 'OpenCode',
+    kind: 'acp',
+    available: false,
+    statusDetail: 'Checking opencode ACP binary',
+    defaultPermission: 'default',
+    permissionOptions: [
+      { id: 'default', label: 'Default', description: 'Prompt before mutations' },
+      { id: 'autoEdit', label: 'Auto Edit', description: 'Auto-approve file edits' },
+    ],
+    models: [{ id: 'opencode/default', displayName: 'OpenCode Default' }],
+  },
+  {
+    id: 'devin',
+    displayName: 'Devin',
+    shortBadge: 'Devin',
+    kind: 'acp',
+    available: false,
+    statusDetail: 'Checking devin ACP binary',
+    defaultPermission: 'default',
+    permissionOptions: [
+      { id: 'default', label: 'Default', description: 'Standard ACP permission gating' },
+      { id: 'autoEdit', label: 'Auto Edit', description: 'Auto-approve file edits' },
+    ],
+    models: [{ id: 'devin/default', displayName: 'Devin Default' }],
+  },
+  {
+    id: 'grok-build',
+    displayName: 'Grok Build',
+    shortBadge: 'Grok',
+    kind: 'acp',
+    available: false,
+    statusDetail: 'Checking grok ACP binary',
+    defaultPermission: 'default',
+    permissionOptions: [
+      { id: 'default', label: 'Default', description: 'Standard ACP permission gating' },
+      { id: 'autoEdit', label: 'Auto Edit', description: 'Auto-approve file edits' },
+    ],
+    models: [{ id: 'grok-code-fast-1', displayName: 'Grok Code Fast' }],
+  },
+  {
+    id: 'cursor',
+    displayName: 'Cursor Agent',
+    shortBadge: 'Cursor',
+    kind: 'acp',
+    available: false,
+    statusDetail: 'Checking cursor-agent ACP binary',
+    defaultPermission: 'default',
+    permissionOptions: [
+      { id: 'default', label: 'Default', description: 'Prompt before shell/edit operations' },
+      { id: 'autoEdit', label: 'Auto Edit', description: 'Auto-approve workspace edits' },
+    ],
+    models: [{ id: 'cursor/auto', displayName: 'Cursor Auto' }],
+  },
+];
+
+const STORAGE_KEYS = {
+  recentWorkspaces: 'rpce.desktop.recentWorkspaces.v1',
+  workspaceColors: 'rpce.desktop.workspaceColors.v1',
+  appearanceMode: 'rpce.desktop.appearanceMode.v1',
+  fontScale: 'rpce.desktop.fontScale.v1',
+  sidebarTab: 'rpce.desktop.sidebarTab.v1',
+  providerPermissions: 'rpce.desktop.providerPermissions.v1',
+  subagentPermissionPolicy: 'rpce.desktop.subagentPermissionPolicy.v1',
+  useNativeTitlebar: 'rpce.desktop.useNativeTitlebar.v1',
+  mcpAutoStart: 'rpce.desktop.mcpAutoStart.v1',
+  mcpUseModelPresets: 'rpce.desktop.mcpUseModelPresets.v1',
+  mcpOraclePresetId: 'rpce.desktop.mcpOraclePresetId.v1',
+  mcpFallbackOracleModel: 'rpce.desktop.mcpFallbackOracleModel.v1',
+} as const;
+
+export interface UiSyncPatch {
+  appearanceMode?: AppearanceMode;
+  fontScale?: FontScalePreset;
+  useNativeTitlebar?: boolean;
+  providerPermissions?: Record<string, string>;
+  subagentPermissionPolicy?: SubagentPermissionPolicy;
+  workspaceColorId?: WorkspaceColorId | null;
+  workspaceColorsByPath?: Record<string, WorkspaceColorId>;
+  recentWorkspaces?: RecentWorkspaceEntry[];
+  settings?: DaemonSettingsSnapshot;
+  credentials?: DaemonCredentialStatus[];
+  activeProviderId?: string;
+  activeModelId?: string;
+  mcpRunning?: boolean;
+  mcpAutoStart?: boolean;
+  mcpUseModelPresets?: boolean;
+  mcpOraclePresetId?: string;
+  mcpFallbackOracleModel?: string;
+}
+
+export interface UiSyncMessage {
+  senderId: string;
+  patch: UiSyncPatch;
+}
+
+export const UI_SYNC_SENDER_ID = `win-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+function broadcastUiSync(patch: UiSyncPatch): void {
+  if (!isTauriRuntime()) return;
+  const payload: UiSyncMessage = {
+    senderId: UI_SYNC_SENDER_ID,
+    patch,
+  };
+  void invoke('broadcast_ui_sync', { payload }).catch(() => {
+    // Ignore sync broadcast failures when running outside Tauri or during window teardown.
+  });
+}
+
+function readStorageJSON<T>(key: string, fallback: T): T {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return fallback;
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStorageJSON<T>(key: string, value: T): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota or SSR/test restrictions.
+  }
+}
+
+function readStorageString<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return fallback;
+    const raw = window.localStorage.getItem(key);
+    if (raw && (allowed as readonly string[]).includes(raw)) {
+      return raw as T;
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStorageString(key: string, value: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage quota or SSR/test restrictions.
+  }
+}
+
+export function basenameOfPath(path: string): string {
+  const cleaned = path.replace(/[\\/]+$/, '');
+  const idx = Math.max(cleaned.lastIndexOf('/'), cleaned.lastIndexOf('\\'));
+  return idx >= 0 ? cleaned.slice(idx + 1) || cleaned : cleaned || 'Workspace';
+}
+
+export function getProviderBadge(providerId: string): string {
+  const normalized = providerId.toLowerCase();
+  const known = CANONICAL_AGENT_PROVIDERS.find((p) => p.id === normalized);
+  if (known) return known.shortBadge;
+  return providerId.slice(0, 12);
+}
 
 export interface WorkbenchState {
+  // ---- Existing v1 state (preserved 100% for compatibility) ----
   client: DaemonClient;
   connected: boolean;
   error: string | null;
@@ -37,6 +415,54 @@ export interface WorkbenchState {
   settings: DaemonSettingsSnapshot;
   credentials: DaemonCredentialStatus[];
 
+  // ---- UI-1..UI-4 Parity State ----
+  rootRoute: RootRoute;
+  entrySubTab: EntrySubTab;
+  recentWorkspaces: RecentWorkspaceEntry[];
+  appearanceMode: AppearanceMode;
+  fontScale: FontScalePreset;
+  sidebarOpen: boolean;
+  sidebarWidth: number;
+  contextDrawerOpen: boolean;
+  contextDrawerWidth: number;
+  contextDrawerTab: ContextDrawerTab;
+  workspaceColorId: WorkspaceColorId | null;
+  workspaceColorsByPath: Record<string, WorkspaceColorId>;
+  extraRootPaths: string[];
+  sidebarTab: SidebarTab;
+  sidebarSearch: string;
+  pinnedSessionIds: string[];
+  stashedSessionIds: string[];
+  stashedSectionExpanded: boolean;
+  sessionGroups: SessionGroup[];
+  customSessionTitles: Record<string, string>;
+  sessionMeta: Record<string, SessionMetaOverlay>;
+  deletedSessionIds: string[];
+  selectedSessionIds: string[];
+  collapsedGroupIds: string[];
+  activeProviderId: string;
+  activeModelId: string;
+  providerPermissions: Record<string, string>;
+  subagentPermissionPolicy: SubagentPermissionPolicy;
+  codeMapState: CodeMapIndexState;
+  mcpState: MCPStatusState;
+  mcpEvents: MCPLiveEvent[];
+  mcpAutoStart: boolean;
+  mcpUseModelPresets: boolean;
+  mcpOraclePresetId: string;
+  mcpFallbackOracleModel: string;
+  mcpEnabledToolsCount: number;
+  activeModal: ActiveModal;
+  navigationHudScope: NavigationHudScope;
+  settingsInitialTab: string;
+  useNativeTitlebar: boolean;
+  oraclePopoverOpen: boolean;
+  monitorPopoverOpen: boolean;
+  composerFocusNonce: number;
+  renameTitleNonce: number;
+  titleCopiedNotice: string | null;
+
+  // ---- Existing v1 actions ----
   setClient: (client: DaemonClient) => void;
   connect: () => Promise<void>;
   openWorkspace: (path: string) => Promise<void>;
@@ -57,9 +483,122 @@ export interface WorkbenchState {
   updateSettings: (patch: Partial<DaemonSettingsSnapshot>) => Promise<void>;
   setCredential: (id: string, value: string) => Promise<void>;
   deleteCredential: (id: string) => Promise<void>;
+
+  // ---- UI-1..UI-4 Parity Actions ----
+  setRootRoute: (route: RootRoute) => void;
+  setEntrySubTab: (tab: EntrySubTab) => void;
+  exitWorkspace: () => void;
+  removeRecentWorkspace: (id: string) => void;
+  setAppearanceMode: (mode: AppearanceMode) => void;
+  setFontScale: (scale: FontScalePreset) => void;
+  toggleSidebar: () => void;
+  setSidebarOpen: (open: boolean) => void;
+  setSidebarWidth: (width: number) => void;
+  toggleContextDrawer: () => void;
+  setContextDrawerOpen: (open: boolean) => void;
+  setContextDrawerWidth: (width: number) => void;
+  setContextDrawerTab: (tab: ContextDrawerTab) => void;
+  setWorkspaceColor: (colorId: WorkspaceColorId | null) => void;
+  addExtraRootPath: (path: string) => void;
+  removeExtraRootPath: (path: string) => void;
+  moveRootPath: (path: string, direction: 'up' | 'down') => void;
+  setSidebarTab: (tab: SidebarTab) => void;
+  setSidebarSearch: (query: string) => void;
+  pinSession: (sessionId: string, pinned?: boolean) => void;
+  stashSession: (sessionId: string) => void;
+  unstashSession: (sessionId: string) => void;
+  reopenLastStashed: () => void;
+  renameSession: (sessionId: string, title: string) => void;
+  deleteSession: (sessionId: string) => void;
+  deleteSessions: (sessionIds: string[]) => void;
+  handoffSession: (sessionId: string) => Promise<void>;
+  createGroup: (name: string, initialSessionIds?: string[]) => string;
+  renameGroup: (groupId: string, name: string) => void;
+  deleteGroup: (groupId: string) => void;
+  toggleGroupCollapsed: (groupId: string) => void;
+  collapseAllGroups: () => void;
+  expandAllGroups: () => void;
+  moveSessionToGroup: (sessionId: string, groupId: string | null) => void;
+  toggleStashedSection: () => void;
+  toggleSelectSession: (sessionId: string, multi?: boolean) => void;
+  clearSelectedSessions: () => void;
+  setActiveProvider: (providerId: string, modelId?: string) => void;
+  setProviderPermission: (providerId: string, level: string) => void;
+  setSubagentPermissionPolicy: (policy: SubagentPermissionPolicy) => void;
+  resetAllPermissions: () => void;
+  toggleCodeMapPause: () => void;
+  retryCodeMapIndex: () => void;
+  toggleMcpRunning: () => void;
+  setMcpRunning: (running: boolean) => void;
+  setMcpAutoStart: (enabled: boolean) => void;
+  setMcpUseModelPresets: (enabled: boolean) => void;
+  setMcpOraclePresetId: (presetId: string) => void;
+  setMcpFallbackOracleModel: (modelKey: string) => void;
+  appendMcpEvent: (event: Omit<MCPLiveEvent, 'id' | 'timestampISO'>) => void;
+  openModal: (modal: Exclude<ActiveModal, null>, settingsTab?: string) => void;
+  closeModal: () => void;
+  applyUiSyncPatch: (message: UiSyncMessage) => void;
+  setNavigationHudScope: (scope: NavigationHudScope) => void;
+  setUseNativeTitlebar: (enabled: boolean) => void;
+  setOraclePopoverOpen: (open: boolean) => void;
+  setMonitorPopoverOpen: (open: boolean) => void;
+  focusComposer: () => void;
+  triggerRenameTitle: () => void;
+  showTitleCopiedNotice: (notice: string | null) => void;
+  clearError: () => void;
+  getMergedProviders: () => ProviderCatalogEntry[];
+  getEffectiveSessionTitle: (session: DaemonAgentSessionSummary) => string;
+  getAllRootPaths: () => string[];
 }
 
+const initialRecentWorkspaces = readStorageJSON<RecentWorkspaceEntry[]>(
+  STORAGE_KEYS.recentWorkspaces,
+  [],
+);
+const initialWorkspaceColors = readStorageJSON<Record<string, WorkspaceColorId>>(
+  STORAGE_KEYS.workspaceColors,
+  {},
+);
+const initialAppearance = readStorageString<AppearanceMode>(
+  STORAGE_KEYS.appearanceMode,
+  ['system', 'light', 'dark'],
+  'system',
+);
+const initialFontScale = readStorageString<FontScalePreset>(
+  STORAGE_KEYS.fontScale,
+  ['normal', 'large', 'extraLarge'],
+  'normal',
+);
+const initialSidebarTab = readStorageString<SidebarTab>(
+  STORAGE_KEYS.sidebarTab,
+  ['all', 'active', 'pinned', 'overseers'],
+  'all',
+);
+const initialProviderPermissions = {
+  ...PROVIDER_DEFAULT_PERMISSIONS,
+  ...readStorageJSON<Record<string, string>>(STORAGE_KEYS.providerPermissions, {}),
+};
+const initialSubagentPermissionPolicy = readStorageString<SubagentPermissionPolicy>(
+  STORAGE_KEYS.subagentPermissionPolicy,
+  ['inherit', 'mcpOnly', 'readOnly'],
+  'mcpOnly',
+);
+const initialUseNativeTitlebar = readStorageJSON<boolean>(STORAGE_KEYS.useNativeTitlebar, false);
+const initialMcpAutoStart = readStorageJSON<boolean>(STORAGE_KEYS.mcpAutoStart, true);
+const initialMcpUseModelPresets = readStorageJSON<boolean>(STORAGE_KEYS.mcpUseModelPresets, true);
+const initialMcpOraclePresetId = readStorageJSON<string>(
+  STORAGE_KEYS.mcpOraclePresetId,
+  DEFAULT_ORACLE_MODEL_PRESETS[0].id,
+);
+const initialMcpFallbackOracleModel = readStorageJSON<string>(
+  STORAGE_KEYS.mcpFallbackOracleModel,
+  'anthropic::claude-sonnet-4-6',
+);
+
+let copiedNoticeTimeout: ReturnType<typeof setTimeout> | null = null;
+
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
+  // ---- Existing v1 state ----
   client: new DaemonClient(),
   connected: false,
   error: null,
@@ -86,12 +625,94 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
   credentials: [],
 
+  // ---- UI-1..UI-4 parity state ----
+  rootRoute: 'workspaceEntry',
+  entrySubTab: 'landing',
+  recentWorkspaces: initialRecentWorkspaces,
+  appearanceMode: initialAppearance,
+  fontScale: initialFontScale,
+  sidebarOpen: true,
+  sidebarWidth: 340,
+  contextDrawerOpen: false,
+  contextDrawerWidth: 460,
+  contextDrawerTab: 'selections',
+  workspaceColorId: null,
+  workspaceColorsByPath: initialWorkspaceColors,
+  extraRootPaths: [],
+  sidebarTab: initialSidebarTab,
+  sidebarSearch: '',
+  pinnedSessionIds: [],
+  stashedSessionIds: [],
+  stashedSectionExpanded: false,
+  sessionGroups: [],
+  customSessionTitles: {},
+  sessionMeta: {},
+  deletedSessionIds: [],
+  selectedSessionIds: [],
+  collapsedGroupIds: [],
+  activeProviderId: 'pi',
+  activeModelId: 'pi/auto',
+  providerPermissions: initialProviderPermissions,
+  subagentPermissionPolicy: initialSubagentPermissionPolicy,
+  codeMapState: {
+    status: 'idle',
+    progress: 0,
+    indexedFiles: 0,
+    totalFiles: 0,
+    errorMessage: null,
+  },
+  mcpState: {
+    running: true,
+    endpoint: null,
+    clients: [],
+  },
+  mcpEvents: [],
+  mcpAutoStart: initialMcpAutoStart,
+  mcpUseModelPresets: initialMcpUseModelPresets,
+  mcpOraclePresetId: initialMcpOraclePresetId,
+  mcpFallbackOracleModel: initialMcpFallbackOracleModel,
+  mcpEnabledToolsCount: DEFAULT_MCP_ENABLED_TOOLS_COUNT,
+  activeModal: null,
+  navigationHudScope: 'window',
+  settingsInitialTab: 'overview',
+  useNativeTitlebar: initialUseNativeTitlebar,
+  oraclePopoverOpen: false,
+  monitorPopoverOpen: false,
+  composerFocusNonce: 0,
+  renameTitleNonce: 0,
+  titleCopiedNotice: null,
+
+  // ---- Existing v1 actions ----
   setClient: (client) => set({ client }),
 
   connect: async () => {
     try {
       const hello = await get().client.hello();
-      set({ connected: true, hello, error: null });
+      const firstAvailable = hello.providers.find((p) => p.available);
+      set((state) => ({
+        connected: true,
+        hello,
+        error: null,
+        activeProviderId:
+          firstAvailable && !hello.providers.some((p) => p.id === state.activeProviderId && p.available)
+            ? firstAvailable.id
+            : state.activeProviderId,
+        mcpState: {
+          ...state.mcpState,
+          running: true,
+          endpoint: `repoprompt-mcp (${hello.platform} • PID ${hello.pid})`,
+        },
+        mcpEvents: [
+          {
+            id: `mcp-evt-${Date.now()}`,
+            timestampISO: new Date().toISOString(),
+            kind: 'server' as const,
+            source: 'daemon',
+            message: `Connected to repoprompt-mcp v${hello.daemonBuildVersion} (PID ${hello.pid})`,
+          },
+          ...state.mcpEvents,
+        ].slice(0, 50),
+      }));
       await get().refreshAgentAndSettings();
     } catch (err) {
       set({ connected: false, error: err instanceof Error ? err.message : String(err) });
@@ -106,6 +727,24 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         client.getTree(),
         client.vcsStatus(),
       ]);
+
+      const primaryPath = workspace.rootPaths[0] ?? path;
+      const storedColor = normalizeWorkspaceColorId(get().workspaceColorsByPath[primaryPath]);
+      const fileCount = entries.filter((e) => !e.isDirectory).length;
+
+      const nextRecentEntry: RecentWorkspaceEntry = {
+        id: primaryPath,
+        name: workspace.name || basenameOfPath(primaryPath),
+        rootPaths: workspace.rootPaths.length > 0 ? workspace.rootPaths : [primaryPath],
+        colorId: storedColor,
+        lastOpenedISO: new Date().toISOString(),
+      };
+      const nextRecents = [
+        nextRecentEntry,
+        ...get().recentWorkspaces.filter((r) => r.id !== nextRecentEntry.id),
+      ].slice(0, 12);
+      writeStorageJSON(STORAGE_KEYS.recentWorkspaces, nextRecents);
+
       set({
         workspace,
         tree: entries,
@@ -114,6 +753,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         activeFilePath: null,
         activeFileContent: '',
         searchMatches: [],
+        rootRoute: 'main',
+        workspaceColorId: storedColor,
+        extraRootPaths: [],
+        recentWorkspaces: nextRecents,
+        codeMapState: {
+          status: fileCount > 0 ? 'ready' : 'idle',
+          progress: fileCount > 0 ? 1 : 0,
+          indexedFiles: fileCount,
+          totalFiles: fileCount,
+          errorMessage: null,
+        },
         error: null,
       });
       await get().refreshExport();
@@ -207,8 +857,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         client.getSettings(),
         client.credentialsStatus(),
       ]);
+      const now = new Date().toISOString();
+      const prevMeta = get().sessionMeta;
+      const nextMeta: Record<string, SessionMetaOverlay> = { ...prevMeta };
+      for (const s of sessions) {
+        if (!nextMeta[s.id]) {
+          nextMeta[s.id] = { createdAtISO: now, updatedAtISO: now };
+        }
+      }
       set({
         agentSessions: sessions,
+        sessionMeta: nextMeta,
         overseerLinks: links,
         settings,
         exportFormat: settings.defaultExportFormat,
@@ -223,7 +882,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     try {
       const detail = await get().client.createAgentSession(providerId, title);
       const { sessions } = await get().client.listAgentSessions();
-      set({ agentSessions: sessions, activeAgentSession: detail, error: null });
+      const now = new Date().toISOString();
+      set((state) => ({
+        agentSessions: sessions,
+        activeAgentSession: detail,
+        activeProviderId: providerId,
+        sessionMeta: {
+          ...state.sessionMeta,
+          [detail.summary.id]: {
+            createdAtISO: now,
+            updatedAtISO: now,
+          },
+        },
+        error: null,
+      }));
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -232,7 +904,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   selectAgentSession: async (sessionId) => {
     try {
       const detail = await get().client.getAgentSession(sessionId);
-      set({ activeAgentSession: detail, error: null });
+      set((state) => ({
+        activeAgentSession: detail,
+        activeProviderId: detail.summary.providerId,
+        sessionMeta: {
+          ...state.sessionMeta,
+          [sessionId]: {
+            ...state.sessionMeta[sessionId],
+            unseenCompleted: false,
+          },
+        },
+        error: null,
+      }));
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -244,7 +927,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     try {
       const detail = await get().client.sendAgentMessage(active.summary.id, text);
       const { sessions } = await get().client.listAgentSessions();
-      set({ activeAgentSession: detail, agentSessions: sessions, error: null });
+      const now = new Date().toISOString();
+      set((state) => ({
+        activeAgentSession: detail,
+        agentSessions: sessions,
+        sessionMeta: {
+          ...state.sessionMeta,
+          [detail.summary.id]: {
+            ...state.sessionMeta[detail.summary.id],
+            updatedAtISO: now,
+          },
+        },
+        error: null,
+      }));
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -286,6 +981,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     try {
       const settings = await get().client.updateSettings(patch);
       set({ settings, exportFormat: settings.defaultExportFormat, error: null });
+      broadcastUiSync({ settings });
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -295,6 +991,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     try {
       const { credentials } = await get().client.setCredential(id, value);
       set({ credentials, error: null });
+      broadcastUiSync({ credentials });
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -304,8 +1001,633 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     try {
       const { credentials } = await get().client.deleteCredential(id);
       set({ credentials, error: null });
+      broadcastUiSync({ credentials });
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
     }
+  },
+
+  // ---- UI-1..UI-4 Parity Actions ----
+  setRootRoute: (route) => set({ rootRoute: route }),
+
+  setEntrySubTab: (tab) => set({ entrySubTab: tab }),
+
+  exitWorkspace: () =>
+    set({
+      rootRoute: 'workspaceEntry',
+      entrySubTab: 'landing',
+      contextDrawerOpen: false,
+      activeModal: null,
+      oraclePopoverOpen: false,
+      monitorPopoverOpen: false,
+    }),
+
+  removeRecentWorkspace: (id) => {
+    const next = get().recentWorkspaces.filter((w) => w.id !== id);
+    writeStorageJSON(STORAGE_KEYS.recentWorkspaces, next);
+    set({ recentWorkspaces: next });
+    broadcastUiSync({ recentWorkspaces: next });
+  },
+
+  setAppearanceMode: (mode) => {
+    writeStorageString(STORAGE_KEYS.appearanceMode, mode);
+    set({ appearanceMode: mode });
+    broadcastUiSync({ appearanceMode: mode });
+  },
+
+  setFontScale: (scale) => {
+    writeStorageString(STORAGE_KEYS.fontScale, scale);
+    set({ fontScale: scale });
+    broadcastUiSync({ fontScale: scale });
+  },
+
+  toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
+  setSidebarOpen: (open) => set({ sidebarOpen: open }),
+  setSidebarWidth: (width) => set({ sidebarWidth: width }),
+
+  toggleContextDrawer: () => set((state) => ({ contextDrawerOpen: !state.contextDrawerOpen })),
+  setContextDrawerOpen: (open) => set({ contextDrawerOpen: open }),
+  setContextDrawerWidth: (width) => set({ contextDrawerWidth: width }),
+  setContextDrawerTab: (tab) => set({ contextDrawerTab: tab }),
+
+  setWorkspaceColor: (colorId) => {
+    const ws = get().workspace;
+    const primaryPath = ws?.rootPaths[0];
+    const nextMap = { ...get().workspaceColorsByPath };
+    if (primaryPath) {
+      if (colorId) {
+        nextMap[primaryPath] = colorId;
+      } else {
+        delete nextMap[primaryPath];
+      }
+      writeStorageJSON(STORAGE_KEYS.workspaceColors, nextMap);
+    }
+    const nextRecents = primaryPath
+      ? get().recentWorkspaces.map((entry) =>
+          entry.id === primaryPath ? { ...entry, colorId } : entry,
+        )
+      : get().recentWorkspaces;
+    if (primaryPath) {
+      writeStorageJSON(STORAGE_KEYS.recentWorkspaces, nextRecents);
+    }
+    set({
+      workspaceColorId: colorId,
+      workspaceColorsByPath: nextMap,
+      recentWorkspaces: nextRecents,
+    });
+    broadcastUiSync({
+      workspaceColorId: colorId,
+      workspaceColorsByPath: nextMap,
+      recentWorkspaces: nextRecents,
+    });
+  },
+
+  addExtraRootPath: (path) => {
+    const trimmed = path.trim();
+    if (!trimmed) return;
+    const all = get().getAllRootPaths();
+    if (all.includes(trimmed)) return;
+    set((state) => ({ extraRootPaths: [...state.extraRootPaths, trimmed] }));
+  },
+
+  removeExtraRootPath: (path) => {
+    set((state) => ({
+      extraRootPaths: state.extraRootPaths.filter((p) => p !== path),
+    }));
+  },
+
+  moveRootPath: (path, direction) => {
+    set((state) => {
+      const idx = state.extraRootPaths.indexOf(path);
+      if (idx === -1) return state;
+      const target = direction === 'up' ? idx - 1 : idx + 1;
+      if (target < 0 || target >= state.extraRootPaths.length) return state;
+      const next = [...state.extraRootPaths];
+      [next[idx], next[target]] = [next[target], next[idx]];
+      return { extraRootPaths: next };
+    });
+  },
+
+  setSidebarTab: (tab) => {
+    writeStorageString(STORAGE_KEYS.sidebarTab, tab);
+    set({ sidebarTab: tab });
+  },
+
+  setSidebarSearch: (query) => set({ sidebarSearch: query }),
+
+  pinSession: (sessionId, pinned) => {
+    set((state) => {
+      const exists = state.pinnedSessionIds.includes(sessionId);
+      const shouldPin = pinned !== undefined ? pinned : !exists;
+      const pinnedSessionIds = shouldPin
+        ? exists
+          ? state.pinnedSessionIds
+          : [sessionId, ...state.pinnedSessionIds]
+        : state.pinnedSessionIds.filter((id) => id !== sessionId);
+      return { pinnedSessionIds };
+    });
+  },
+
+  stashSession: (sessionId) => {
+    set((state) => {
+      const stashedSessionIds = state.stashedSessionIds.includes(sessionId)
+        ? state.stashedSessionIds
+        : [sessionId, ...state.stashedSessionIds];
+      const activeIsStashed = state.activeAgentSession?.summary.id === sessionId;
+      return {
+        stashedSessionIds,
+        pinnedSessionIds: state.pinnedSessionIds.filter((id) => id !== sessionId),
+        selectedSessionIds: state.selectedSessionIds.filter((id) => id !== sessionId),
+        activeAgentSession: activeIsStashed ? null : state.activeAgentSession,
+      };
+    });
+  },
+
+  unstashSession: (sessionId) => {
+    set((state) => ({
+      stashedSessionIds: state.stashedSessionIds.filter((id) => id !== sessionId),
+    }));
+    void get().selectAgentSession(sessionId);
+  },
+
+  reopenLastStashed: () => {
+    const stashed = get().stashedSessionIds;
+    if (stashed.length === 0) return;
+    const [latest, ...rest] = stashed;
+    set({ stashedSessionIds: rest });
+    void get().selectAgentSession(latest);
+  },
+
+  renameSession: (sessionId, title) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    set((state) => ({
+      customSessionTitles: {
+        ...state.customSessionTitles,
+        [sessionId]: trimmed,
+      },
+    }));
+  },
+
+  deleteSession: (sessionId) => {
+    set((state) => ({
+      deletedSessionIds: state.deletedSessionIds.includes(sessionId)
+        ? state.deletedSessionIds
+        : [...state.deletedSessionIds, sessionId],
+      pinnedSessionIds: state.pinnedSessionIds.filter((id) => id !== sessionId),
+      stashedSessionIds: state.stashedSessionIds.filter((id) => id !== sessionId),
+      selectedSessionIds: state.selectedSessionIds.filter((id) => id !== sessionId),
+      sessionGroups: state.sessionGroups.map((g) => ({
+        ...g,
+        sessionIds: g.sessionIds.filter((id) => id !== sessionId),
+      })),
+      activeAgentSession:
+        state.activeAgentSession?.summary.id === sessionId ? null : state.activeAgentSession,
+    }));
+  },
+
+  deleteSessions: (sessionIds) => {
+    const toDelete = new Set(sessionIds);
+    set((state) => ({
+      deletedSessionIds: Array.from(new Set([...state.deletedSessionIds, ...sessionIds])),
+      pinnedSessionIds: state.pinnedSessionIds.filter((id) => !toDelete.has(id)),
+      stashedSessionIds: state.stashedSessionIds.filter((id) => !toDelete.has(id)),
+      selectedSessionIds: [],
+      sessionGroups: state.sessionGroups.map((g) => ({
+        ...g,
+        sessionIds: g.sessionIds.filter((id) => !toDelete.has(id)),
+      })),
+      activeAgentSession:
+        state.activeAgentSession && toDelete.has(state.activeAgentSession.summary.id)
+          ? null
+          : state.activeAgentSession,
+    }));
+  },
+
+  handoffSession: async (sessionId) => {
+    const source = get().agentSessions.find((s) => s.id === sessionId);
+    const providerId = source?.providerId ?? get().activeProviderId;
+    const baseTitle = source ? get().getEffectiveSessionTitle(source) : 'Session';
+    await get().createAgentSession(providerId, `${baseTitle} (Handoff)`);
+    const createdId = get().activeAgentSession?.summary.id;
+    if (createdId) {
+      set((state) => ({
+        sessionMeta: {
+          ...state.sessionMeta,
+          [createdId]: {
+            ...state.sessionMeta[createdId],
+            creatorSessionId: sessionId,
+          },
+        },
+      }));
+    }
+  },
+
+  createGroup: (name, initialSessionIds = []) => {
+    const id = `grp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const trimmed = name.trim() || 'New Group';
+    const initialSet = new Set(initialSessionIds);
+    set((state) => ({
+      sessionGroups: [
+        ...state.sessionGroups.map((g) => ({
+          ...g,
+          sessionIds: g.sessionIds.filter((sid) => !initialSet.has(sid)),
+        })),
+        { id, name: trimmed, collapsed: false, sessionIds: [...initialSessionIds] },
+      ],
+    }));
+    return id;
+  },
+
+  renameGroup: (groupId, name) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    set((state) => ({
+      sessionGroups: state.sessionGroups.map((g) =>
+        g.id === groupId ? { ...g, name: trimmed } : g,
+      ),
+    }));
+  },
+
+  deleteGroup: (groupId) => {
+    set((state) => ({
+      sessionGroups: state.sessionGroups.filter((g) => g.id !== groupId),
+      collapsedGroupIds: state.collapsedGroupIds.filter((id) => id !== groupId),
+    }));
+  },
+
+  toggleGroupCollapsed: (groupId) => {
+    set((state) => {
+      const exists = state.collapsedGroupIds.includes(groupId);
+      return {
+        collapsedGroupIds: exists
+          ? state.collapsedGroupIds.filter((id) => id !== groupId)
+          : [...state.collapsedGroupIds, groupId],
+        sessionGroups: state.sessionGroups.map((g) =>
+          g.id === groupId ? { ...g, collapsed: !g.collapsed } : g,
+        ),
+      };
+    });
+  },
+
+  collapseAllGroups: () => {
+    set((state) => {
+      const allBucketKeys = [
+        'bucket:today',
+        'bucket:yesterday',
+        'bucket:previous7Days',
+        'bucket:previous30Days',
+        'bucket:older',
+        ...state.sessionGroups.map((g) => g.id),
+      ];
+      return {
+        collapsedGroupIds: allBucketKeys,
+        sessionGroups: state.sessionGroups.map((g) => ({ ...g, collapsed: true })),
+        stashedSectionExpanded: false,
+      };
+    });
+  },
+
+  expandAllGroups: () => {
+    set((state) => ({
+      collapsedGroupIds: [],
+      sessionGroups: state.sessionGroups.map((g) => ({ ...g, collapsed: false })),
+    }));
+  },
+
+  moveSessionToGroup: (sessionId, groupId) => {
+    set((state) => ({
+      sessionGroups: state.sessionGroups.map((g) => {
+        const filtered = g.sessionIds.filter((id) => id !== sessionId);
+        if (g.id === groupId) {
+          return { ...g, sessionIds: [...filtered, sessionId] };
+        }
+        return { ...g, sessionIds: filtered };
+      }),
+    }));
+  },
+
+  toggleStashedSection: () =>
+    set((state) => ({ stashedSectionExpanded: !state.stashedSectionExpanded })),
+
+  toggleSelectSession: (sessionId, multi = true) => {
+    set((state) => {
+      if (!multi) {
+        return { selectedSessionIds: [sessionId] };
+      }
+      const exists = state.selectedSessionIds.includes(sessionId);
+      return {
+        selectedSessionIds: exists
+          ? state.selectedSessionIds.filter((id) => id !== sessionId)
+          : [...state.selectedSessionIds, sessionId],
+      };
+    });
+  },
+
+  clearSelectedSessions: () => set({ selectedSessionIds: [] }),
+
+  setActiveProvider: (providerId, modelId) => {
+    const merged = get().getMergedProviders();
+    const provider = merged.find((p) => p.id === providerId);
+    const resolvedModelId = modelId ?? provider?.models[0]?.id ?? `${providerId}/default`;
+    set({
+      activeProviderId: providerId,
+      activeModelId: resolvedModelId,
+    });
+    broadcastUiSync({
+      activeProviderId: providerId,
+      activeModelId: resolvedModelId,
+    });
+  },
+
+  setProviderPermission: (providerId, level) => {
+    const next = {
+      ...get().providerPermissions,
+      [providerId]: level,
+    };
+    writeStorageJSON(STORAGE_KEYS.providerPermissions, next);
+    set({ providerPermissions: next });
+    broadcastUiSync({ providerPermissions: next });
+  },
+
+  setSubagentPermissionPolicy: (policy) => {
+    writeStorageString(STORAGE_KEYS.subagentPermissionPolicy, policy);
+    set({ subagentPermissionPolicy: policy });
+    broadcastUiSync({ subagentPermissionPolicy: policy });
+  },
+
+  resetAllPermissions: () => {
+    const defaults = { ...PROVIDER_DEFAULT_PERMISSIONS };
+    writeStorageJSON(STORAGE_KEYS.providerPermissions, defaults);
+    writeStorageString(STORAGE_KEYS.subagentPermissionPolicy, 'mcpOnly');
+    set({
+      providerPermissions: defaults,
+      subagentPermissionPolicy: 'mcpOnly',
+    });
+    broadcastUiSync({
+      providerPermissions: defaults,
+      subagentPermissionPolicy: 'mcpOnly',
+    });
+  },
+
+  toggleCodeMapPause: () => {
+    set((state) => {
+      const cur = state.codeMapState;
+      if (cur.status === 'paused') {
+        return {
+          codeMapState: {
+            ...cur,
+            status: cur.totalFiles > 0 && cur.indexedFiles >= cur.totalFiles ? 'ready' : 'indexing',
+          },
+        };
+      }
+      return {
+        codeMapState: {
+          ...cur,
+          status: 'paused',
+        },
+      };
+    });
+  },
+
+  retryCodeMapIndex: () => {
+    const fileCount = get().tree.filter((e) => !e.isDirectory).length;
+    set({
+      codeMapState: {
+        status: fileCount > 0 ? 'ready' : 'idle',
+        progress: fileCount > 0 ? 1 : 0,
+        indexedFiles: fileCount,
+        totalFiles: fileCount,
+        errorMessage: null,
+      },
+    });
+  },
+
+  toggleMcpRunning: () => {
+    get().setMcpRunning(!get().mcpState.running);
+  },
+
+  setMcpRunning: (running) => {
+    set((state) => ({
+      mcpState: {
+        ...state.mcpState,
+        running,
+      },
+      mcpEvents: [
+        {
+          id: `mcp-evt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          timestampISO: new Date().toISOString(),
+          kind: 'server' as const,
+          source: 'MCP Server',
+          message: running ? 'MCP server listening on local transport' : 'MCP server paused by user',
+        },
+        ...state.mcpEvents,
+      ].slice(0, 50),
+    }));
+    broadcastUiSync({ mcpRunning: running });
+  },
+
+  setMcpAutoStart: (enabled) => {
+    writeStorageJSON(STORAGE_KEYS.mcpAutoStart, enabled);
+    set({ mcpAutoStart: enabled });
+    broadcastUiSync({ mcpAutoStart: enabled });
+  },
+
+  setMcpUseModelPresets: (enabled) => {
+    writeStorageJSON(STORAGE_KEYS.mcpUseModelPresets, enabled);
+    set({ mcpUseModelPresets: enabled });
+    broadcastUiSync({ mcpUseModelPresets: enabled });
+  },
+
+  setMcpOraclePresetId: (presetId) => {
+    writeStorageJSON(STORAGE_KEYS.mcpOraclePresetId, presetId);
+    set({ mcpOraclePresetId: presetId });
+    broadcastUiSync({ mcpOraclePresetId: presetId });
+  },
+
+  setMcpFallbackOracleModel: (modelKey) => {
+    writeStorageJSON(STORAGE_KEYS.mcpFallbackOracleModel, modelKey);
+    set({ mcpFallbackOracleModel: modelKey });
+    broadcastUiSync({ mcpFallbackOracleModel: modelKey });
+  },
+
+  appendMcpEvent: (event) => {
+    set((state) => ({
+      mcpEvents: [
+        {
+          ...event,
+          id: `mcp-evt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          timestampISO: new Date().toISOString(),
+        },
+        ...state.mcpEvents,
+      ].slice(0, 50),
+    }));
+  },
+
+  openModal: (modal, settingsTab) => {
+    if (modal === 'settings' && isTauriRuntime()) {
+      const requestedTab = settingsTab ?? 'overview';
+      set({
+        activeModal: null,
+        settingsInitialTab: requestedTab,
+      });
+      void invoke('open_settings_window', { tab: requestedTab }).catch(() => {
+        set({
+          activeModal: 'settings',
+          settingsInitialTab: requestedTab,
+        });
+      });
+      return;
+    }
+    set((state) => ({
+      activeModal: modal,
+      settingsInitialTab: settingsTab ?? state.settingsInitialTab,
+    }));
+  },
+
+  closeModal: () => set({ activeModal: null }),
+
+  applyUiSyncPatch: (message) => {
+    if (!message || message.senderId === UI_SYNC_SENDER_ID || !message.patch) {
+      return;
+    }
+    const { patch } = message;
+    set((state) => {
+      const next: Partial<WorkbenchState> = {};
+      if (patch.appearanceMode !== undefined) {
+        next.appearanceMode = patch.appearanceMode;
+      }
+      if (patch.fontScale !== undefined) {
+        next.fontScale = patch.fontScale;
+      }
+      if (patch.useNativeTitlebar !== undefined) {
+        next.useNativeTitlebar = patch.useNativeTitlebar;
+      }
+      if (patch.providerPermissions !== undefined) {
+        next.providerPermissions = patch.providerPermissions;
+      }
+      if (patch.subagentPermissionPolicy !== undefined) {
+        next.subagentPermissionPolicy = patch.subagentPermissionPolicy;
+      }
+      if (patch.workspaceColorId !== undefined) {
+        next.workspaceColorId = patch.workspaceColorId;
+      }
+      if (patch.workspaceColorsByPath !== undefined) {
+        next.workspaceColorsByPath = patch.workspaceColorsByPath;
+      }
+      if (patch.recentWorkspaces !== undefined) {
+        next.recentWorkspaces = patch.recentWorkspaces;
+      }
+      if (patch.settings !== undefined) {
+        next.settings = patch.settings;
+        next.exportFormat = patch.settings.defaultExportFormat;
+      }
+      if (patch.credentials !== undefined) {
+        next.credentials = patch.credentials;
+      }
+      if (patch.activeProviderId !== undefined) {
+        next.activeProviderId = patch.activeProviderId;
+      }
+      if (patch.activeModelId !== undefined) {
+        next.activeModelId = patch.activeModelId;
+      }
+      if (patch.mcpRunning !== undefined && patch.mcpRunning !== state.mcpState.running) {
+        next.mcpState = {
+          ...state.mcpState,
+          running: patch.mcpRunning,
+        };
+      }
+      if (patch.mcpAutoStart !== undefined) {
+        next.mcpAutoStart = patch.mcpAutoStart;
+      }
+      if (patch.mcpUseModelPresets !== undefined) {
+        next.mcpUseModelPresets = patch.mcpUseModelPresets;
+      }
+      if (patch.mcpOraclePresetId !== undefined) {
+        next.mcpOraclePresetId = patch.mcpOraclePresetId;
+      }
+      if (patch.mcpFallbackOracleModel !== undefined) {
+        next.mcpFallbackOracleModel = patch.mcpFallbackOracleModel;
+      }
+      return next;
+    });
+  },
+
+  setNavigationHudScope: (scope) => set({ navigationHudScope: scope }),
+  setUseNativeTitlebar: (enabled) => {
+    writeStorageJSON(STORAGE_KEYS.useNativeTitlebar, enabled);
+    set({ useNativeTitlebar: enabled });
+    broadcastUiSync({ useNativeTitlebar: enabled });
+  },
+  setOraclePopoverOpen: (open) => set({ oraclePopoverOpen: open }),
+  setMonitorPopoverOpen: (open) => set({ monitorPopoverOpen: open }),
+  focusComposer: () => set((state) => ({ composerFocusNonce: state.composerFocusNonce + 1 })),
+  triggerRenameTitle: () => set((state) => ({ renameTitleNonce: state.renameTitleNonce + 1 })),
+
+  showTitleCopiedNotice: (notice) => {
+    if (copiedNoticeTimeout) {
+      clearTimeout(copiedNoticeTimeout);
+      copiedNoticeTimeout = null;
+    }
+    set({ titleCopiedNotice: notice });
+    if (notice) {
+      copiedNoticeTimeout = setTimeout(() => {
+        set({ titleCopiedNotice: null });
+        copiedNoticeTimeout = null;
+      }, 1500);
+    }
+  },
+
+  clearError: () => set({ error: null }),
+
+  getMergedProviders: () => {
+    const daemonProviders = get().hello?.providers ?? [];
+    const daemonMap = new Map(daemonProviders.map((p) => [p.id.toLowerCase(), p]));
+
+    const merged: ProviderCatalogEntry[] = CANONICAL_AGENT_PROVIDERS.map((entry) => {
+      const live = daemonMap.get(entry.id);
+      if (!live) return entry;
+      return {
+        ...entry,
+        displayName: live.displayName || entry.displayName,
+        available: live.available,
+        statusDetail: live.available
+          ? `Connected via daemon (${live.kind.toUpperCase()})`
+          : `Not detected on PATH (${live.kind.toUpperCase()})`,
+      };
+    });
+
+    // Include any extra daemon-reported providers not in canonical list
+    for (const live of daemonProviders) {
+      if (!merged.some((m) => m.id === live.id.toLowerCase())) {
+        merged.push({
+          id: live.id,
+          displayName: live.displayName,
+          shortBadge: live.displayName.slice(0, 10),
+          kind: (live.kind === 'rpc' || live.kind === 'acp' || live.kind === 'http'
+            ? live.kind
+            : 'cli'),
+          available: live.available,
+          statusDetail: live.available ? 'Available via daemon' : 'Not configured',
+          defaultPermission: 'default',
+          permissionOptions: [
+            { id: 'default', label: 'Default', description: 'Standard permission prompting' },
+          ],
+          models: [{ id: `${live.id}/default`, displayName: `${live.displayName} Default` }],
+        });
+      }
+    }
+
+    return merged;
+  },
+
+  getEffectiveSessionTitle: (session) => {
+    return get().customSessionTitles[session.id] ?? session.title;
+  },
+
+  getAllRootPaths: () => {
+    const base = get().workspace?.rootPaths ?? [];
+    const extras = get().extraRootPaths.filter((p) => !base.includes(p));
+    return [...base, ...extras];
   },
 }));
