@@ -1,7 +1,11 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptC
+import RepoPromptPlatform
 
 /// Short rollback-journal transactions only. No connection/transaction/lock survives a method call.
 /// Bulk saves run off-main; a terminal scope decision may synchronously attempt one bounded write.
@@ -422,6 +426,6 @@ package final class OverseerContinuityStore: @unchecked Sendable {
     }
 
     package static func digest(_ bytes: Data) -> String {
-        SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        PlatformCrypto.sha256Hex(bytes)
     }
 }

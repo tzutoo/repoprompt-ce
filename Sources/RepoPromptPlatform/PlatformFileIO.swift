@@ -256,3 +256,51 @@ public enum PlatformUTType: String, Sendable, Equatable {
         return nil
     }
 }
+
+#if canImport(Darwin) || canImport(Glibc)
+    /// Explicit POSIX syscall namespace avoiding local method name shadowing (`close`/`read`/`write`)
+    /// without binding call sites to `Darwin.*`.
+    public enum PlatformPOSIX {
+        @discardableResult
+        public static func open(_ path: UnsafePointer<CChar>, _ oflag: Int32) -> Int32 {
+            #if canImport(Darwin)
+                return Darwin.open(path, oflag)
+            #else
+                return Glibc.open(path, oflag)
+            #endif
+        }
+
+        @discardableResult
+        public static func close(_ fd: Int32) -> Int32 {
+            #if canImport(Darwin)
+                return Darwin.close(fd)
+            #else
+                return Glibc.close(fd)
+            #endif
+        }
+
+        public static func read(_ fd: Int32, _ buf: UnsafeMutableRawPointer?, _ count: Int) -> Int {
+            #if canImport(Darwin)
+                return Darwin.read(fd, buf, count)
+            #else
+                return Glibc.read(fd, buf, count)
+            #endif
+        }
+
+        public static func write(_ fd: Int32, _ buf: UnsafeRawPointer?, _ count: Int) -> Int {
+            #if canImport(Darwin)
+                return Darwin.write(fd, buf, count)
+            #else
+                return Glibc.write(fd, buf, count)
+            #endif
+        }
+
+        public static func pread(_ fd: Int32, _ buf: UnsafeMutableRawPointer?, _ count: Int, _ offset: off_t) -> Int {
+            #if canImport(Darwin)
+                return Darwin.pread(fd, buf, count, offset)
+            #else
+                return Glibc.pread(fd, buf, count, offset)
+            #endif
+        }
+    }
+#endif

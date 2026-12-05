@@ -1,5 +1,5 @@
-import CryptoKit
 import Foundation
+import RepoPromptPlatform
 
 /// Mutable connection state owned exclusively by the catalog's writer lock or reader actor.
 /// Never escapes its owner; internal calls reuse the held transaction without acquiring a lock.
@@ -92,7 +92,7 @@ final class SessionCatalogConnection {
     ) throws -> SessionCatalogCommit {
         try Task.checkCancellation()
         let fingerprint = try encoder.encode(TransactionFingerprint(mutations: mutations))
-        let digest = SHA256.hash(data: fingerprint).map { String(format: "%02x", $0) }.joined()
+        let digest = PlatformCrypto.sha256Hex(fingerprint)
         return try transaction {
             let previous = try database.rows("SELECT digest, generation FROM operations WHERE id = ?", [.text(operationID.uuidString)]) {
                 try (SessionCatalogDatabase.string($0), SessionCatalogDatabase.integerValue($0, column: 1))

@@ -1,6 +1,6 @@
-import CryptoKit
 import Foundation
 import RepoPromptCodeMapCore
+import RepoPromptPlatform
 import RepoPromptVCS
 
 package enum GitBlobCodeMapLocatorModelError: Error, Equatable {
@@ -66,7 +66,7 @@ package struct GitBlobRepositoryNamespace: Hashable {
         canonical.append(salt)
         canonical.appendBigEndian(UInt32(pathBytes.count))
         canonical.append(pathBytes)
-        rawValue = Data(SHA256.hash(data: canonical)).lowercaseHex
+        rawValue = PlatformCrypto.sha256Hex(canonical)
     }
 
     package init(repositoryLayout: GitRepositoryLayout, salt: Data) throws {
@@ -179,7 +179,7 @@ package struct GitBlobCodeMapLocatorIdentity: Hashable {
     }
 
     package var storageDigestHex: String {
-        Data(SHA256.hash(data: canonicalBytes)).lowercaseHex
+        PlatformCrypto.sha256Hex(canonicalBytes)
     }
 
     package var shard: String {
@@ -285,7 +285,7 @@ package enum GitBlobCodeMapLocatorRecordCodec {
         data.appendBigEndian(UInt32(keyBytes.count))
         data.append(identityBytes)
         data.append(keyBytes)
-        data.append(Data(SHA256.hash(data: data)))
+        data.append(PlatformCrypto.sha256(data))
         guard data.count <= maximumRecordByteCount else {
             throw GitBlobCodeMapLocatorModelError.inputTooLarge
         }
@@ -315,7 +315,7 @@ package enum GitBlobCodeMapLocatorRecordCodec {
             throw GitBlobCodeMapLocatorModelError.corruptRecord
         }
         let payloadEnd = data.count - checksumByteCount
-        guard Data(SHA256.hash(data: data.prefix(payloadEnd))) == data.suffix(checksumByteCount) else {
+        guard PlatformCrypto.sha256(data.prefix(payloadEnd)) == data.suffix(checksumByteCount) else {
             throw GitBlobCodeMapLocatorModelError.corruptRecord
         }
 

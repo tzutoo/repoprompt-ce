@@ -1,6 +1,6 @@
 #if !DEBUG
     import Foundation
-    import OSLog
+    import RepoPromptPlatform
     import RepoPromptShared
 
     package enum CodeMapV6CacheDeletionProductionTargetResolver {
@@ -12,7 +12,7 @@
     }
 
     package enum CodeMapV6CacheDeletionScheduler {
-        private static let logger = Logger(
+        private static let logger = PlatformLogger(
             subsystem: "com.repoprompt.codemap",
             category: "legacy-v6-cache-deletion"
         )
@@ -53,7 +53,7 @@
 
         private static func record(_ report: CodeMapV6CacheDeletionReport) {
             logger.info(
-                "legacy_v6_cache_deletion attempt_count=\(report.attemptCount, privacy: .public) examined_count=\(report.examinedCount, privacy: .public) eligible_v6_count=\(report.eligibleV6Count, privacy: .public) deleted_count=\(report.deletedCount, privacy: .public) missing_or_raced_count=\(report.missingOrRacedCount, privacy: .public) retained_unrecognized_count=\(report.retainedUnrecognizedCount, privacy: .public) retryable_failure_count=\(report.retryableFailureCount, privacy: .public) lock_contention_count=\(report.lockContentionCount, privacy: .public) completion_written_count=\(report.completionWrittenCount, privacy: .public) duration_milliseconds=\(report.durationMilliseconds, privacy: .public)"
+                "legacy_v6_cache_deletion attempt_count=\(report.attemptCount) examined_count=\(report.examinedCount) eligible_v6_count=\(report.eligibleV6Count) deleted_count=\(report.deletedCount) missing_or_raced_count=\(report.missingOrRacedCount) retained_unrecognized_count=\(report.retainedUnrecognizedCount) retryable_failure_count=\(report.retryableFailureCount) lock_contention_count=\(report.lockContentionCount) completion_written_count=\(report.completionWrittenCount) duration_milliseconds=\(report.durationMilliseconds)"
             )
         }
     }

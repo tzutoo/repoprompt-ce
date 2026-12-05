@@ -44,6 +44,15 @@ int rpce_rename_exclusive(int from_dir_fd, const char *from_name, int to_dir_fd,
     return 0;
 }
 
+int rpce_rename_swap(int from_dir_fd, const char *from_name, int to_dir_fd, const char *to_name) {
+    (void)from_dir_fd;
+    (void)from_name;
+    (void)to_dir_fd;
+    (void)to_name;
+    errno = ENOTSUP;
+    return -1;
+}
+
 int rpce_rename_atomic_path(const char *from_path, const char *to_path) {
     if (!from_path || !to_path) return EINVAL;
     wchar_t wfrom[4096], wto[4096];
@@ -288,6 +297,21 @@ int rpce_rename_exclusive(int from_dir_fd, const char *from_name, int to_dir_fd,
         return -1;
     }
     return 0;
+#else
+    (void)from_dir_fd;
+    (void)from_name;
+    (void)to_dir_fd;
+    (void)to_name;
+    errno = ENOTSUP;
+    return -1;
+#endif
+}
+
+int rpce_rename_swap(int from_dir_fd, const char *from_name, int to_dir_fd, const char *to_name) {
+#if defined(__APPLE__)
+    return renameatx_np(from_dir_fd, from_name, to_dir_fd, to_name, RENAME_SWAP);
+#elif defined(__linux__)
+    return renameat2(from_dir_fd, from_name, to_dir_fd, to_name, RENAME_EXCHANGE);
 #else
     (void)from_dir_fd;
     (void)from_name;

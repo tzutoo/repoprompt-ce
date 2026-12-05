@@ -1,7 +1,11 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import OSLog
 import RepoPromptC
+import RepoPromptPlatform
 
 /// A disposable projection of accepted oversight activity. Never consulted by the app.
 package actor AgentSessionLinkActivityRecorder {
@@ -69,7 +73,7 @@ package actor AgentSessionLinkActivityRecorder {
     // A late rebind from an older grant must never move a newer grant's row.
     private var latestWrittenGeneration: [Link.Pair: UInt64] = [:]
     private(set) var scheduled = false
-    private static let logger = Logger(subsystem: "com.repoprompt.ce", category: "LinkActivity")
+    private static let logger = PlatformLogger(subsystem: "com.repoprompt.ce", category: "LinkActivity")
 
     package init(databaseURL: URL, interval: Duration = .seconds(5)) {
         self.databaseURL = databaseURL
@@ -179,10 +183,12 @@ package actor AgentSessionLinkActivityRecorder {
         guard fstat(directoryFD, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else {
             throw SessionCatalogError.invalidRecord
         }
-        var filesystem = statfs()
-        guard fstatfs(directoryFD, &filesystem) == 0, filesystem.f_flags & UInt32(MNT_LOCAL) != 0 else {
-            throw SessionCatalogError.invalidRecord
-        }
+        #if canImport(Darwin)
+            var filesystem = statfs()
+            guard fstatfs(directoryFD, &filesystem) == 0, filesystem.f_flags & UInt32(MNT_LOCAL) != 0 else {
+                throw SessionCatalogError.invalidRecord
+            }
+        #endif
         guard flock(directoryFD, LOCK_EX | LOCK_NB) == 0 else { throw SessionCatalogError.filesystem(errno) }
         let existingSuffixes = try ["", "-journal", "-wal", "-shm"].compactMap { suffix -> String? in
             let path = url.path + suffix
@@ -205,7 +211,7 @@ package actor AgentSessionLinkActivityRecorder {
             // so preserve the files under a shared backup name. Move the main file last.
             let backup = url.path + ".corrupt-" + UUID().uuidString
             for suffix in existingSuffixes.reversed() {
-                if renamex_np(url.path + suffix, backup + suffix, UInt32(RENAME_EXCL)) != 0, errno != ENOENT {
+                if rpce_rename_exclusive(AT_FDCWD, url.path + suffix, AT_FDCWD, backup + suffix) != 0, errno != ENOENT {
                     throw SessionCatalogError.filesystem(errno)
                 }
             }

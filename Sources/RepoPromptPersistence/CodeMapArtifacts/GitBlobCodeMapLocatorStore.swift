@@ -1,8 +1,13 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptC
 import RepoPromptCodeMapCore
 import RepoPromptFileSystem
+import RepoPromptPlatform
 
 package enum GitBlobCodeMapLocatorStoreError: Error, Equatable {
     case invalidRoot
@@ -228,7 +233,7 @@ package actor GitBlobCodeMapLocatorStore {
             }
             throw Self.ioError("record-open")
         }
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
 
         let before: GitBlobLocatorFileIdentity
         switch try Self.admitFileForRead(descriptor, parent: shard, name: name) {
@@ -292,7 +297,7 @@ package actor GitBlobCodeMapLocatorStore {
             guard descriptor >= 0 else { throw Self.ioError("temporary-open") }
             var temporaryExists = true
             defer {
-                Darwin.close(descriptor)
+                PlatformPOSIX.close(descriptor)
                 if temporaryExists {
                     _ = unlinkat(shard.rawValue, temporaryName, 0)
                 }
@@ -319,12 +324,11 @@ package actor GitBlobCodeMapLocatorStore {
                 throw GitBlobCodeMapLocatorStoreError.insecureLeaf
             }
 
-            if renameatx_np(
+            if rpce_rename_exclusive(
                 shard.rawValue,
                 temporaryName,
                 shard.rawValue,
-                name,
-                UInt32(RENAME_EXCL)
+                name
             ) == 0 {
                 temporaryExists = false
                 let publishedIdentity = try Self.validatedFileIdentity(
@@ -390,7 +394,7 @@ package actor GitBlobCodeMapLocatorStore {
                 }
                 throw Self.ioError("replacement-open")
             }
-            defer { Darwin.close(existingDescriptor) }
+            defer { PlatformPOSIX.close(existingDescriptor) }
             let existingIdentity = try Self.validatedFileIdentity(
                 existingDescriptor,
                 parent: shard,
@@ -398,12 +402,11 @@ package actor GitBlobCodeMapLocatorStore {
                 expectedMode: Self.fileMode
             )
 
-            guard renameatx_np(
+            guard rpce_rename_swap(
                 shard.rawValue,
                 temporaryName,
                 shard.rawValue,
-                name,
-                UInt32(RENAME_SWAP)
+                name
             ) == 0 else {
                 throw Self.ioError("record-repair-swap")
             }
@@ -724,7 +727,7 @@ package actor GitBlobCodeMapLocatorStore {
             }
             throw Self.ioError("record-open")
         }
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
 
         let before: GitBlobLocatorFileIdentity
         switch try Self.admitFileForRead(descriptor, parent: shard, name: name) {
@@ -780,7 +783,7 @@ package actor GitBlobCodeMapLocatorStore {
             }
             throw Self.ioError("maintenance-record-open")
         }
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
 
         let identity: GitBlobLocatorFileIdentity
         do {
@@ -801,7 +804,7 @@ package actor GitBlobCodeMapLocatorStore {
             } else {
                 do {
                     let data = try Self.readExactly(descriptor, byteCount: Int(identity.size))
-                    let checksum = Data(SHA256.hash(data: data))
+                    let checksum = PlatformCrypto.sha256(data)
                     if let proof = maintenanceValidationProofs[name],
                        proof.identity == identity, proof.checksum == checksum
                     {
@@ -876,7 +879,7 @@ package actor GitBlobCodeMapLocatorStore {
             descriptor = openat(parent.rawValue, name, O_RDWR | O_NOFOLLOW | O_CLOEXEC)
         }
         guard descriptor >= 0 else { throw ioError("maintenance-lock-open") }
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
         if created, fchmod(descriptor, Self.fileMode) != 0 {
             throw ioError("maintenance-lock-mode")
         }
@@ -935,7 +938,7 @@ package actor GitBlobCodeMapLocatorStore {
                 requireSameDevice: true
             )
         } catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }
@@ -943,7 +946,7 @@ package actor GitBlobCodeMapLocatorStore {
     private static func openVerifiedRoot(at url: URL) throws -> GitBlobLocatorDirectoryDescriptor {
         let components = url.path.split(separator: "/").map(String.init)
         guard !components.isEmpty else { throw GitBlobCodeMapLocatorStoreError.invalidRoot }
-        let descriptor = Darwin.open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let descriptor = PlatformPOSIX.open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else { throw ioError("root-open") }
         var current = try descriptorForAlreadyOpenDirectory(descriptor)
         for (index, component) in components.enumerated() {
@@ -960,7 +963,7 @@ package actor GitBlobCodeMapLocatorStore {
                     requireSameDevice: false
                 )
             } catch {
-                Darwin.close(next)
+                PlatformPOSIX.close(next)
                 throw error
             }
         }
@@ -1167,7 +1170,7 @@ package actor GitBlobCodeMapLocatorStore {
             errno = openError
             throw ioError("maintenance-lock-open")
         }
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
         let lockIdentity: GitBlobLocatorFileIdentity
         do {
             lockIdentity = try validatedFileIdentity(
@@ -1215,7 +1218,7 @@ package actor GitBlobCodeMapLocatorStore {
         let duplicate = dup(directory.rawValue)
         guard duplicate >= 0 else { throw ioError("directory-duplicate") }
         guard let stream = fdopendir(duplicate) else {
-            Darwin.close(duplicate)
+            PlatformPOSIX.close(duplicate)
             throw ioError("directory-stream-open")
         }
         defer { closedir(stream) }
@@ -1322,7 +1325,7 @@ package actor GitBlobCodeMapLocatorStore {
         try data.withUnsafeBytes { bytes in
             var completed = 0
             while completed < bytes.count {
-                let count = Darwin.write(
+                let count = PlatformPOSIX.write(
                     descriptor,
                     bytes.baseAddress!.advanced(by: completed),
                     bytes.count - completed
@@ -1361,7 +1364,7 @@ private final class GitBlobLocatorDirectoryDescriptor {
     }
 
     deinit {
-        Darwin.close(rawValue)
+        PlatformPOSIX.close(rawValue)
     }
 }
 
@@ -1437,10 +1440,17 @@ private struct GitBlobLocatorFileIdentity: Equatable {
         permissions = status.st_mode & mode_t(0o777)
         linkCount = status.st_nlink
         size = status.st_size
-        modificationSeconds = Int64(status.st_mtimespec.tv_sec)
-        modificationNanoseconds = Int64(status.st_mtimespec.tv_nsec)
-        statusChangeSeconds = Int64(status.st_ctimespec.tv_sec)
-        statusChangeNanoseconds = Int64(status.st_ctimespec.tv_nsec)
+        #if canImport(Darwin)
+            modificationSeconds = Int64(status.st_mtimespec.tv_sec)
+            modificationNanoseconds = Int64(status.st_mtimespec.tv_nsec)
+            statusChangeSeconds = Int64(status.st_ctimespec.tv_sec)
+            statusChangeNanoseconds = Int64(status.st_ctimespec.tv_nsec)
+        #else
+            modificationSeconds = Int64(status.st_mtim.tv_sec)
+            modificationNanoseconds = Int64(status.st_mtim.tv_nsec)
+            statusChangeSeconds = Int64(status.st_ctim.tv_sec)
+            statusChangeNanoseconds = Int64(status.st_ctim.tv_nsec)
+        #endif
     }
 
     func sameObject(as other: GitBlobLocatorFileIdentity) -> Bool {

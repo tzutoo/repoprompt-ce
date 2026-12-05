@@ -1,6 +1,7 @@
 #if canImport(os)
     import os
 #else
+    import Foundation
     import Synchronization
 #endif
 
@@ -36,6 +37,36 @@ public final class PlatformLockedState<State: Sendable>: Sendable {
             try storage.withLockIfAvailable(body)
         #else
             try storage.withLockIfAvailable(body)
+        #endif
+    }
+}
+
+/// Cross-platform mutex box for non-`Sendable` state that never escapes the lock region.
+/// Mirrors `OSAllocatedUnfairLock(uncheckedState:)` + `withLockUnchecked`.
+public final class PlatformUncheckedLockedState<State>: @unchecked Sendable {
+    #if canImport(os)
+        private let storage: OSAllocatedUnfairLock<State>
+    #else
+        private let lock = NSLock()
+        private var state: State
+    #endif
+
+    public init(uncheckedState initialState: State) {
+        #if canImport(os)
+            storage = OSAllocatedUnfairLock(uncheckedState: initialState)
+        #else
+            state = initialState
+        #endif
+    }
+
+    @discardableResult
+    public func withLockUnchecked<R>(_ body: (inout State) throws -> R) rethrows -> R {
+        #if canImport(os)
+            return try storage.withLockUnchecked(body)
+        #else
+            lock.lock()
+            defer { lock.unlock() }
+            return try body(&state)
         #endif
     }
 }

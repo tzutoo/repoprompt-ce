@@ -1,15 +1,15 @@
 import Foundation
-import os
+import RepoPromptPlatform
 
 /// Indexed reads use an actor-owned, read-only WAL connection. The writer is lock-owned so a
 /// MainActor session owner can revalidate and durably accept a small metadata delta without an
 /// executor hop. No connection, statement, decoder, or mutable core escapes its actor/lock owner.
 package actor SessionCatalogStore {
-    private nonisolated let connection: OSAllocatedUnfairLock<SessionCatalogConnection>
+    private nonisolated let connection: PlatformUncheckedLockedState<SessionCatalogConnection>
     private let reader: SessionCatalogConnection
 
     package init(databaseURL: URL) throws {
-        connection = try OSAllocatedUnfairLock(uncheckedState: SessionCatalogConnection(databaseURL: databaseURL))
+        connection = try PlatformUncheckedLockedState(uncheckedState: SessionCatalogConnection(databaseURL: databaseURL))
         reader = try SessionCatalogConnection(databaseURL: databaseURL, readOnly: true)
     }
 

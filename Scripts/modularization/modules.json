@@ -328,6 +328,7 @@
         "RepoPromptC",
         "RepoPromptCodeMapCore",
         "RepoPromptFileSystem",
+        "RepoPromptPlatform",
         "RepoPromptVCS",
         "RepoPromptShared"
       ],

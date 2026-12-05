@@ -1,6 +1,6 @@
-import CryptoKit
 import Foundation
 import RepoPromptCodeMapCore
+import RepoPromptPlatform
 
 package struct CodeMapArtifactContainerPolicy: Equatable {
     package static let `default` = CodeMapArtifactContainerPolicy()
@@ -142,7 +142,7 @@ package enum CodeMapArtifactContainer {
         writer.append(key.pipelineIdentity.artifactSchemaVersion)
         writer.append(CodeMapArtifactOutcomeKind(outcome: outcome).rawValue)
         writer.append(UInt64(payload.count))
-        writer.append(Data(SHA256.hash(data: payload)))
+        writer.append(PlatformCrypto.sha256(payload))
         writer.append(summaryVersion)
         writer.append(summaryFieldCount)
         for field in summary.fields {
@@ -204,7 +204,7 @@ package enum CodeMapArtifactContainer {
         guard payloadByteCount <= policy.maximumPayloadByteCount else {
             throw CodeMapArtifactContainerError.invalidPayloadLength
         }
-        let payloadSHA256 = try reader.readData(count: SHA256.byteCount)
+        let payloadSHA256 = try reader.readData(count: PlatformCrypto.sha256ByteCount)
         guard try reader.readUInt32() == summaryVersion,
               try reader.readUInt32() == summaryFieldCount
         else {
@@ -286,7 +286,7 @@ package enum CodeMapArtifactContainer {
         guard payloadByteCount <= policy.maximumPayloadByteCount else {
             throw CodeMapArtifactContainerError.invalidPayloadLength
         }
-        let expectedChecksum = try reader.readData(count: SHA256.byteCount)
+        let expectedChecksum = try reader.readData(count: PlatformCrypto.sha256ByteCount)
         guard try reader.readUInt32() == summaryVersion,
               try reader.readUInt32() == summaryFieldCount
         else {
@@ -312,7 +312,7 @@ package enum CodeMapArtifactContainer {
             throw CodeMapArtifactContainerError.trailingBytes
         }
         let payload = try reader.readData(count: payloadByteCount)
-        guard Data(SHA256.hash(data: payload)) == expectedChecksum else {
+        guard PlatformCrypto.sha256(payload) == expectedChecksum else {
             throw CodeMapArtifactContainerError.checksumMismatch
         }
         try validateJSONStructure(payload, policy: policy)

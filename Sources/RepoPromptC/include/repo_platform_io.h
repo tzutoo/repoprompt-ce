@@ -20,6 +20,9 @@ int rpce_directory_search_flags(void);
 // Exclusive rename (fails with EEXIST if destination exists). Returns 0 on success, -1 with errno set on failure.
 int rpce_rename_exclusive(int from_dir_fd, const char *from_name, int to_dir_fd, const char *to_name);
 
+// Atomic directory-entry swap (macOS RENAME_SWAP / Linux RENAME_EXCHANGE). Returns 0 on success, -1 with errno set.
+int rpce_rename_swap(int from_dir_fd, const char *from_name, int to_dir_fd, const char *to_name);
+
 // Atomic replace rename by UTF-8 path (Windows uses FileRenameInfoEx POSIX_SEMANTICS + bounded retry).
 // Returns 0 on success, or POSIX/OS error code on failure.
 int rpce_rename_atomic_path(const char *from_path, const char *to_path);

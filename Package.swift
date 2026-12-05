@@ -362,7 +362,7 @@ let package = Package(
         ),
         .target(
             name: "RepoPromptPersistence",
-            dependencies: ["RepoPromptCodeMapCore", "RepoPromptFileSystem", "RepoPromptVCS", "RepoPromptShared", "RepoPromptC"],
+            dependencies: ["RepoPromptCodeMapCore", "RepoPromptFileSystem", "RepoPromptPlatform", "RepoPromptVCS", "RepoPromptShared", "RepoPromptC"],
             path: "Sources/RepoPromptPersistence",
             swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
         ),
