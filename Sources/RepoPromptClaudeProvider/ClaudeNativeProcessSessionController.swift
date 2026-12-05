@@ -1,9 +1,13 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import os
 import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 import RepoPromptProcess
 import RepoPromptProviderQuota
 
@@ -26,7 +30,7 @@ package final actor ClaudeNativeProcessSessionController: NativeAgentRuntimeCont
         var policy: NativeAgentRuntimePermissionPolicy
     }
 
-    private let permissionIntent: OSAllocatedUnfairLock<PermissionIntent>
+    private let permissionIntent: PlatformLockedState<PermissionIntent>
     private var appliedPermissionRevision: UInt64 = 0
     private var appliedPermissionMode: String
     private var permissionTransition: Task<Bool, Never>?
@@ -234,8 +238,10 @@ package final actor ClaudeNativeProcessSessionController: NativeAgentRuntimeCont
                 processGroupID: processGroupID,
                 signal: SIGTERM
             )
-            var status: Int32 = 0
-            _ = Darwin.waitpid(pid, &status, WNOHANG)
+            #if canImport(Darwin) || canImport(Glibc)
+                var status: Int32 = 0
+                _ = waitpid(pid, &status, WNOHANG)
+            #endif
             // Schedule an async reap so the child is collected even if the
             // non-blocking waitpid above did not reap it. The detached task is
             // cancellation-shielded by design — the actor is already gone.
@@ -324,7 +330,7 @@ package final actor ClaudeNativeProcessSessionController: NativeAgentRuntimeCont
         self.workspacePath = workspacePath
         self.config = config
         appliedPermissionMode = config.permissionMode
-        permissionIntent = OSAllocatedUnfairLock(initialState: PermissionIntent(
+        permissionIntent = PlatformLockedState(initialState: PermissionIntent(
             policy: .init(mode: config.permissionMode, allowsSessionToolGrants: allowsSessionToolGrants)
         ))
         self.environmentResolver = environmentResolver
@@ -1268,11 +1274,15 @@ package final actor ClaudeNativeProcessSessionController: NativeAgentRuntimeCont
             if isShuttingDown, let input = process.stdin {
                 try Self.writeRetirementFrame(frame, to: input.fileDescriptor)
             } else if nonblockingWrite, let input = process.stdin {
-                let fd = input.fileDescriptor
-                let flags = fcntl(fd, F_GETFL)
-                guard flags >= 0 else { throw FDWriteError.system(errno: errno) }
-                defer { _ = fcntl(fd, F_SETFL, flags) }
-                try Self.writeRetirementFrame(frame, to: fd)
+                #if canImport(Darwin) || canImport(Glibc)
+                    let fd = input.fileDescriptor
+                    let flags = fcntl(fd, F_GETFL)
+                    guard flags >= 0 else { throw FDWriteError.system(errno: errno) }
+                    defer { _ = fcntl(fd, F_SETFL, flags) }
+                    try Self.writeRetirementFrame(frame, to: fd)
+                #else
+                    try input.write(contentsOf: frame)
+                #endif
             } else {
                 try process.stdin?.write(contentsOf: frame)
             }
@@ -1292,11 +1302,17 @@ package final actor ClaudeNativeProcessSessionController: NativeAgentRuntimeCont
     /// Retirement is best effort: a child that stopped reading must not hold up
     /// termination/reaping. The descriptor is closed immediately after these writes.
     package nonisolated static func writeRetirementFrame(_ frame: Data, to fd: Int32) throws {
-        let flags = fcntl(fd, F_GETFL)
-        guard flags >= 0,
-              fcntl(fd, F_SETFL, flags | O_NONBLOCK) != -1,
-              fcntl(fd, F_SETNOSIGPIPE, 1) != -1
-        else { throw FDWriteError.system(errno: errno) }
+        #if canImport(Darwin) || canImport(Glibc)
+            let flags = fcntl(fd, F_GETFL)
+            guard flags >= 0,
+                  fcntl(fd, F_SETFL, flags | O_NONBLOCK) != -1
+            else { throw FDWriteError.system(errno: errno) }
+            #if canImport(Darwin)
+                guard fcntl(fd, F_SETNOSIGPIPE, 1) != -1 else {
+                    throw FDWriteError.system(errno: errno)
+                }
+            #endif
+        #endif
         try FDWriteSupport.writeAll(frame, to: fd)
     }
 

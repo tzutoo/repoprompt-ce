@@ -180,6 +180,7 @@ let package = Package(
                 "RepoPromptAIContracts",
                 "RepoPromptDomainRuntime",
                 "RepoPromptFoundation",
+                "RepoPromptPlatform",
                 "RepoPromptProcess",
                 "RepoPromptProviderQuota",
                 .product(name: "RepoPromptClaudeCompatibleProvider", package: "RepoPromptAgentProviders")
@@ -204,7 +205,7 @@ let package = Package(
         .target(
             name: "RepoPromptHTTPProviders",
             dependencies: [
-                "RepoPromptAgentProviderContracts", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptFoundation",
+                "RepoPromptAgentProviderContracts", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptFoundation", "RepoPromptPlatform",
                 .product(name: "SwiftOpenAI", package: "SwiftOpenAI"),
                 .product(name: "SwiftAnthropic", package: "SwiftAnthropic")
             ],
@@ -221,7 +222,7 @@ let package = Package(
         ),
         .target(
             name: "RepoPromptCodexProvider",
-            dependencies: ["RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptMCPCore", "RepoPromptProcess", "RepoPromptProviderQuota", "RepoPromptShared", "RepoPromptAgentProviderContracts", "RepoPromptFoundation"],
+            dependencies: ["RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptMCPCore", "RepoPromptPlatform", "RepoPromptProcess", "RepoPromptProviderQuota", "RepoPromptShared", "RepoPromptAgentProviderContracts", "RepoPromptFoundation"],
             path: "Sources/RepoPromptCodexProvider",
             swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
         ),
@@ -232,7 +233,7 @@ let package = Package(
         ),
         .target(
             name: "RepoPromptACPProviders",
-            dependencies: ["RepoPromptAgentProviderContracts", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptFoundation", "RepoPromptMCPCore", "RepoPromptProcess"],
+            dependencies: ["RepoPromptAgentProviderContracts", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptFoundation", "RepoPromptMCPCore", "RepoPromptPlatform", "RepoPromptProcess"],
             path: "Sources/RepoPromptACPProviders",
             swiftSettings: [.define("DEBUG", .when(configuration: .debug)), .enableUpcomingFeature("BareSlashRegexLiterals")]
         ),
@@ -268,8 +269,10 @@ let package = Package(
             dependencies: [
                 "RepoPromptAIContracts",
                 "RepoPromptDomainRuntime",
+                "RepoPromptFoundation",
                 "RepoPromptInstrumentation",
                 "RepoPromptPersistence",
+                "RepoPromptPlatform",
                 "RepoPromptSettingsCore",
                 "RepoPromptShared",
                 "RepoPromptVCS"

@@ -1,9 +1,16 @@
-import Darwin
-import Darwin.POSIX.fcntl
+#if canImport(Darwin)
+    import Darwin
+    import Darwin.POSIX.fcntl
+#elseif canImport(Glibc)
+    import Glibc
+#elseif canImport(ucrt)
+    import ucrt
+#endif
 import Foundation
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptMCPCore
+import RepoPromptPlatform
 import RepoPromptProcess
 import RepoPromptProviderQuota
 import RepoPromptShared
@@ -1245,16 +1252,20 @@ package actor CodexAppServerClient {
             return false
         }
 
-        let pidState = Darwin.kill(process.pid, 0)
-        if pidState == -1, errno == ESRCH {
-            return false
-        }
-        guard let stdinDescriptor = process.stdinDescriptor else { return false }
-        let descriptorFlags = fcntl(stdinDescriptor, F_GETFD)
-        if descriptorFlags == -1, errno == EBADF {
-            return false
-        }
-        return true
+        #if canImport(Darwin) || canImport(Glibc)
+            let pidState = kill(process.pid, 0)
+            if pidState == -1, errno == ESRCH {
+                return false
+            }
+            guard let stdinDescriptor = process.stdinDescriptor else { return false }
+            let descriptorFlags = fcntl(stdinDescriptor, F_GETFD)
+            if descriptorFlags == -1, errno == EBADF {
+                return false
+            }
+            return true
+        #else
+            return process.stdinDescriptor != nil
+        #endif
     }
 
     package func request(method: String, params: [String: Any]?, timeout: TimeInterval? = nil) async throws -> [String: Any] {

@@ -1,9 +1,8 @@
-import CryptoKit
 import Foundation
-import OSLog
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
+import RepoPromptPlatform
 
 package enum AgentConversationReplayMode: String, Equatable {
     case equivalent
@@ -672,12 +671,12 @@ package struct AgentConversationReplaySerialization: Equatable {
         }
 
         package static func stableDigest(_ values: [String]) -> String {
-            var hasher = SHA256()
+            var hasher = PlatformSHA256Hasher()
             for value in values {
                 hasher.update(data: Data(value.utf8))
                 hasher.update(data: Data([0]))
             }
-            return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+            return hasher.finalizeHex()
         }
 
         package static func hashedText(_ value: String?) -> String {
@@ -2023,7 +2022,7 @@ package enum AgentTranscriptToolNormalizer {
         }
         let toolName = normalizedToolName(item.toolName) ?? ""
         let signature = [toolName, item.toolArgsJSON ?? item.toolResultJSON ?? "", String(item.sequenceIndex)].joined(separator: "|")
-        let digest = SHA256.hash(data: Data(signature.utf8))
+        let digest = PlatformCrypto.sha256(Data(signature.utf8))
         return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -2710,7 +2709,7 @@ package enum AgentSourceItemIDRepair {
         }
     }
 
-    private static let logger = Logger(
+    private static let logger = PlatformLogger(
         subsystem: "com.repoprompt.agents",
         category: "AgentModeSourceItemIntegrity"
     )
@@ -2770,7 +2769,7 @@ package enum AgentSourceItemIDRepair {
         for diagnostic in diagnostics {
             let newIDValue = diagnostic.action.newID?.uuidString ?? "nil"
             logger.error(
-                "Agent source item duplicate ID repaired context=\(contextValue, privacy: .public) duplicate_id=\(diagnostic.duplicateID.uuidString, privacy: .public) first_index=\(diagnostic.firstIndex, privacy: .public) duplicate_index=\(diagnostic.duplicateIndex, privacy: .public) action=\(diagnostic.action.logValue, privacy: .public) new_id=\(newIDValue, privacy: .public) retained_payload=\(diagnostic.retainedPayloadRelationship.rawValue, privacy: .public) first=\(diagnostic.firstSummary.logValue, privacy: .public) duplicate=\(diagnostic.duplicateSummary.logValue, privacy: .public)"
+                "Agent source item duplicate ID repaired context=\(contextValue) duplicate_id=\(diagnostic.duplicateID.uuidString) first_index=\(diagnostic.firstIndex) duplicate_index=\(diagnostic.duplicateIndex) action=\(diagnostic.action.logValue) new_id=\(newIDValue) retained_payload=\(diagnostic.retainedPayloadRelationship.rawValue) first=\(diagnostic.firstSummary.logValue) duplicate=\(diagnostic.duplicateSummary.logValue)"
             )
         }
     }
@@ -2790,7 +2789,7 @@ package enum AgentSourceItemIDRepair {
         let firstSummary = itemSummary(for: firstItem, context: toolResultContext)
         let duplicateSummary = itemSummary(for: duplicateItem, context: toolResultContext)
         logger.error(
-            "Duplicate retained tool-result payload item ID ignored context=\(contextValue, privacy: .public) duplicate_id=\(duplicateID.uuidString, privacy: .public) first_index=\(firstIndex, privacy: .public) duplicate_index=\(duplicateIndex, privacy: .public) payload_equal=\(firstPayload == duplicatePayload, privacy: .public) first_payload_bytes=\(firstPayload.utf8.count, privacy: .public) duplicate_payload_bytes=\(duplicatePayload.utf8.count, privacy: .public) first=\(firstSummary.logValue, privacy: .public) duplicate=\(duplicateSummary.logValue, privacy: .public)"
+            "Duplicate retained tool-result payload item ID ignored context=\(contextValue) duplicate_id=\(duplicateID.uuidString) first_index=\(firstIndex) duplicate_index=\(duplicateIndex) payload_equal=\(firstPayload == duplicatePayload) first_payload_bytes=\(firstPayload.utf8.count) duplicate_payload_bytes=\(duplicatePayload.utf8.count) first=\(firstSummary.logValue) duplicate=\(duplicateSummary.logValue)"
         )
     }
 
@@ -5563,7 +5562,7 @@ package enum AgentTranscriptIO {
     }
 
     private static func deterministicUUID(seed: String) -> UUID {
-        let digest = SHA256.hash(data: Data(seed.utf8))
+        let digest = PlatformCrypto.sha256(Data(seed.utf8))
         let bytes = Array(digest.prefix(16))
         return UUID(uuid: (
             bytes[0], bytes[1], bytes[2], bytes[3],
@@ -7083,7 +7082,10 @@ package enum AgentTranscriptProjectionBuilder {
         #if DEBUG
             let workingRowTail = Array(workingRows.suffix(8)).map(debugRowSummary).joined(separator: ", ")
             let workingBlockTail = Array(workingBlocks.suffix(8)).map(debugBlockSummary).joined(separator: " | ")
-            if UserDefaults.standard.bool(forKey: "enableCodexDebugLogging") {
+            if PlatformDebugFlags.bool(
+                environmentKey: "RPCE_CODEX_DEBUG_LOGGING",
+                macOSDefaultsKey: "enableCodexDebugLogging"
+            ) {
                 print(
                     "[AgentTranscriptProjection] build turns=\(transcript.turns.count) workingRows=\(workingRows.count) workingBlocks=\(workingBlocks.count) reusedPrefixTurns=\(reusablePrefix?.turnCount ?? 0) cacheHits=\(cacheHitCount) workingRowTail=[\(workingRowTail)] workingBlockTail=[\(workingBlockTail)]"
                 )

@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 import RepoPromptAIContracts
+import RepoPromptPlatform
 import SwiftOpenAI
 
 /// An error an OpenAI-compatible endpoint (or a proxy in front of it) reported inside
@@ -149,7 +153,7 @@ struct ProviderInBandStreamError: Equatable {
     }
 
     private static func isBoolean(_ number: NSNumber) -> Bool {
-        CFGetTypeID(number) == CFBooleanGetTypeID()
+        PlatformJSON.isBoolean(number)
     }
 
     private static func scalarText(_ value: Any?) -> String? {

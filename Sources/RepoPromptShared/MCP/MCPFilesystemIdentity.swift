@@ -1,5 +1,10 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptPlatform
 
 /// Shared filesystem and stable-name authority for RepoPrompt MCP products.
 ///
@@ -143,17 +148,34 @@ public struct MCPFilesystemIdentity: Equatable, Sendable {
         }
     }
 
-    public func socketDirectoryURL(userID: uid_t = getuid()) -> URL {
-        URL(fileURLWithPath: "/tmp/\(socketDirectoryName)-\(userID)", isDirectory: true)
-    }
+    #if canImport(Darwin) || canImport(Glibc)
+        public func socketDirectoryURL(userID: uid_t = getuid()) -> URL {
+            URL(fileURLWithPath: "/tmp/\(socketDirectoryName)-\(userID)", isDirectory: true)
+        }
 
-    public func bootstrapSocketURL(userID: uid_t = getuid()) -> URL {
-        socketDirectoryURL(userID: userID).appendingPathComponent(bootstrapSocketName, isDirectory: false)
-    }
+        public func bootstrapSocketURL(userID: uid_t = getuid()) -> URL {
+            socketDirectoryURL(userID: userID).appendingPathComponent(bootstrapSocketName, isDirectory: false)
+        }
+    #else
+        public func socketDirectoryURL(userID _: UInt32 = 0) -> URL {
+            PlatformProfileDirectories.resolve(isDebug: buildFlavor == .debug)
+                .stateRoot
+                .appendingPathComponent(socketDirectoryName, isDirectory: true)
+        }
+
+        public func bootstrapSocketURL(userID: UInt32 = 0) -> URL {
+            socketDirectoryURL(userID: userID).appendingPathComponent(bootstrapSocketName, isDirectory: false)
+        }
+    #endif
 
     public func applicationSupportRootURL(fileManager: FileManager = .default) -> URL {
-        fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(applicationSupportDirectoryName, isDirectory: true)
+        #if os(macOS)
+            fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent(applicationSupportDirectoryName, isDirectory: true)
+        #else
+            _ = fileManager
+            return PlatformProfileDirectories.resolve(isDebug: false).dataRoot
+        #endif
     }
 
     public func temporaryRootURL(fileManager: FileManager = .default) -> URL {

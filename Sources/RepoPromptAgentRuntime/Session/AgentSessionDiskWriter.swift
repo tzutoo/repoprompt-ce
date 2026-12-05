@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptShared
 
@@ -37,23 +41,53 @@ package actor AgentSessionDiskWriter {
         let size: Int64
 
         static func read(_ url: URL) throws -> Self? {
-            var info = stat()
-            guard lstat(url.path, &info) == 0 else {
-                if errno == ENOENT { return nil }
-                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-            }
-            let kind = info.st_mode & mode_t(S_IFMT)
-            // Let the existing atomic writer report a destination directory as a write
-            // failure. It is not a session payload to inspect, and a failed successor
-            // must not change the earlier write's receipt or established error contract.
-            if kind == mode_t(S_IFDIR) { return nil }
-            guard kind == mode_t(S_IFREG) else { throw POSIXError(.EINVAL) }
-            return Self(
-                inode: info.st_ino, device: info.st_dev,
-                modifiedSeconds: info.st_mtimespec.tv_sec, modifiedNanoseconds: info.st_mtimespec.tv_nsec,
-                changedSeconds: info.st_ctimespec.tv_sec, changedNanoseconds: info.st_ctimespec.tv_nsec,
-                size: info.st_size
-            )
+            #if canImport(Darwin) || canImport(Glibc)
+                var info = stat()
+                guard lstat(url.path, &info) == 0 else {
+                    if errno == ENOENT { return nil }
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                let kind = info.st_mode & mode_t(S_IFMT)
+                // Let the existing atomic writer report a destination directory as a write
+                // failure. It is not a session payload to inspect, and a failed successor
+                // must not change the earlier write's receipt or established error contract.
+                if kind == mode_t(S_IFDIR) { return nil }
+                guard kind == mode_t(S_IFREG) else { throw POSIXError(.EINVAL) }
+                #if canImport(Darwin)
+                    let modifiedSeconds = info.st_mtimespec.tv_sec
+                    let modifiedNanoseconds = info.st_mtimespec.tv_nsec
+                    let changedSeconds = info.st_ctimespec.tv_sec
+                    let changedNanoseconds = info.st_ctimespec.tv_nsec
+                #else
+                    let modifiedSeconds = info.st_mtim.tv_sec
+                    let modifiedNanoseconds = info.st_mtim.tv_nsec
+                    let changedSeconds = info.st_ctim.tv_sec
+                    let changedNanoseconds = info.st_ctim.tv_nsec
+                #endif
+                return Self(
+                    inode: UInt64(info.st_ino), device: Int32(info.st_dev),
+                    modifiedSeconds: modifiedSeconds, modifiedNanoseconds: modifiedNanoseconds,
+                    changedSeconds: changedSeconds, changedNanoseconds: changedNanoseconds,
+                    size: Int64(info.st_size)
+                )
+            #else
+                var isDir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
+                    return nil
+                }
+                if isDir.boolValue { return nil }
+                let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+                let modTime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+                let modSec = Int(modTime)
+                let modNsec = Int((modTime - Double(modSec)) * 1_000_000_000)
+                return Self(
+                    inode: 0, device: 0,
+                    modifiedSeconds: modSec, modifiedNanoseconds: modNsec,
+                    changedSeconds: modSec, changedNanoseconds: modNsec,
+                    size: size
+                )
+            #endif
         }
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import RepoPromptAIContracts
+import RepoPromptPlatform
 
 private struct GrokBuildAdvertisedEffortEntry {
     let idRaw: String?
@@ -59,7 +60,7 @@ extension GrokBuildACPAgentProvider: ACPDirectSessionModelProvider {
             let meta = entry["_meta"] as? [String: Any]
             let contextWindowTokens: Int? = {
                 guard let number = meta?["totalContextTokens"] as? NSNumber,
-                      CFGetTypeID(number) != CFBooleanGetTypeID(),
+                      !PlatformJSON.isBoolean(number),
                       let tokens = number as? Int, tokens > 0
                 else { return nil }
                 return tokens

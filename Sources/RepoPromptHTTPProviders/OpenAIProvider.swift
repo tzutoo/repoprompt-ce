@@ -1,7 +1,11 @@
 import Foundation
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
+import RepoPromptFoundation
 import SwiftOpenAI
 
 package func openAIChatCompletionOutcome(_ finishReason: IntOrStringValue?) -> RepoPromptDomainRuntime.AIProviderCompletionOutcome? {
@@ -400,10 +404,14 @@ package class OpenAIProvider: AIProvider {
         let startedAt = ContinuousClock.now
         let session = service.session
         let decoder = service.decoder
-        let (bytes, response) = try await session.bytes(for: request, delegate: session.delegate as? URLSessionTaskDelegate)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw APIError.requestFailed(description: "invalid response unable to get a valid HTTPURLResponse")
-        }
+        #if canImport(FoundationNetworking)
+            let (bytes, httpResponse) = try await DefaultHTTPClient(configuration: session.configuration).bytes(for: request)
+        #else
+            let (bytes, response) = try await session.bytes(for: request, delegate: session.delegate as? URLSessionTaskDelegate)
+            guard let httpResponse = response as? HTTPURLResponse else {
+                throw APIError.requestFailed(description: "invalid response unable to get a valid HTTPURLResponse")
+            }
+        #endif
         guard httpResponse.statusCode == 200 else {
             var errorMessage = "status code \(httpResponse.statusCode)"
             do {

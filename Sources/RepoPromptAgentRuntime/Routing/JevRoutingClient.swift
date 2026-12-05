@@ -1,4 +1,8 @@
 import Foundation
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
+import RepoPromptFoundation
 
 package protocol JevHTTPTransport: Sendable {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse)
@@ -6,9 +10,14 @@ package protocol JevHTTPTransport: Sendable {
 
 package struct JevURLSessionTransport: JevHTTPTransport {
     package func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let response = response as? HTTPURLResponse else { throw JevRoutingClientError.invalidResponse }
-        return (data, response)
+        #if canImport(FoundationNetworking)
+            let result = try await DefaultHTTPClient.discoveryClient.data(for: request)
+            return (result.data, result.http)
+        #else
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let response = response as? HTTPURLResponse else { throw JevRoutingClientError.invalidResponse }
+            return (data, response)
+        #endif
     }
 
     package init() {}

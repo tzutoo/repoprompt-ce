@@ -1,7 +1,7 @@
-import CryptoKit
 import Foundation
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 
 package enum ACPRuntimeEventParsing {
     package static func extractContentText(from value: Any?) -> String? {
@@ -153,7 +153,7 @@ package enum ACPRuntimeEventParsing {
     }
 
     package static func stableInvocationUUID(namespace: String = "acp-tool", rawValue: String) -> UUID {
-        let digest = Array(SHA256.hash(data: Data("\(namespace)|\(rawValue)".utf8)))
+        let digest = Array(PlatformCrypto.sha256(Data("\(namespace)|\(rawValue)".utf8)))
         let bytes: uuid_t = (
             digest[0], digest[1], digest[2], digest[3],
             digest[4], digest[5], digest[6], digest[7],

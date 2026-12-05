@@ -1,6 +1,6 @@
-import CryptoKit
 import Foundation
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 import RepoPromptShared
 
 // The value model of one cross-session send: request, liveness probe, commit fence, outcomes, the
@@ -713,9 +713,7 @@ package enum AgentSessionLinkMessageDigest {
     /// the two fields.
     package static func digest(message: String, workflowSelector: String) -> String {
         let canonical = "\(workflowSelector.utf8.count):\(workflowSelector)\(message)"
-        return SHA256.hash(data: Data(canonical.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
+        return PlatformCrypto.sha256Hex(Data(canonical.utf8))
     }
 
     /// Digest of a managed `steer`, in its own domain.
@@ -726,9 +724,7 @@ package enum AgentSessionLinkMessageDigest {
     /// (or the reverse) returns `idempotency_conflict` instead of replaying the other operation.
     package static func steerDigest(message: String) -> String {
         let canonical = "steer:\(message)"
-        return SHA256.hash(data: Data(canonical.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
+        return PlatformCrypto.sha256Hex(Data(canonical.utf8))
     }
 
     /// Request identity of an overseer compaction.
@@ -738,15 +734,11 @@ package enum AgentSessionLinkMessageDigest {
     /// `send` and `compact` is therefore an `idempotency_conflict`, never a replay of the other
     /// operation's receipt.
     package static func compactDigest() -> String {
-        SHA256.hash(data: Data("agent_session_link.compact/v1".utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
+        PlatformCrypto.sha256Hex(Data("agent_session_link.compact/v1".utf8))
     }
 
     /// A stop request shares the send/steer ledger but cannot collide with either.
     package static func stopDigest() -> String {
-        SHA256.hash(data: Data("agent_session_link.stop/v1".utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
+        PlatformCrypto.sha256Hex(Data("agent_session_link.stop/v1".utf8))
     }
 }

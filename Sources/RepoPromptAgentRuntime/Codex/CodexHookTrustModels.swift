@@ -1,5 +1,5 @@
-import CryptoKit
 import Foundation
+import RepoPromptPlatform
 
 package struct CodexHookUTF8Identity: Hashable {
     package let bytes: [UInt8]
@@ -266,7 +266,7 @@ package struct CodexHookInventory: Hashable {
             Self.appendLengthPrefixed(hook.key, to: &data)
             Self.appendLengthPrefixed(hook.currentHash, to: &data)
         }
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return PlatformCrypto.sha256Hex(data)
     }
 
     package static func decode(result: [String: Any], executionCWD: String) throws -> Self {
