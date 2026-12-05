@@ -1,7 +1,11 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptFileSystem
+import RepoPromptPlatform
 import RepoPromptVCS
 
 package enum GitTargetEvidenceFamily: UInt8, Equatable {
@@ -349,7 +353,7 @@ enum GitTargetEvidenceManifestCodec {
     static let magic = Data("RPGITEV1".utf8)
     static let recordMarker: UInt8 = 0x52
     static let footerMarker: UInt8 = 0x46
-    static let footerPayloadByteCount = 8 * 3 + SHA256.byteCount
+    static let footerPayloadByteCount = 8 * 3 + PlatformCrypto.sha256ByteCount
     static let maximumHeaderPayloadByteCount = 4 * 1024 * 1024
     static let maximumRecordPayloadByteCount = SpillBackedSortedArtifactChecked.maximumFrameByteCount - 5
 
@@ -437,10 +441,10 @@ enum GitTargetEvidenceManifestCodec {
               !identity.repositoryGitDirectory.canonicalPathBytes.isEmpty,
               !identity.commandArguments.isEmpty,
               !identity.commandFormatBytes.isEmpty,
-              identity.environmentIdentityBytes.count == SHA256.byteCount,
-              identity.commandOutputDigestBytes.count == SHA256.byteCount,
+              identity.environmentIdentityBytes.count == PlatformCrypto.sha256ByteCount,
+              identity.commandOutputDigestBytes.count == PlatformCrypto.sha256ByteCount,
               [Data("sha1".utf8), Data("sha256".utf8)].contains(identity.objectFormatBytes),
-              identity.authority.snapshotDigestBytes.count == SHA256.byteCount,
+              identity.authority.snapshotDigestBytes.count == PlatformCrypto.sha256ByteCount,
               validAbsolutePath(identity.physicalWorktree.canonicalPathBytes),
               validAbsolutePath(identity.repositoryCommonDirectory.canonicalPathBytes),
               validAbsolutePath(identity.repositoryGitDirectory.canonicalPathBytes),
@@ -452,7 +456,7 @@ enum GitTargetEvidenceManifestCodec {
         append(header.schemaVersion, to: &frame)
         append(payloadCount, to: &frame)
         frame.append(payload)
-        frame.append(Data(SHA256.hash(data: payload)))
+        frame.append(PlatformCrypto.sha256(payload))
         return frame
     }
 
@@ -469,8 +473,8 @@ enum GitTargetEvidenceManifestCodec {
               payloadCount > 0, payloadCount <= maximumHeaderPayloadByteCount
         else { throw GitTargetEvidenceManifestError.corrupt("unsupported header") }
         let payload = try readExact(descriptor, count: Int(payloadCount))
-        let checksum = try readExact(descriptor, count: SHA256.byteCount)
-        guard checksum == Data(SHA256.hash(data: payload)) else {
+        let checksum = try readExact(descriptor, count: PlatformCrypto.sha256ByteCount)
+        guard checksum == PlatformCrypto.sha256(payload) else {
             throw GitTargetEvidenceManifestError.corrupt("header checksum")
         }
         var encoded = prefix
@@ -493,7 +497,7 @@ enum GitTargetEvidenceManifestCodec {
     }
 
     static func encodeFooter(_ footer: GitTargetEvidenceManifestFooter) throws -> Data {
-        guard footer.digest.count == SHA256.byteCount else {
+        guard footer.digest.count == PlatformCrypto.sha256ByteCount else {
             throw GitTargetEvidenceManifestError.corrupt("invalid footer digest")
         }
         var frame = Data([footerMarker])
@@ -513,7 +517,7 @@ enum GitTargetEvidenceManifestCodec {
             recordCount: cursor.readUInt64(),
             recordPayloadByteCount: cursor.readUInt64(),
             pathPayloadByteCount: cursor.readUInt64(),
-            digest: cursor.readData(count: SHA256.byteCount)
+            digest: cursor.readData(count: PlatformCrypto.sha256ByteCount)
         )
         guard cursor.remaining == 0 else {
             throw GitTargetEvidenceManifestError.corrupt("invalid footer")
@@ -528,7 +532,7 @@ enum GitTargetEvidenceManifestCodec {
         while offset < count {
             let amount = data.withUnsafeMutableBytes { buffer -> Int in
                 guard let base = buffer.baseAddress else { return -1 }
-                return Darwin.read(descriptor, base.advanced(by: offset), count - offset)
+                return PlatformPOSIX.read(descriptor, base.advanced(by: offset), count - offset)
             }
             if amount > 0 { offset += amount }
             else if amount == 0 { throw GitTargetEvidenceManifestError.corrupt("truncated file") }
@@ -633,8 +637,8 @@ enum GitTargetEvidenceManifestCodec {
               !common.canonicalPathBytes.isEmpty,
               !gitDirectory.canonicalPathBytes.isEmpty,
               !commandFormat.isEmpty,
-              environmentIdentity.count == SHA256.byteCount,
-              commandOutputDigest.count == SHA256.byteCount,
+              environmentIdentity.count == PlatformCrypto.sha256ByteCount,
+              commandOutputDigest.count == PlatformCrypto.sha256ByteCount,
               !objectFormat.isEmpty,
               !snapshotDigest.isEmpty
         else { throw GitTargetEvidenceManifestError.corrupt("invalid header identity") }
@@ -1122,7 +1126,7 @@ final class GitTargetEvidenceManifestReader<Codec: GitTargetEvidenceRecordCodec>
 
     private let descriptor: Int32
     private let retainedLease: GitTargetEvidenceManifestLease<Codec>
-    private var digest: SHA256
+    private var digest: PlatformSHA256Hasher
     private var previousRecord: Codec.Record?
     private var recordCount: UInt64 = 0
     private var recordPayloadByteCount: UInt64 = 0
@@ -1136,14 +1140,14 @@ final class GitTargetEvidenceManifestReader<Codec: GitTargetEvidenceRecordCodec>
         guard headerFrame.header == lease.header, headerFrame.header.family == Codec.family else {
             throw GitTargetEvidenceManifestError.corrupt("lease header mismatch")
         }
-        var digest = SHA256()
+        var digest = PlatformSHA256Hasher()
         digest.update(data: headerFrame.encodedFrame)
         self.digest = digest
         header = headerFrame.header
         try lease.validateOpenDescriptor(descriptor)
     }
 
-    deinit { Darwin.close(descriptor) }
+    deinit { PlatformPOSIX.close(descriptor) }
 
     func next() throws -> Codec.Record? {
         lock.lock()
@@ -1204,10 +1208,10 @@ final class GitTargetEvidenceManifestReader<Codec: GitTargetEvidenceRecordCodec>
             guard parsed.recordCount == recordCount,
                   parsed.recordPayloadByteCount == recordPayloadByteCount,
                   parsed.pathPayloadByteCount == pathPayloadByteCount,
-                  parsed.digest == Data(digest.finalize())
+                  parsed.digest == digest.finalizeData()
             else { throw GitTargetEvidenceManifestError.corrupt("footer mismatch") }
             var trailing: UInt8 = 0
-            let trailingCount = Darwin.read(descriptor, &trailing, 1)
+            let trailingCount = PlatformPOSIX.read(descriptor, &trailing, 1)
             if trailingCount < 0 { throw GitTargetEvidenceManifestError.io(operation: "trailing-read", code: errno) }
             guard trailingCount == 0 else { throw GitTargetEvidenceManifestError.corrupt("trailing bytes") }
             try retainedLease.validateOpenDescriptor(descriptor)

@@ -468,6 +468,7 @@
         "RepoPromptFoundation",
         "RepoPromptInstrumentation",
         "RepoPromptPersistence",
+        "RepoPromptPlatform",
         "RepoPromptRegexCore",
         "RepoPromptSettingsCore",
         "RepoPromptShared",

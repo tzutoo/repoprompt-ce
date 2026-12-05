@@ -1,12 +1,12 @@
 import Foundation
 import RepoPromptFileSystem
 import RepoPromptWorkspaceCore
-#if DEBUG || EDIT_FLOW_PERF
+#if (DEBUG || EDIT_FLOW_PERF) && canImport(os)
     import os
 #endif
 
 package enum RepoFileReplayPerf {
-    #if DEBUG || EDIT_FLOW_PERF
+    #if (DEBUG || EDIT_FLOW_PERF) && canImport(os)
         package typealias State = OSSignpostIntervalState
         static let signposter = OSSignposter(subsystem: "com.repoprompt.workspace", category: "file-replay")
         static var isEnabled: Bool {

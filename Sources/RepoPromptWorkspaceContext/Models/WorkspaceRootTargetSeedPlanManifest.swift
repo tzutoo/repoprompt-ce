@@ -1,7 +1,11 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptFileSystem
+import RepoPromptPlatform
 
 extension GitTargetEvidenceAuthorityIdentity: @unchecked Sendable {}
 
@@ -188,7 +192,7 @@ private enum WorkspaceRootTargetSeedPlanCodec {
     static let magic = Data("RPTGPLN1".utf8)
     static let recordMarker: UInt8 = 0x52
     static let footerMarker: UInt8 = 0x46
-    static let digestByteCount = SHA256.byteCount
+    static let digestByteCount = PlatformCrypto.sha256ByteCount
     static let maximumHeaderPayloadByteCount = 4 * 1024 * 1024
     static let maximumRecordPayloadByteCount = SpillBackedSortedArtifactChecked.maximumFrameByteCount - 5
     static let footerPayloadByteCount = 8 * 8 + digestByteCount
@@ -334,7 +338,7 @@ private enum WorkspaceRootTargetSeedPlanCodec {
         append(header.schemaVersion, to: &frame)
         append(payloadCount, to: &frame)
         frame.append(payload)
-        frame.append(Data(SHA256.hash(data: payload)))
+        frame.append(PlatformCrypto.sha256(payload))
         return frame
     }
 
@@ -351,7 +355,7 @@ private enum WorkspaceRootTargetSeedPlanCodec {
         else { throw WorkspaceRootTargetSeedPlanManifestError.corrupt("unsupported header") }
         let payload = try readExact(descriptor, count: Int(payloadCount))
         let checksum = try readExact(descriptor, count: digestByteCount)
-        guard checksum == Data(SHA256.hash(data: payload)) else {
+        guard checksum == PlatformCrypto.sha256(payload) else {
             throw WorkspaceRootTargetSeedPlanManifestError.corrupt("header checksum")
         }
         let header = try decodeHeader(payload, schema: schema)
@@ -491,7 +495,7 @@ private enum WorkspaceRootTargetSeedPlanCodec {
         try data.withUnsafeMutableBytes { raw in
             guard let base = raw.baseAddress else { return }
             while offset < count {
-                let amount = Darwin.read(descriptor, base.advanced(by: offset), count - offset)
+                let amount = PlatformPOSIX.read(descriptor, base.advanced(by: offset), count - offset)
                 if amount > 0 { offset += amount }
                 else if amount == 0 { throw WorkspaceRootTargetSeedPlanManifestError.corrupt("truncated file") }
                 else if errno != EINTR { throw WorkspaceRootTargetSeedPlanManifestError.io(operation: "read", code: errno) }
@@ -608,7 +612,7 @@ private struct WorkspaceRootTargetSeedPlanSpillFormat: SpillBackedSortedArtifact
 
     let fileExtension = "target-seed-plan"
     let maximumEncodedHeaderByteCount = WorkspaceRootTargetSeedPlanCodec.magic.count + 8 +
-        WorkspaceRootTargetSeedPlanCodec.maximumHeaderPayloadByteCount + SHA256.byteCount
+        WorkspaceRootTargetSeedPlanCodec.maximumHeaderPayloadByteCount + PlatformCrypto.sha256ByteCount
     let maximumEncodedFooterByteCount = 1 + WorkspaceRootTargetSeedPlanCodec.footerPayloadByteCount
 
     func error(_ failure: SpillBackedSortedArtifactFailure) -> any Error {
@@ -818,7 +822,7 @@ final class WorkspaceRootTargetSeedPlanManifestLease: @unchecked Sendable {
         let descriptor = try spillLease.openValidatedDescriptor()
         do { return try WorkspaceRootTargetSeedPlanManifestReader(descriptor: descriptor, lease: self) }
         catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }
@@ -834,7 +838,7 @@ final class WorkspaceRootTargetSeedPlanManifestLease: @unchecked Sendable {
                 startingOffset: offset
             )
         } catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }
@@ -851,7 +855,7 @@ final class WorkspaceRootTargetSeedPlanManifestReader: @unchecked Sendable {
 
     private let descriptor: Int32
     private let retainedLease: WorkspaceRootTargetSeedPlanManifestLease
-    private var digest: SHA256
+    private var digest: PlatformSHA256Hasher
     private var previousPath: Data?
     private var accumulator = WorkspaceRootTargetSeedPlanAccumulator()
     private let lock = NSLock()
@@ -863,14 +867,14 @@ final class WorkspaceRootTargetSeedPlanManifestReader: @unchecked Sendable {
         guard headerFrame.header == lease.header else {
             throw WorkspaceRootTargetSeedPlanManifestError.corrupt("lease header mismatch")
         }
-        var digest = SHA256()
+        var digest = PlatformSHA256Hasher()
         digest.update(data: headerFrame.encodedFrame)
         self.digest = digest
         header = headerFrame.header
         try lease.validateOpenDescriptor(descriptor)
     }
 
-    deinit { Darwin.close(descriptor) }
+    deinit { PlatformPOSIX.close(descriptor) }
 
     func nextRecordFileOffset() throws -> Int64 {
         let offset = Darwin.lseek(descriptor, 0, SEEK_CUR)
@@ -942,11 +946,11 @@ final class WorkspaceRootTargetSeedPlanManifestReader: @unchecked Sendable {
                 reusedBaseFileCount: accumulator.reusedBaseFileCount,
                 overlayFileCount: accumulator.overlayFileCount,
                 recordPayloadByteCount: accumulator.recordPayloadByteCount,
-                digest: Data(digest.finalize())
+                digest: digest.finalizeData()
             )
             guard parsed == expected else { throw WorkspaceRootTargetSeedPlanManifestError.corrupt("footer mismatch") }
             var trailing: UInt8 = 0
-            let trailingCount = Darwin.read(descriptor, &trailing, 1)
+            let trailingCount = PlatformPOSIX.read(descriptor, &trailing, 1)
             if trailingCount < 0 { throw WorkspaceRootTargetSeedPlanManifestError.io(operation: "trailing-read", code: errno) }
             guard trailingCount == 0 else { throw WorkspaceRootTargetSeedPlanManifestError.corrupt("trailing bytes") }
             try retainedLease.validateOpenDescriptor(descriptor)
@@ -981,7 +985,7 @@ final class WorkspaceRootTargetSeedPlanManifestLookupReader: @unchecked Sendable
         try lease.validateOpenDescriptor(descriptor)
     }
 
-    deinit { Darwin.close(descriptor) }
+    deinit { PlatformPOSIX.close(descriptor) }
 
     func next() throws -> WorkspaceRootTargetSeedPlanRecord? {
         try retainedLease.validateOpenDescriptor(descriptor)

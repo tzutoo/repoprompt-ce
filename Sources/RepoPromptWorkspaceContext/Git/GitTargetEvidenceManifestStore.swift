@@ -1,7 +1,11 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptFileSystem
+import RepoPromptPlatform
 import RepoPromptVCS
 
 package struct GitTargetEvidenceResourcePolicy: Equatable {
@@ -61,7 +65,7 @@ struct GitTargetEvidenceSpillFormat<Codec: GitTargetEvidenceRecordCodec>:
 
     let fileExtension = Codec.fileExtension
     let maximumEncodedHeaderByteCount = GitTargetEvidenceManifestCodec.magic.count + 8 +
-        GitTargetEvidenceManifestCodec.maximumHeaderPayloadByteCount + SHA256.byteCount
+        GitTargetEvidenceManifestCodec.maximumHeaderPayloadByteCount + PlatformCrypto.sha256ByteCount
     let maximumEncodedFooterByteCount = 1 + GitTargetEvidenceManifestCodec.footerPayloadByteCount
     let objectFormatBytes: Data
 
@@ -327,7 +331,7 @@ package final class GitTargetEvidenceManifestLease<Codec: GitTargetEvidenceRecor
         let descriptor = try spillLease.openValidatedDescriptor()
         do { return try GitTargetEvidenceManifestReader(descriptor: descriptor, lease: self) }
         catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }

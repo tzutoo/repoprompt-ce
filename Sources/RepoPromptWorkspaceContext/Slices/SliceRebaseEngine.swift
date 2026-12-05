@@ -1,7 +1,7 @@
-import CryptoKit
 import Foundation
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
+import RepoPromptPlatform
 
 package enum SliceRebaseEngine {
     package struct Result {
@@ -478,8 +478,6 @@ package enum SliceRebaseEngine {
     }
 
     private static func signature(for lines: [String]) -> String {
-        SHA256.hash(data: Data(lines.joined(separator: "\n").utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
+        PlatformCrypto.sha256Hex(Data(lines.joined(separator: "\n").utf8))
     }
 }

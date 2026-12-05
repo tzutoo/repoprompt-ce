@@ -1,7 +1,11 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptFileSystem
+import RepoPromptPlatform
 import RepoPromptVCS
 
 package struct GitBlobIdentityServiceHooks {
@@ -111,9 +115,9 @@ package actor GitBlobIdentityService {
         input.append(validatedWorktreeBytes)
         let actual: String = switch oid.objectFormat {
         case .sha1:
-            Insecure.SHA1.hash(data: input).map { String(format: "%02x", $0) }.joined()
+            PlatformCrypto.sha1(input).map { String(format: "%02x", $0) }.joined()
         case .sha256:
-            SHA256.hash(data: input).map { String(format: "%02x", $0) }.joined()
+            PlatformCrypto.sha256Hex(input)
         }
         if actual == oid.lowercaseHex {
             digestMatchCount &+= 1
@@ -726,15 +730,26 @@ package actor GitBlobIdentityService {
     }
 
     private static func lstatFingerprint(_ value: stat) -> GitBlobLStatFingerprint {
-        GitBlobLStatFingerprint(
+        #if canImport(Darwin)
+            let modSec = Int64(value.st_mtimespec.tv_sec)
+            let modNsec = Int64(value.st_mtimespec.tv_nsec)
+            let changeSec = Int64(value.st_ctimespec.tv_sec)
+            let changeNsec = Int64(value.st_ctimespec.tv_nsec)
+        #else
+            let modSec = Int64(value.st_mtim.tv_sec)
+            let modNsec = Int64(value.st_mtim.tv_nsec)
+            let changeSec = Int64(value.st_ctim.tv_sec)
+            let changeNsec = Int64(value.st_ctim.tv_nsec)
+        #endif
+        return GitBlobLStatFingerprint(
             device: safeDeviceID(value.st_dev),
             inode: UInt64(value.st_ino),
             mode: UInt16(value.st_mode),
             size: Int64(value.st_size),
-            modificationSeconds: Int64(value.st_mtimespec.tv_sec),
-            modificationNanoseconds: Int64(value.st_mtimespec.tv_nsec),
-            changeSeconds: Int64(value.st_ctimespec.tv_sec),
-            changeNanoseconds: Int64(value.st_ctimespec.tv_nsec)
+            modificationSeconds: modSec,
+            modificationNanoseconds: modNsec,
+            changeSeconds: changeSec,
+            changeNanoseconds: changeNsec
         )
     }
 
@@ -761,12 +776,12 @@ package actor GitBlobIdentityService {
         for url in Dictionary(grouping: urls, by: { $0.standardizedFileURL.path }).keys.sorted() {
             append(fingerprint: lstatFingerprint(at: URL(fileURLWithPath: url)), to: &data)
         }
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return PlatformCrypto.sha256Hex(data)
     }
 
     private static func repositoryLayoutFingerprint(_ layout: GitRepositoryLayout?) -> String {
         guard let layout else {
-            return SHA256.hash(data: Data("unresolved".utf8)).map { String(format: "%02x", $0) }.joined()
+            return PlatformCrypto.sha256Hex(Data("unresolved".utf8))
         }
         var data = Data()
         for url in [layout.dotGitPath, layout.gitDir, layout.commonDir] {
@@ -783,7 +798,7 @@ package actor GitBlobIdentityService {
             data.append(contents)
             data.append(0)
         }
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return PlatformCrypto.sha256Hex(data)
     }
 
     private static func semanticDigest(
@@ -809,9 +824,7 @@ package actor GitBlobIdentityService {
                 value.workingTreeEncoding.semanticValue
             ])
         }
-        return SHA256.hash(data: Data(lines.joined(separator: "\0").utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
+        return PlatformCrypto.sha256Hex(Data(lines.joined(separator: "\0").utf8))
     }
 
     private static func append(fingerprint: GitBlobLStatFingerprint?, to data: inout Data) {

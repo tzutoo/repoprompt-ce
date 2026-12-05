@@ -1,6 +1,6 @@
-import CryptoKit
 import Foundation
 import RepoPromptFoundation
+import RepoPromptPlatform
 import RepoPromptShared
 
 /// Compatibility seam for app/MCP consumers; build selection has one authority.
@@ -66,8 +66,7 @@ package actor PartitionStore {
     private func repoKey(forRoot rootPath: String) -> String {
         let std = (rootPath as NSString).standardizingPath
         let leaf = (std as NSString).lastPathComponent
-        let digest = SHA256.hash(data: Data(std.utf8))
-        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        let hex = PlatformCrypto.sha256Hex(Data(std.utf8))
         let short = String(hex.prefix(12))
         return "\(leaf)-\(short)"
     }

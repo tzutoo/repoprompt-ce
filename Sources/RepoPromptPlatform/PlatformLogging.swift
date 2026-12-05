@@ -64,6 +64,14 @@ public struct PlatformLogger: Sendable {
         #endif
     }
 
+    public func fault(_ message: String) {
+        #if canImport(OSLog)
+            logger.fault("\(message, privacy: .public)")
+        #else
+            emit(level: "FAULT", message: message)
+        #endif
+    }
+
     #if !canImport(OSLog)
         private func emit(level: String, message: String) {
             let line = "[\(level)] [\(subsystem):\(category)] \(message)\n"

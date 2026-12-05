@@ -1,9 +1,14 @@
-import CoreFoundation
-import CoreServices
+#if canImport(CoreFoundation)
+    import CoreFoundation
+#endif
+#if canImport(CoreServices)
+    import CoreServices
+#endif
 import Dispatch
 import Foundation
 import RepoPromptFileSystem
 import RepoPromptFoundation
+import RepoPromptPlatform
 import RepoPromptVCS
 
 enum GitWorkspaceMetadataMonitorError: LocalizedError, Equatable {
@@ -782,9 +787,13 @@ private final class GitMetadataFSEventSource: @unchecked Sendable {
     private let deliveryBarrier = FSEventAsyncDeliveryBarrier()
     private let deliveryGeneration: FSEventAsyncDeliveryBarrier.Generation
     private let lock = NSLock()
-    private var stream: FSEventStreamRef?
-    private var directorySource: DispatchSourceFileSystemObject?
-    private var selfPointer: UnsafeMutableRawPointer?
+    #if canImport(CoreServices)
+        private var stream: FSEventStreamRef?
+        private var directorySource: DispatchSourceFileSystemObject?
+        private var selfPointer: UnsafeMutableRawPointer?
+    #else
+        private var platformWatcher: PlatformDirectoryWatcher?
+    #endif
     private var isCancelled = false
     private var requiresRecovery = false
 
@@ -799,87 +808,114 @@ private final class GitMetadataFSEventSource: @unchecked Sendable {
             qos: .utility
         )
         deliveryGeneration = deliveryBarrier.currentGeneration
-        if case .exactFile = target.scope {
-            let descriptor = open(target.watchRootURL.path, O_EVTONLY | O_CLOEXEC)
-            guard descriptor >= 0 else {
-                throw GitWorkspaceMetadataMonitorError.unwatchablePath
-            }
-            let source = DispatchSource.makeFileSystemObjectSource(
-                fileDescriptor: descriptor,
-                eventMask: [.write, .rename, .delete, .attrib, .extend, .link, .revoke],
-                queue: queue
-            )
-            source.setEventHandler { [weak self, weak source] in
-                guard let self, let source else { return }
-                var kinds = target.eventKinds
-                if !source.data.intersection([.rename, .delete, .revoke]).isEmpty {
-                    kinds.insert(.monitorGap)
+        #if canImport(CoreServices)
+            if case .exactFile = target.scope {
+                let descriptor = open(target.watchRootURL.path, O_EVTONLY | O_CLOEXEC)
+                guard descriptor >= 0 else {
+                    throw GitWorkspaceMetadataMonitorError.unwatchablePath
                 }
-                self.onEvent(kinds, false)
+                let source = DispatchSource.makeFileSystemObjectSource(
+                    fileDescriptor: descriptor,
+                    eventMask: [.write, .rename, .delete, .attrib, .extend, .link, .revoke],
+                    queue: queue
+                )
+                source.setEventHandler { [weak self, weak source] in
+                    guard let self, let source else { return }
+                    var kinds = target.eventKinds
+                    if !source.data.intersection([.rename, .delete, .revoke]).isEmpty {
+                        kinds.insert(.monitorGap)
+                    }
+                    self.onEvent(kinds, false)
+                }
+                source.setCancelHandler {
+                    close(descriptor)
+                }
+                directorySource = source
+                source.resume()
+                return
             }
-            source.setCancelHandler {
-                close(descriptor)
+            selfPointer = Unmanaged.passRetained(self).toOpaque()
+            var context = FSEventStreamContext(
+                version: 0,
+                info: selfPointer,
+                retain: nil,
+                release: nil,
+                copyDescription: nil
+            )
+            let flags = FSEventStreamCreateFlags(
+                kFSEventStreamCreateFlagUseCFTypes
+                    | kFSEventStreamCreateFlagFileEvents
+                    | kFSEventStreamCreateFlagNoDefer
+            )
+            stream = FSEventStreamCreate(
+                kCFAllocatorDefault,
+                Self.callback,
+                &context,
+                [target.watchRootURL.path] as CFArray,
+                FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+                0,
+                flags
+            )
+            guard let stream else {
+                releaseSelfPointer()
+                throw GitWorkspaceMetadataMonitorError.streamCreationFailed
             }
-            directorySource = source
-            source.resume()
-            return
-        }
-        selfPointer = Unmanaged.passRetained(self).toOpaque()
-        var context = FSEventStreamContext(
-            version: 0,
-            info: selfPointer,
-            retain: nil,
-            release: nil,
-            copyDescription: nil
-        )
-        let flags = FSEventStreamCreateFlags(
-            kFSEventStreamCreateFlagUseCFTypes
-                | kFSEventStreamCreateFlagFileEvents
-                | kFSEventStreamCreateFlagNoDefer
-        )
-        stream = FSEventStreamCreate(
-            kCFAllocatorDefault,
-            Self.callback,
-            &context,
-            [target.watchRootURL.path] as CFArray,
-            FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
-            0,
-            flags
-        )
-        guard let stream else {
-            releaseSelfPointer()
-            throw GitWorkspaceMetadataMonitorError.streamCreationFailed
-        }
-        FSEventStreamSetDispatchQueue(stream, queue)
-        guard FSEventStreamStart(stream) else {
-            FSEventStreamInvalidate(stream)
-            FSEventStreamRelease(stream)
-            self.stream = nil
-            releaseSelfPointer()
-            throw GitWorkspaceMetadataMonitorError.streamStartFailed
-        }
+            FSEventStreamSetDispatchQueue(stream, queue)
+            guard FSEventStreamStart(stream) else {
+                FSEventStreamInvalidate(stream)
+                FSEventStreamRelease(stream)
+                self.stream = nil
+                releaseSelfPointer()
+                throw GitWorkspaceMetadataMonitorError.streamStartFailed
+            }
         // `FSEventStreamStart` installs observation before retain returns. The
         // authority layer crosses an asynchronous delivery cut before admitting
         // or reusing evidence, so activation never blocks this actor on
         // `FSEventStreamFlushSync`.
+        #else
+            let watchPath = target.watchRootURL.path
+            guard let watcher = PlatformDirectoryWatcher(
+                rootPath: watchPath,
+                initialEventID: 0,
+                onEvents: { [weak self] events in
+                    guard let self else { return }
+                    let entries = events.map {
+                        FSEventCallbackEntry(path: $0.path, flags: $0.flags, id: $0.eventID)
+                    }
+                    guard !entries.isEmpty else { return }
+                    queue.async { [weak self] in
+                        self?.handle(payload: FSEventCallbackPayload(entries: entries))
+                    }
+                }
+            ) else {
+                throw GitWorkspaceMetadataMonitorError.streamStartFailed
+            }
+            platformWatcher = watcher
+        #endif
     }
 
     func flush() async -> Bool {
-        let sourceState: (flushTarget: FSEventStreamEventId?, hasDirectorySource: Bool) = lock.withLock {
-            guard !isCancelled, !requiresRecovery else { return (nil, false) }
-            if let stream {
-                return (FSEventStreamFlushAsync(stream), false)
+        #if canImport(CoreServices)
+            let sourceState: (flushTarget: FSEventStreamEventId?, hasDirectorySource: Bool) = lock.withLock {
+                guard !isCancelled, !requiresRecovery else { return (nil, false) }
+                if let stream {
+                    return (FSEventStreamFlushAsync(stream), false)
+                }
+                return (nil, directorySource != nil)
             }
-            return (nil, directorySource != nil)
-        }
-        if let flushTarget = sourceState.flushTarget {
-            guard await deliveryBarrier.waitUntilDelivered(
-                flushTarget,
-                generation: deliveryGeneration
-            ) else { return false }
-        } else if !sourceState.hasDirectorySource {
-            return false
-        }
+            if let flushTarget = sourceState.flushTarget {
+                guard await deliveryBarrier.waitUntilDelivered(
+                    flushTarget,
+                    generation: deliveryGeneration
+                ) else { return false }
+            } else if !sourceState.hasDirectorySource {
+                return false
+            }
+        #else
+            guard lock.withLock({ !isCancelled && !requiresRecovery && platformWatcher != nil }) else {
+                return false
+            }
+        #endif
         await withCheckedContinuation { continuation in
             queue.async {
                 continuation.resume()
@@ -902,38 +938,47 @@ private final class GitMetadataFSEventSource: @unchecked Sendable {
         }
         isCancelled = true
         requiresRecovery = true
-        let stream = stream
-        self.stream = nil
-        let directorySource = directorySource
-        self.directorySource = nil
-        lock.unlock()
-        directorySource?.cancel()
-        if let stream {
-            FSEventStreamStop(stream)
-            FSEventStreamInvalidate(stream)
-            FSEventStreamRelease(stream)
-        }
-        releaseSelfPointer()
+        #if canImport(CoreServices)
+            let stream = stream
+            self.stream = nil
+            let directorySource = directorySource
+            self.directorySource = nil
+            lock.unlock()
+            directorySource?.cancel()
+            if let stream {
+                FSEventStreamStop(stream)
+                FSEventStreamInvalidate(stream)
+                FSEventStreamRelease(stream)
+            }
+            releaseSelfPointer()
+        #else
+            let watcher = platformWatcher
+            platformWatcher = nil
+            lock.unlock()
+            watcher?.stop()
+        #endif
     }
 
     deinit {
         cancel()
     }
 
-    private func handle(
-        eventCount: Int,
-        eventPaths: UnsafeMutableRawPointer,
-        eventFlags: UnsafePointer<FSEventStreamEventFlags>,
-        eventIDs: UnsafePointer<FSEventStreamEventId>
-    ) {
-        guard let payload = FileSystemService.buildOwnedFSEventPayload(
-            numEvents: eventCount,
-            eventPaths: eventPaths,
-            eventFlags: eventFlags,
-            eventIds: eventIDs
-        ) else { return }
-        handle(payload: payload)
-    }
+    #if canImport(CoreServices)
+        private func handle(
+            eventCount: Int,
+            eventPaths: UnsafeMutableRawPointer,
+            eventFlags: UnsafePointer<FSEventStreamEventFlags>,
+            eventIDs: UnsafePointer<FSEventStreamEventId>
+        ) {
+            guard let payload = FileSystemService.buildOwnedFSEventPayload(
+                numEvents: eventCount,
+                eventPaths: eventPaths,
+                eventFlags: eventFlags,
+                eventIds: eventIDs
+            ) else { return }
+            handle(payload: payload)
+        }
+    #endif
 
     private func handle(payload: FSEventCallbackPayload) {
         guard deliveryBarrier.currentGeneration == deliveryGeneration,
@@ -988,25 +1033,27 @@ private final class GitMetadataFSEventSource: @unchecked Sendable {
         }
     #endif
 
-    private func releaseSelfPointer() {
-        lock.lock()
-        let pointer = selfPointer
-        selfPointer = nil
-        lock.unlock()
-        if let pointer {
-            Unmanaged<GitMetadataFSEventSource>.fromOpaque(pointer).release()
+    #if canImport(CoreServices)
+        private func releaseSelfPointer() {
+            lock.lock()
+            let pointer = selfPointer
+            selfPointer = nil
+            lock.unlock()
+            if let pointer {
+                Unmanaged<GitMetadataFSEventSource>.fromOpaque(pointer).release()
+            }
         }
-    }
 
-    private static let callback: FSEventStreamCallback = {
-        _, context, eventCount, eventPaths, eventFlags, eventIDs in
-        guard let context else { return }
-        let source = Unmanaged<GitMetadataFSEventSource>.fromOpaque(context).takeUnretainedValue()
-        source.handle(
-            eventCount: Int(eventCount),
-            eventPaths: eventPaths,
-            eventFlags: eventFlags,
-            eventIDs: eventIDs
-        )
-    }
+        private static let callback: FSEventStreamCallback = {
+            _, context, eventCount, eventPaths, eventFlags, eventIDs in
+            guard let context else { return }
+            let source = Unmanaged<GitMetadataFSEventSource>.fromOpaque(context).takeUnretainedValue()
+            source.handle(
+                eventCount: Int(eventCount),
+                eventPaths: eventPaths,
+                eventFlags: eventFlags,
+                eventIDs: eventIDs
+            )
+        }
+    #endif
 }

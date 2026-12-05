@@ -312,6 +312,14 @@ public enum PlatformUTType: String, Sendable, Equatable {
             #endif
         }
 
+        public static func access(_ path: UnsafePointer<CChar>, _ mode: Int32) -> Int32 {
+            #if canImport(Darwin)
+                return Darwin.access(path, mode)
+            #else
+                return Glibc.access(path, mode)
+            #endif
+        }
+
         public static var sockStream: Int32 {
             #if canImport(Darwin)
                 return SOCK_STREAM

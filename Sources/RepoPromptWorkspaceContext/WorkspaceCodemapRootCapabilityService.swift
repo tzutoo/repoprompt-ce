@@ -1,8 +1,12 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptFileSystem
 import RepoPromptPersistence
+import RepoPromptPlatform
 import RepoPromptVCS
 import RepoPromptWorkspaceCore
 
@@ -50,15 +54,26 @@ package struct WorkspaceCodemapPathFingerprintClient {
         guard status == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
+        #if canImport(Darwin)
+            let modSec = Int64(value.st_mtimespec.tv_sec)
+            let modNsec = Int64(value.st_mtimespec.tv_nsec)
+            let changeSec = Int64(value.st_ctimespec.tv_sec)
+            let changeNsec = Int64(value.st_ctimespec.tv_nsec)
+        #else
+            let modSec = Int64(value.st_mtim.tv_sec)
+            let modNsec = Int64(value.st_mtim.tv_nsec)
+            let changeSec = Int64(value.st_ctim.tv_sec)
+            let changeNsec = Int64(value.st_ctim.tv_nsec)
+        #endif
         return GitBlobLStatFingerprint(
             device: safeDeviceID(value.st_dev),
             inode: UInt64(value.st_ino),
             mode: UInt16(value.st_mode),
             size: Int64(value.st_size),
-            modificationSeconds: Int64(value.st_mtimespec.tv_sec),
-            modificationNanoseconds: Int64(value.st_mtimespec.tv_nsec),
-            changeSeconds: Int64(value.st_ctimespec.tv_sec),
-            changeNanoseconds: Int64(value.st_ctimespec.tv_nsec)
+            modificationSeconds: modSec,
+            modificationNanoseconds: modNsec,
+            changeSeconds: changeSec,
+            changeNanoseconds: changeNsec
         )
     }
 }
@@ -2017,7 +2032,7 @@ package actor WorkspaceCodemapRootCapabilityService {
             }
         }
         guard (statValue.st_mode & S_IFMT) == S_IFDIR else { return .invalid }
-        guard Darwin.access(url.path, R_OK | X_OK) == 0 else {
+        guard PlatformPOSIX.access(url.path, R_OK | X_OK) == 0 else {
             return errno == EACCES || errno == EPERM ? .permissionDenied : .invalid
         }
         return .valid
@@ -2176,7 +2191,7 @@ package actor WorkspaceCodemapRootCapabilityService {
                 data.append(0)
             }
         }
-        return Self.hex(Data(SHA256.hash(data: data)))
+        return Self.hex(PlatformCrypto.sha256(data))
     }
 
     private func bindingIdentityDigest(urls: [URL]) throws -> String {
@@ -2203,7 +2218,7 @@ package actor WorkspaceCodemapRootCapabilityService {
                 data.append(0)
             }
         }
-        return Self.hex(Data(SHA256.hash(data: data)))
+        return Self.hex(PlatformCrypto.sha256(data))
     }
 
     private func descriptorEvidence(
@@ -2317,7 +2332,7 @@ package actor WorkspaceCodemapRootCapabilityService {
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
             let count = buffer.withUnsafeMutableBytes { bytes in
-                Darwin.read(descriptor, bytes.baseAddress, bytes.count)
+                PlatformPOSIX.read(descriptor, bytes.baseAddress, bytes.count)
             }
             if count == 0 { return data }
             if count < 0 {
@@ -2332,15 +2347,26 @@ package actor WorkspaceCodemapRootCapabilityService {
     }
 
     private func appendStatEvidence(_ value: stat, to data: inout Data) {
+        #if canImport(Darwin)
+            let modSec = String(value.st_mtimespec.tv_sec)
+            let modNsec = String(value.st_mtimespec.tv_nsec)
+            let changeSec = String(value.st_ctimespec.tv_sec)
+            let changeNsec = String(value.st_ctimespec.tv_nsec)
+        #else
+            let modSec = String(value.st_mtim.tv_sec)
+            let modNsec = String(value.st_mtim.tv_nsec)
+            let changeSec = String(value.st_ctim.tv_sec)
+            let changeNsec = String(value.st_ctim.tv_nsec)
+        #endif
         let evidence = [
             String(value.st_dev),
             String(value.st_ino),
             String(value.st_mode),
             String(value.st_size),
-            String(value.st_mtimespec.tv_sec),
-            String(value.st_mtimespec.tv_nsec),
-            String(value.st_ctimespec.tv_sec),
-            String(value.st_ctimespec.tv_nsec)
+            modSec,
+            modNsec,
+            changeSec,
+            changeNsec
         ].joined(separator: ":")
         data.append(Data(evidence.utf8))
         data.append(0)
@@ -2351,12 +2377,20 @@ package actor WorkspaceCodemapRootCapabilityService {
     }
 
     private func sameStableStat(_ lhs: stat, _ rhs: stat) -> Bool {
-        sameDescriptorIdentity(lhs, rhs) &&
+        #if canImport(Darwin)
+            let timestampsEqual = lhs.st_mtimespec.tv_sec == rhs.st_mtimespec.tv_sec &&
+                lhs.st_mtimespec.tv_nsec == rhs.st_mtimespec.tv_nsec &&
+                lhs.st_ctimespec.tv_sec == rhs.st_ctimespec.tv_sec &&
+                lhs.st_ctimespec.tv_nsec == rhs.st_ctimespec.tv_nsec
+        #else
+            let timestampsEqual = lhs.st_mtim.tv_sec == rhs.st_mtim.tv_sec &&
+                lhs.st_mtim.tv_nsec == rhs.st_mtim.tv_nsec &&
+                lhs.st_ctim.tv_sec == rhs.st_ctim.tv_sec &&
+                lhs.st_ctim.tv_nsec == rhs.st_ctim.tv_nsec
+        #endif
+        return sameDescriptorIdentity(lhs, rhs) &&
             lhs.st_size == rhs.st_size &&
-            lhs.st_mtimespec.tv_sec == rhs.st_mtimespec.tv_sec &&
-            lhs.st_mtimespec.tv_nsec == rhs.st_mtimespec.tv_nsec &&
-            lhs.st_ctimespec.tv_sec == rhs.st_ctimespec.tv_sec &&
-            lhs.st_ctimespec.tv_nsec == rhs.st_ctimespec.tv_nsec
+            timestampsEqual
     }
 
     /// macOS exposes these immutable system aliases at the filesystem root. Normalize only
@@ -2413,7 +2447,7 @@ package actor WorkspaceCodemapRootCapabilityService {
     }
 
     private static func digestStrings(_ values: [String]) -> String {
-        hex(Data(SHA256.hash(data: Data(values.joined(separator: "\0").utf8))))
+        PlatformCrypto.sha256Hex(Data(values.joined(separator: "\0").utf8))
     }
 
     private static func hex(_ data: Data) -> String {

@@ -434,7 +434,7 @@ let package = Package(
             dependencies: [
                 "RepoPromptC", "RepoPromptCodeMapCore", "RepoPromptDomainRuntime",
                 "RepoPromptFileSystem", "RepoPromptFoundation", "RepoPromptInstrumentation",
-                "RepoPromptPersistence", "RepoPromptRegexCore", "RepoPromptSettingsCore",
+                "RepoPromptPersistence", "RepoPromptPlatform", "RepoPromptRegexCore", "RepoPromptSettingsCore",
                 "RepoPromptShared", "RepoPromptVCS", "RepoPromptWorkspaceCore"
             ],
             path: "Sources/RepoPromptWorkspaceContext",

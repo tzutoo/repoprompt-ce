@@ -1,5 +1,9 @@
-import Combine
-import CoreServices
+#if canImport(Combine)
+    import Combine
+#endif
+#if canImport(CoreServices)
+    import CoreServices
+#endif
 import Dispatch
 import Foundation
 import RepoPromptCodeMapCore
@@ -7,13 +11,11 @@ import RepoPromptDomainRuntime
 import RepoPromptFileSystem
 import RepoPromptFoundation
 import RepoPromptInstrumentation
+import RepoPromptPlatform
 import RepoPromptSettingsCore
 import RepoPromptShared
 import RepoPromptVCS
 import RepoPromptWorkspaceCore
-#if DEBUG
-    import CryptoKit
-#endif
 
 package enum WorkspaceFileTreePresentationMode: String {
     case none
@@ -7231,9 +7233,7 @@ package actor WorkspaceFileContextStore {
 
         private nonisolated static func sessionWorktreePathDigest(_ path: String) -> String {
             let standardized = StandardizedPath.absolute((path as NSString).expandingTildeInPath)
-            return SHA256.hash(data: Data(standardized.utf8))
-                .map { String(format: "%02x", $0) }
-                .joined()
+            return PlatformCrypto.sha256Hex(Data(standardized.utf8))
         }
 
         func sessionWorktreeOwnershipDebugSnapshotForTesting() -> SessionWorktreeOwnershipDebugSnapshot {

@@ -1,7 +1,13 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptC
 import RepoPromptFileSystem
 import RepoPromptPersistence
+import RepoPromptPlatform
 import RepoPromptShared
 
 /// Process-lifetime ownership for content-addressed codemap artifact infrastructure.
@@ -179,12 +185,12 @@ package enum CodeMapRepositoryNamespaceSaltStore {
         identity: MCPFilesystemIdentity,
         hooks: CodeMapRepositoryNamespaceSaltStoreHooks = .none
     ) throws -> Data {
-        let rootDescriptor = Darwin.open(
+        let rootDescriptor = PlatformPOSIX.open(
             rootURL.path,
             O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
         )
         guard rootDescriptor >= 0 else { throw ioError("root-open") }
-        defer { Darwin.close(rootDescriptor) }
+        defer { PlatformPOSIX.close(rootDescriptor) }
         var rootStatus = stat()
         guard fstat(rootDescriptor, &rootStatus) == 0 else { throw ioError("root-stat") }
         guard rootStatus.st_mode & S_IFMT == S_IFDIR,
@@ -206,7 +212,7 @@ package enum CodeMapRepositoryNamespaceSaltStore {
         )
         guard temporaryDescriptor >= 0 else { throw ioError("temporary-create") }
         defer {
-            Darwin.close(temporaryDescriptor)
+            PlatformPOSIX.close(temporaryDescriptor)
             unlinkat(rootDescriptor, temporaryName, 0)
         }
 
@@ -223,12 +229,11 @@ package enum CodeMapRepositoryNamespaceSaltStore {
         )
 
         hooks.beforePublish()
-        let renameResult = renameatx_np(
+        let renameResult = rpce_rename_exclusive(
             rootDescriptor,
             temporaryName,
             rootDescriptor,
-            fileName,
-            UInt32(RENAME_EXCL)
+            fileName
         )
         if renameResult != 0 {
             let publishError = errno
@@ -261,7 +266,7 @@ package enum CodeMapRepositoryNamespaceSaltStore {
         )
         if descriptor < 0, errno == ENOENT { return nil }
         guard descriptor >= 0 else { throw ioError("salt-open") }
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
 
         var status = stat()
         guard fstat(descriptor, &status) == 0 else { throw ioError("salt-stat") }
@@ -277,7 +282,7 @@ package enum CodeMapRepositoryNamespaceSaltStore {
         while offset < result.count {
             let count = result.withUnsafeMutableBytes { buffer -> Int in
                 guard let baseAddress = buffer.baseAddress else { return 0 }
-                return Darwin.read(
+                return PlatformPOSIX.read(
                     descriptor,
                     baseAddress.advanced(by: offset),
                     buffer.count - offset
@@ -299,7 +304,7 @@ package enum CodeMapRepositoryNamespaceSaltStore {
         while offset < data.count {
             let count = data.withUnsafeBytes { buffer -> Int in
                 guard let baseAddress = buffer.baseAddress else { return 0 }
-                return Darwin.write(
+                return PlatformPOSIX.write(
                     descriptor,
                     baseAddress.advanced(by: offset),
                     buffer.count - offset

@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptFileSystem
 
@@ -309,12 +313,19 @@ package struct WorkspaceCodemapLocalGitClassificationProbe {
             symlinkTarget = nil
         }
 
+        #if canImport(Darwin)
+            let changeSec = Int64(info.st_ctimespec.tv_sec)
+            let changeNsec = Int64(info.st_ctimespec.tv_nsec)
+        #else
+            let changeSec = Int64(info.st_ctim.tv_sec)
+            let changeNsec = Int64(info.st_ctim.tv_nsec)
+        #endif
         return .init(
             device: safeDeviceID(info.st_dev),
             inode: UInt64(info.st_ino),
             mode: UInt32(info.st_mode),
-            changeTimeSeconds: Int64(info.st_ctimespec.tv_sec),
-            changeTimeNanoseconds: Int64(info.st_ctimespec.tv_nsec),
+            changeTimeSeconds: changeSec,
+            changeTimeNanoseconds: changeNsec,
             symlinkTarget: symlinkTarget
         )
     }
