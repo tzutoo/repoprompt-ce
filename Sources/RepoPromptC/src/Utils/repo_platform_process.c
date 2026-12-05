@@ -59,6 +59,22 @@ int rpce_waitid_probe_exited(int64_t pid, int *out_errno) {
     return -1;
 }
 
+int rpce_process_executable_path(int64_t pid, char *out_path, size_t capacity) {
+    if (pid <= 0 || !out_path || capacity == 0) return EINVAL;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    if (!proc) return (int)GetLastError();
+    wchar_t wbuf[4096];
+    DWORD wlen = 4096;
+    BOOL ok = QueryFullProcessImageNameW(proc, 0, wbuf, &wlen);
+    DWORD err = ok ? 0 : GetLastError();
+    CloseHandle(proc);
+    if (!ok) return (int)err;
+    int utf8_len = WideCharToMultiByte(CP_UTF8, 0, wbuf, (int)wlen, out_path, (int)capacity - 1, NULL, NULL);
+    if (utf8_len <= 0) return (int)GetLastError();
+    out_path[utf8_len] = '\0';
+    return 0;
+}
+
 #else /* POSIX: macOS & Linux */
 
 #include <dirent.h>
@@ -225,5 +241,29 @@ int rpce_waitid_probe_exited(int64_t pid, int *out_errno) {
         if (out_errno) *out_errno = err;
         return -1;
     }
+}
+
+int rpce_process_executable_path(int64_t pid, char *out_path, size_t capacity) {
+    if (pid <= 0 || !out_path || capacity == 0) return EINVAL;
+#if defined(__APPLE__)
+    int ret = proc_pidpath((int)pid, out_path, (uint32_t)capacity);
+    if (ret <= 0) return errno ? errno : ENOENT;
+    if ((size_t)ret >= capacity) {
+        out_path[capacity - 1] = '\0';
+    }
+    return 0;
+#elif defined(__linux__)
+    char link_path[64];
+    snprintf(link_path, sizeof(link_path), "/proc/%lld/exe", (long long)pid);
+    ssize_t n = readlink(link_path, out_path, capacity - 1);
+    if (n <= 0) return errno ? errno : ENOENT;
+    out_path[n] = '\0';
+    return 0;
+#else
+    (void)pid;
+    (void)out_path;
+    (void)capacity;
+    return ENOTSUP;
+#endif
 }
 #endif

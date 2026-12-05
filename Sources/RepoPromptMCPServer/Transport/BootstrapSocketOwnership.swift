@@ -1,5 +1,10 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptPlatform
 import RepoPromptShared
 
 /// Retained ownership of one well-known UNIX-domain socket pathname.
@@ -120,7 +125,7 @@ package final class BootstrapSocketOwnership: @unchecked Sendable {
                 lockIdentity: securedDescriptorIdentity
             )
         } catch {
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
             throw error
         }
     }
@@ -245,7 +250,7 @@ package final class BootstrapSocketOwnership: @unchecked Sendable {
         released = true
         stateLock.unlock()
         _ = flock(lockFD, LOCK_UN)
-        Darwin.close(lockFD)
+        PlatformPOSIX.close(lockFD)
     }
 
     #if DEBUG
@@ -291,11 +296,11 @@ package final class BootstrapSocketOwnership: @unchecked Sendable {
     }
 
     private static func probeSocket(at url: URL) throws -> ProbeResult {
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        let fd = PlatformPOSIX.socket(AF_UNIX, PlatformPOSIX.sockStream, 0)
         guard fd >= 0 else {
             throw OwnershipError.socketProbeFailed(path: url.path, errno: errno)
         }
-        defer { Darwin.close(fd) }
+        defer { PlatformPOSIX.close(fd) }
 
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)

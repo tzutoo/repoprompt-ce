@@ -1,5 +1,10 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptPlatform
 import RepoPromptShared
 
 package enum MCPBackend: String, CaseIterable {
@@ -45,9 +50,9 @@ enum MCPAppSocketAvailabilityProbe {
               (try? directory.validateSocket(at: socketURL)) != nil
         else { return false }
 
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        let fd = PlatformPOSIX.socket(AF_UNIX, PlatformPOSIX.sockStream, 0)
         guard fd >= 0 else { return false }
-        defer { Darwin.close(fd) }
+        defer { PlatformPOSIX.close(fd) }
 
         do {
             try POSIXDescriptorSupport.setCloseOnExec(fd)
@@ -76,7 +81,7 @@ enum MCPAppSocketAvailabilityProbe {
 
         let result = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                PlatformPOSIX.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
         if result == 0 {

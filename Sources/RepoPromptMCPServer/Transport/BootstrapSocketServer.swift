@@ -10,10 +10,16 @@ import RepoPromptDomainRuntime
 //	Replaces filesystem-based discovery with direct socket connection.
 //
 
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Dispatch
 import Foundation
 import Logging
+import RepoPromptC
+import RepoPromptPlatform
 import RepoPromptShared
 
 #if DEBUG
@@ -116,7 +122,7 @@ private final class BootstrapHandshakeSocket: @unchecked Sendable {
         lock.unlock()
 
         if shouldClose {
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
         }
     }
 
@@ -137,7 +143,7 @@ private final class BootstrapHandshakeSocket: @unchecked Sendable {
 
         if !wasPublished {
             POSIXDescriptorSupport.shutdownSocketReadWrite(fd)
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
         }
         return wasPublished
     }
@@ -154,7 +160,7 @@ private final class BootstrapHandshakeSocket: @unchecked Sendable {
         lock.unlock()
 
         if shouldClose {
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
         }
     }
 }
@@ -314,7 +320,7 @@ package actor BootstrapSocketServer {
         }
 
         // Create socket
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        let fd = PlatformPOSIX.socket(AF_UNIX, PlatformPOSIX.sockStream, 0)
         guard fd >= 0 else {
             socketOwnership = nil
             ownership.release()
@@ -324,7 +330,7 @@ package actor BootstrapSocketServer {
         do {
             try POSIXDescriptorSupport.setCloseOnExec(fd)
         } catch {
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
             socketOwnership = nil
             ownership.release()
             let descriptorError = error as? POSIXDescriptorConfigurationError
@@ -333,8 +339,7 @@ package actor BootstrapSocketServer {
         }
 
         // Disable SIGPIPE
-        var noSigPipe: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        PlatformPOSIX.disableSigPipe(fd)
 
         // Bind to socket path
         var addr = sockaddr_un()
@@ -342,7 +347,7 @@ package actor BootstrapSocketServer {
 
         let pathBytes = socketURL.path.utf8CString
         guard pathBytes.count <= MemoryLayout.size(ofValue: addr.sun_path) else {
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
             socketOwnership = nil
             ownership.release()
             throw BootstrapSocketError.pathTooLong
@@ -359,7 +364,7 @@ package actor BootstrapSocketServer {
         do {
             try ownership.validateDirectoryForBinding()
         } catch {
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
             socketOwnership = nil
             ownership.release()
             throw error
@@ -375,7 +380,7 @@ package actor BootstrapSocketServer {
             #if DEBUG
                 print("[MCPStartup] bind failed errno=\(bindErrno) socket=\(socketURL.path)")
             #endif
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
             socketOwnership = nil
             ownership.release()
             throw BootstrapSocketError.bindFailed(errno: bindErrno)
@@ -384,7 +389,7 @@ package actor BootstrapSocketServer {
         do {
             try ownership.captureBoundSocketIdentity()
         } catch {
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
             _ = ownership.removeOwnedSocketIfCurrent()
             socketOwnership = nil
             ownership.release()
@@ -394,7 +399,7 @@ package actor BootstrapSocketServer {
         // Listen with generous backlog for connection bursts
         guard listen(fd, 128) == 0 else {
             let listenErrno = errno
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
             _ = ownership.removeOwnedSocketIfCurrent()
             socketOwnership = nil
             ownership.release()
@@ -447,7 +452,7 @@ package actor BootstrapSocketServer {
 
         nonisolated static func debugExerciseHandshakeIOLeaseReleaseRacingShutdown() throws -> DebugHandshakeIOLeaseShutdownRaceResult {
             var descriptors = [Int32](repeating: -1, count: 2)
-            guard Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else {
+            guard PlatformPOSIX.socketpair(AF_UNIX, PlatformPOSIX.sockStream, 0, &descriptors) == 0 else {
                 throw DebugHandshakeIOLeaseShutdownRaceError.socketPairCreationFailed(errno: errno)
             }
             let workerGroup = DispatchGroup()
@@ -462,10 +467,10 @@ package actor BootstrapSocketServer {
                 continueShutdown.signal()
                 if workerGroup.wait(timeout: .now() + 2) == .success {
                     if fcntl(descriptors[0], F_GETFD) >= 0 {
-                        Darwin.close(descriptors[0])
+                        PlatformPOSIX.close(descriptors[0])
                     }
                     if fcntl(descriptors[1], F_GETFD) >= 0 {
-                        Darwin.close(descriptors[1])
+                        PlatformPOSIX.close(descriptors[1])
                     }
                 }
             }
@@ -520,9 +525,9 @@ package actor BootstrapSocketServer {
 
         private nonisolated static func debugPeerObservedEOF(on fd: Int32) -> Bool {
             var descriptor = pollfd(fd: fd, events: Int16(POLLIN | POLLHUP | POLLERR), revents: 0)
-            guard Darwin.poll(&descriptor, 1, 2000) > 0 else { return false }
+            guard PlatformPOSIX.poll(&descriptor, 1, 2000) > 0 else { return false }
             var byte: UInt8 = 0
-            return Darwin.recv(fd, &byte, 1, Int32(MSG_PEEK | MSG_DONTWAIT)) == 0
+            return PlatformPOSIX.recv(fd, &byte, 1, Int32(MSG_PEEK | MSG_DONTWAIT)) == 0
         }
     #endif
 
@@ -549,7 +554,7 @@ package actor BootstrapSocketServer {
 
         if listenFD >= 0 {
             POSIXDescriptorSupport.shutdownSocketReadWrite(listenFD)
-            Darwin.close(listenFD)
+            PlatformPOSIX.close(listenFD)
             listenFD = -1
         }
 
@@ -630,15 +635,8 @@ package actor BootstrapSocketServer {
         }
 
         while isRunning, listenFD >= 0, inFlightHandshakeSockets.count < maxInFlightHandshakes {
-            var clientAddr = sockaddr_un()
-            var clientAddrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
-
             let fd = listenFD
-            let clientFD = withUnsafeMutablePointer(to: &clientAddr) { ptr in
-                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPtr in
-                    accept(fd, sockaddrPtr, &clientAddrLen)
-                }
-            }
+            let clientFD = rpce_accept_cloexec(fd)
 
             if clientFD < 0 {
                 let err = errno
@@ -656,7 +654,7 @@ package actor BootstrapSocketServer {
                 try POSIXDescriptorSupport.setCloseOnExec(clientFD)
             } catch {
                 POSIXDescriptorSupport.shutdownSocketReadWrite(clientFD)
-                Darwin.close(clientFD)
+                PlatformPOSIX.close(clientFD)
                 logger.error("BootstrapSocketServer: failed to configure accepted fd \(clientFD): \(String(describing: error))")
                 continue
             }
@@ -817,8 +815,7 @@ package actor BootstrapSocketServer {
         _ = fcntl(clientFD, F_SETFL, flags & ~O_NONBLOCK)
 
         // Disable SIGPIPE on client socket
-        var noSigPipe: Int32 = 1
-        setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        PlatformPOSIX.disableSigPipe(clientFD)
 
         // Read handshake request (with timeout)
         guard let request = await readHandshakeRequestAsync(
@@ -1065,10 +1062,7 @@ package actor BootstrapSocketServer {
 
     /// Returns the peer PID for a connected unix domain socket, if available.
     private static func peerPID(for fd: Int32) -> Int? {
-        var pid: pid_t = 0
-        var len = socklen_t(MemoryLayout<pid_t>.size)
-        let result = getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &len)
-        guard result == 0, pid > 0 else { return nil }
+        guard let pid = PlatformHostMetrics.socketPeerCredentials(fd: fd)?.pid, pid > 0 else { return nil }
         return Int(pid)
     }
 

@@ -37,6 +37,10 @@ int rpce_host_open_handle_count(uint32_t *out_count);
 //  -1  on error (sets *out_errno to errno; e.g. ECHILD if already reaped or not a child)
 int rpce_waitid_probe_exited(int64_t pid, int *out_errno);
 
+// Resolve the executable path of a running process by PID into UTF-8 out_path.
+// Returns 0 on success, or an OS/POSIX error code on failure.
+int rpce_process_executable_path(int64_t pid, char *out_path, size_t capacity);
+
 #ifdef __cplusplus
 }
 #endif

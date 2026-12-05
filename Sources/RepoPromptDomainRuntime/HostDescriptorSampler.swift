@@ -46,7 +46,7 @@ final class HostDescriptorSampler: @unchecked Sendable {
         func sample(query _: Query? = nil) -> Int? {
             lock.withLock {
                 if let count = PlatformHostMetrics.openHandleCount() {
-                    previousCount = count
+                    previousCount = Int(count)
                 }
                 return previousCount
             }

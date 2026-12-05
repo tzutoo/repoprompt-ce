@@ -10,6 +10,7 @@ import Dispatch
 import Foundation
 import Logging
 import MCP
+import RepoPromptPlatform
 import RepoPromptShared
 import SystemPackage
 
@@ -207,7 +208,7 @@ public actor BootstrapSocketMCPTransport: Transport {
             try POSIXDescriptorSupport.setCloseOnExec(connectedFD)
         } catch {
             POSIXDescriptorSupport.shutdownSocketReadWrite(connectedFD)
-            Darwin.close(connectedFD)
+            PlatformPOSIX.close(connectedFD)
             throw error
         }
 
@@ -248,8 +249,7 @@ public actor BootstrapSocketMCPTransport: Transport {
             try Self.ensureNonBlocking(fd: socketFD)
 
             // Disable SIGPIPE on this socket
-            var noSigPipe: Int32 = 1
-            setsockopt(socketFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            PlatformPOSIX.disableSigPipe(socketFD)
 
             try startReadSource(fd: socketFD)
             isConnected = true
@@ -342,7 +342,7 @@ public actor BootstrapSocketMCPTransport: Transport {
             }
 
             let written = remaining.withUnsafeBytes { buffer in
-                Darwin.write(socketFD, buffer.baseAddress!, buffer.count)
+                PlatformPOSIX.write(socketFD, buffer.baseAddress!, buffer.count)
             }
 
             if written < 0 {
@@ -691,7 +691,7 @@ public actor BootstrapSocketMCPTransport: Transport {
         guard !socketClosed else { return }
         socketClosed = true
         POSIXDescriptorSupport.shutdownSocketReadWrite(socketFD)
-        Darwin.close(socketFD)
+        PlatformPOSIX.close(socketFD)
         #if DEBUG
             debugDescriptorCloseCount += 1
         #endif

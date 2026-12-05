@@ -1,9 +1,13 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import Logging
 import MCP
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 import RepoPromptShared
 
 package actor DirectHeadlessMCPService {
@@ -447,7 +451,7 @@ package actor DirectHeadlessMCPService {
               handshake.oracleGroupClaimID == accepted.oracleGroupClaimID
         else {
             logger.warning("Rejected private child launch token", metadata: ["result": "\(redemption)"])
-            Darwin.shutdown(fd, SHUT_RDWR)
+            PlatformPOSIX.shutdown(fd, SHUT_RDWR)
             return
         }
 
@@ -546,15 +550,12 @@ package actor DirectHeadlessMCPService {
     /// Binds the kernel-observed parent PID to the executable identity currently on disk.
     /// Display names and initialize metadata never participate in mutation authority.
     nonisolated static func verifiedExecutableFingerprint(processID: Int32) -> String? {
-        var buffer = [CChar](repeating: 0, count: 4096)
-        guard proc_pidpath(processID, &buffer, UInt32(buffer.count)) > 0 else { return nil }
-        let path = URL(fileURLWithPath: String(cString: buffer)).standardizedFileURL.path
+        guard let rawPath = PlatformHostMetrics.executablePath(forPID: processID) else { return nil }
+        let path = URL(fileURLWithPath: rawPath).standardizedFileURL.path
         var info = stat()
         guard lstat(path, &info) == 0 else { return nil }
         let material = "\(path)|\(info.st_dev)|\(info.st_ino)"
-        return SHA256.hash(data: Data(material.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
+        return PlatformCrypto.sha256Hex(Data(material.utf8))
     }
 
     private nonisolated static func childPolicyProfile(

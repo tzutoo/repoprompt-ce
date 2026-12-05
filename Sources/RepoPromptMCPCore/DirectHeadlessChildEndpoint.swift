@@ -1,8 +1,14 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import Logging
 import MCP
+import RepoPromptC
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 
 actor DirectHeadlessChildEndpoint {
     struct Handshake: Codable {
@@ -69,7 +75,7 @@ actor DirectHeadlessChildEndpoint {
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         directoryIdentity = Self.identity(at: directory.path)
 
-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        let fd = PlatformPOSIX.socket(AF_UNIX, PlatformPOSIX.sockStream, 0)
         guard fd >= 0 else { throw EndpointError.socket(errno: errno) }
         var noSigPipe: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
@@ -77,7 +83,7 @@ actor DirectHeadlessChildEndpoint {
         address.sun_family = sa_family_t(AF_UNIX)
         let bytes = socketURL.path.utf8CString
         guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
             throw EndpointError.pathTooLong
         }
         withUnsafeMutablePointer(to: &address.sun_path) { pointer in
@@ -89,23 +95,23 @@ actor DirectHeadlessChildEndpoint {
         }
         let bindResult = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                PlatformPOSIX.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
         guard bindResult == 0 else {
             let code = errno
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
             throw EndpointError.bind(errno: code)
         }
         guard chmod(socketURL.path, 0o600) == 0 else {
             let code = errno
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
             unlink(socketURL.path)
             throw EndpointError.bind(errno: code)
         }
-        guard Darwin.listen(fd, 8) == 0 else {
+        guard PlatformPOSIX.listen(fd, 8) == 0 else {
             let code = errno
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
             unlink(socketURL.path)
             throw EndpointError.listen(errno: code)
         }
@@ -121,8 +127,8 @@ actor DirectHeadlessChildEndpoint {
         let listener = listenFD
         listenFD = -1
         if listener >= 0 {
-            Darwin.shutdown(listener, SHUT_RDWR)
-            Darwin.close(listener)
+            PlatformPOSIX.shutdown(listener, SHUT_RDWR)
+            PlatformPOSIX.close(listener)
         }
         acceptTask?.cancel()
         let accept = acceptTask
@@ -130,7 +136,7 @@ actor DirectHeadlessChildEndpoint {
         let clients = Array(clientTasks.values)
         clientTasks.removeAll()
         for client in clients {
-            Darwin.shutdown(client.fd, SHUT_RDWR)
+            PlatformPOSIX.shutdown(client.fd, SHUT_RDWR)
             client.task.cancel()
         }
         await accept?.value
@@ -156,25 +162,18 @@ actor DirectHeadlessChildEndpoint {
     ) async {
         while !Task.isCancelled {
             var descriptor = pollfd(fd: fd, events: Int16(POLLIN | POLLERR | POLLHUP), revents: 0)
-            let polled = Darwin.poll(&descriptor, 1, 100)
+            let polled = PlatformPOSIX.poll(&descriptor, 1, 100)
             if polled == 0 { continue }
             if polled < 0 {
                 if errno == EINTR { continue }
                 return
             }
-            var address = sockaddr_un()
-            var length = socklen_t(MemoryLayout<sockaddr_un>.size)
-            let clientFD = withUnsafeMutablePointer(to: &address) { pointer in
-                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.accept(fd, $0, &length)
-                }
-            }
+            let clientFD = rpce_accept_cloexec(fd)
             if clientFD < 0 {
                 if errno == EINTR || errno == EAGAIN { continue }
                 return
             }
-            var noSigPipe: Int32 = 1
-            setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            PlatformPOSIX.disableSigPipe(clientFD)
             await endpoint.acceptClient(fd: clientFD, handler: handler)
         }
     }
@@ -183,7 +182,7 @@ actor DirectHeadlessChildEndpoint {
         let id = UUID()
         let logger = logger
         let task = Task.detached(priority: .userInitiated) { [weak self] in
-            defer { Darwin.close(fd) }
+            defer { PlatformPOSIX.close(fd) }
             do {
                 let handshake = try Self.readHandshake(fd: fd)
                 let peerPID = Self.peerPID(fd: fd)
@@ -206,13 +205,13 @@ actor DirectHeadlessChildEndpoint {
         var byte: UInt8 = 0
         while ContinuousClock().now < deadline {
             var descriptor = pollfd(fd: fd, events: Int16(POLLIN | POLLERR | POLLHUP), revents: 0)
-            let polled = Darwin.poll(&descriptor, 1, 100)
+            let polled = PlatformPOSIX.poll(&descriptor, 1, 100)
             if polled == 0 { continue }
             if polled < 0 {
                 if errno == EINTR { continue }
                 throw EndpointError.handshakeRead(errno: errno)
             }
-            let count = Darwin.read(fd, &byte, 1)
+            let count = PlatformPOSIX.read(fd, &byte, 1)
             if count == 0 { throw EndpointError.invalidHandshake }
             if count < 0 {
                 if errno == EINTR || errno == EAGAIN { continue }
@@ -231,10 +230,7 @@ actor DirectHeadlessChildEndpoint {
     }
 
     private nonisolated static func peerPID(fd: Int32) -> Int32? {
-        var pid: pid_t = 0
-        var size = socklen_t(MemoryLayout<pid_t>.size)
-        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0, pid > 0 else { return nil }
-        return pid
+        PlatformHostMetrics.socketPeerCredentials(fd: fd)?.pid
     }
 
     private nonisolated static func identity(at path: String) -> SocketIdentity? {

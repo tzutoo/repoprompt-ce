@@ -241,6 +241,7 @@
       "allowed_dependencies": [
         "RepoPromptDomainRuntime",
         "RepoPromptMCPCore",
+        "RepoPromptPlatform",
         "RepoPromptShared"
       ]
     },
@@ -250,6 +251,7 @@
         "RepoPromptC",
         "RepoPromptCodeMapCore",
         "RepoPromptDomainRuntime",
+        "RepoPromptPlatform",
         "RepoPromptProcess",
         "RepoPromptShared",
         "RepoPromptVCS"
@@ -498,7 +500,9 @@
     "RepoPromptMCPServer": {
       "source_root": "Sources/RepoPromptMCPServer",
       "allowed_dependencies": [
+        "RepoPromptC",
         "RepoPromptDomainRuntime",
+        "RepoPromptPlatform",
         "RepoPromptShared",
         "RepoPromptInstrumentation"
       ],

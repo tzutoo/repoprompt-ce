@@ -1,8 +1,12 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import MCP
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 
 struct DirectHeadlessRootMapping: Equatable {
     let canonicalRoot: URL
@@ -221,7 +225,7 @@ enum DirectHeadlessWorktreeRouting {
         let commonDirectory = try await gitURL(root: root, arguments: ["rev-parse", "--path-format=absolute", "--git-common-dir"])
         let repositoryID = "gitrepo_\(sha256(commonDirectory.path))"
         let output = try await DirectProcess.run(
-            "/usr/bin/git",
+            DirectProcess.gitExecutablePath,
             arguments: ["-C", root.path, "worktree", "list", "--porcelain"],
             isProvider: false
         )
@@ -464,7 +468,7 @@ enum DirectHeadlessWorktreeRouting {
     }
 
     private static func gitURL(root: URL, arguments: [String]) async throws -> URL {
-        let raw = try await DirectProcess.run("/usr/bin/git", arguments: ["-C", root.path] + arguments, isProvider: false)
+        let raw = try await DirectProcess.run(DirectProcess.gitExecutablePath, arguments: ["-C", root.path] + arguments, isProvider: false)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let url = raw.hasPrefix("/")
             ? URL(fileURLWithPath: raw, isDirectory: true)
@@ -512,7 +516,7 @@ enum DirectHeadlessWorktreeRouting {
         let isInsideWorktree: String
         do {
             isInsideWorktree = try await DirectProcess.run(
-                "/usr/bin/git",
+                DirectProcess.gitExecutablePath,
                 arguments: [
                     "-C", worktree.path.path,
                     "rev-parse", "--is-inside-work-tree"
@@ -607,7 +611,7 @@ enum DirectHeadlessWorktreeRouting {
     }
 
     private static func sha256(_ value: String) -> String {
-        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+        PlatformCrypto.sha256Hex(Data(value.utf8))
     }
 
     private static func slug(_ value: String) -> String {

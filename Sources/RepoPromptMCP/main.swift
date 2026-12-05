@@ -1,20 +1,29 @@
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Dispatch
 import Foundation
 import Logging
 import MCP
 import RepoPromptDomainRuntime
 import RepoPromptMCPCore
+import RepoPromptPlatform
 import RepoPromptShared
 import ServiceLifecycle
 import SystemPackage
 
 // MARK: - Entry Point
 
+_ = PlatformHostMetrics.configureStdioBinaryMode()
 bootstrapMCPCLIProcess()
 
-// Ignore SIGPIPE to prevent crashes when stdout pipe breaks.
-// We detect broken pipes via write() errors instead.
-signal(SIGPIPE, SIG_IGN)
+#if !os(Windows)
+    // Ignore SIGPIPE to prevent crashes when stdout pipe breaks.
+    // We detect broken pipes via write() errors instead.
+    signal(SIGPIPE, SIG_IGN)
+#endif
 
 /// Parse CLI mode
 let mode = parseCLIMode()

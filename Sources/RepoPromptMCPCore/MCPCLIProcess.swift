@@ -1,8 +1,14 @@
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Dispatch
 import Foundation
 import Logging
 import MCP
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 import RepoPromptShared
 import ServiceLifecycle
 import SystemPackage
@@ -26,12 +32,14 @@ package let log: Logger = {
 
 /// File-based debug logging for socket proxy debugging
 /// Enable via: defaults write com.repoprompt.ce.mcp enableSocketDebugLog -bool true
-private let enableSocketDebugLog: Bool = ProcessInfo.processInfo.environment["MCP_SOCKET_DEBUG"] == "1" ||
-    UserDefaults.standard.bool(forKey: "enableSocketDebugLog")
+private let enableSocketDebugLog: Bool = PlatformDebugFlags.bool(
+    environmentKey: "MCP_SOCKET_DEBUG",
+    macOSDefaultsKey: "enableSocketDebugLog"
+)
 
 private let debugLogURL: URL = {
-    let url = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/RepoPrompt CE/socket-proxy-debug.log")
+    let url = AppProfileLocations.current.applicationSupportRoot
+        .appendingPathComponent("socket-proxy-debug.log")
     guard enableSocketDebugLog else { return url }
     // Create directory if needed
     try? FileManager.default.createDirectory(
@@ -186,30 +194,20 @@ enum CLIEventLogger {
     /// Returns the parent process executable name for initial connection identification.
     /// The MCP protocol handshake name is authoritative for final client identity.
     static func detectClientName() -> String? {
-        let parentPID = getppid()
-        debugLog("detectClientName: parentPID=\(parentPID)")
-        var name = [CChar](repeating: 0, count: 1024)
-        var size = name.count
-
-        var mib = [CTL_KERN, KERN_PROCARGS2, parentPID]
-        guard sysctl(&mib, 3, &name, &size, nil, 0) == 0 else {
-            debugLog("detectClientName: sysctl failed for parentPID=\(parentPID), errno=\(errno)")
+        #if os(Windows)
             return nil
-        }
-
-        let pathStart = name.dropFirst(4).firstIndex(where: { $0 != 0 }) ?? 4
-        let execPath = name.withUnsafeBufferPointer { buffer in
-            String(cString: buffer.baseAddress!.advanced(by: pathStart))
-        }
-        guard !execPath.isEmpty else {
-            debugLog("detectClientName: execPath empty for parentPID=\(parentPID)")
-            return nil
-        }
-
-        // Return raw executable name - let MCP protocol name be authoritative
-        let result = URL(fileURLWithPath: execPath).lastPathComponent
-        debugLog("detectClientName: execPath='\(execPath)' result='\(result)'")
-        return result
+        #else
+            let parentPID = getppid()
+            debugLog("detectClientName: parentPID=\(parentPID)")
+            guard let execPath = PlatformHostMetrics.executablePath(forPID: parentPID), !execPath.isEmpty else {
+                debugLog("detectClientName: executablePath unavailable for parentPID=\(parentPID)")
+                return nil
+            }
+            // Return raw executable name - let MCP protocol name be authoritative
+            let result = URL(fileURLWithPath: execPath).lastPathComponent
+            debugLog("detectClientName: execPath='\(execPath)' result='\(result)'")
+            return result
+        #endif
     }
 
     /// Determines if an error should be persisted as an event file.
@@ -992,7 +990,7 @@ actor BootstrapSocketProxy {
             throw SocketProxyError.connectFailed(errno: ENOENT)
         }
         // Create socket
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        let fd = PlatformPOSIX.socket(AF_UNIX, PlatformPOSIX.sockStream, 0)
         guard fd >= 0 else {
             throw SocketProxyError.socketCreationFailed(errno: errno)
         }
@@ -1000,13 +998,12 @@ actor BootstrapSocketProxy {
         do {
             try POSIXDescriptorSupport.setCloseOnExec(fd)
         } catch let error as POSIXDescriptorConfigurationError {
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
             throw SocketProxyError.descriptorConfigurationFailed(errno: error.errnoValue)
         }
 
         // Disable SIGPIPE
-        var noSigPipe: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        PlatformPOSIX.disableSigPipe(fd)
 
         // Set up socket address
         var addr = sockaddr_un()
@@ -1014,7 +1011,7 @@ actor BootstrapSocketProxy {
 
         let path = socketURL.path
         guard path.utf8.count < MemoryLayout.size(ofValue: addr.sun_path) else {
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
             throw SocketProxyError.pathTooLong
         }
 
@@ -1028,13 +1025,13 @@ actor BootstrapSocketProxy {
         let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
         let result = withUnsafePointer(to: &addr) { addrPtr in
             addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPtr in
-                Darwin.connect(fd, sockaddrPtr, addrLen)
+                PlatformPOSIX.connect(fd, sockaddrPtr, addrLen)
             }
         }
 
         if result < 0 {
             let err = errno
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
             if err == ECONNREFUSED {
                 let socketPath = socketURL.path
                 if FileManager.default.fileExists(atPath: socketPath),
@@ -1054,7 +1051,7 @@ actor BootstrapSocketProxy {
         do {
             try directory.validateSocket(at: socketURL)
         } catch {
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
             throw error
         }
         socketFD = fd
@@ -1064,7 +1061,7 @@ actor BootstrapSocketProxy {
     private func closeSocket() {
         if socketFD >= 0 {
             POSIXDescriptorSupport.shutdownSocketReadWrite(socketFD)
-            Darwin.close(socketFD)
+            PlatformPOSIX.close(socketFD)
             socketFD = -1
         }
     }
@@ -1135,7 +1132,7 @@ actor BootstrapSocketProxy {
                 throw SocketProxyError.connectionReset
             }
 
-            let bytesRead = Darwin.read(socketFD, readBuffer, 4096)
+            let bytesRead = PlatformPOSIX.read(socketFD, readBuffer, 4096)
             if bytesRead <= 0 {
                 if bytesRead < 0, errno == EAGAIN || errno == EINTR {
                     continue
@@ -1289,7 +1286,7 @@ extension BootstrapSocketProxy {
 
             var byte: UInt8 = 0
             let bytesRead = withUnsafeMutablePointer(to: &byte) { ptr in
-                Darwin.read(socketFD, ptr, 1)
+                PlatformPOSIX.read(socketFD, ptr, 1)
             }
             if bytesRead < 0 {
                 if errno == EAGAIN || errno == EINTR { continue }
@@ -1548,7 +1545,7 @@ extension BootstrapSocketProxy {
             }
 
             let bytesRead = buffer.withUnsafeMutableBufferPointer { ptr in
-                Darwin.read(stdinFD, ptr.baseAddress!, ptr.count)
+                PlatformPOSIX.read(stdinFD, ptr.baseAddress!, ptr.count)
             }
 
             if bytesRead < 0 {
@@ -1858,7 +1855,7 @@ extension BootstrapSocketProxy {
             }
 
             let bytesRead = buffer.withUnsafeMutableBufferPointer { ptr in
-                Darwin.read(socketFD, ptr.baseAddress!, ptr.count)
+                PlatformPOSIX.read(socketFD, ptr.baseAddress!, ptr.count)
             }
 
             if bytesRead < 0 {
@@ -2030,7 +2027,7 @@ extension BootstrapSocketProxy {
 
             let written = data.withUnsafeBytes { buf in
                 let ptr = buf.baseAddress!.advanced(by: totalWritten)
-                return Darwin.write(socketFD, ptr, data.count - totalWritten)
+                return PlatformPOSIX.write(socketFD, ptr, data.count - totalWritten)
             }
 
             if written > 0 {

@@ -223,7 +223,7 @@ final class HostResourceMonitor: @unchecked Sendable {
             let event = DispatchSource.MemoryPressureEvent(rawValue: UInt(raw))
             return event.contains(.critical) ? .critical : event.contains(.warning) ? .warning : .normal
         #else
-            guard let mem = PlatformHostMetrics.memoryBytes(), mem.totalBytes > 0 else { return fallback }
+            guard let mem = PlatformHostMetrics.memorySnapshot(), mem.totalBytes > 0 else { return fallback }
             let availableRatio = Double(mem.availableBytes) / Double(mem.totalBytes)
             if availableRatio < 0.08 { return .critical }
             if availableRatio < 0.16 { return .warning }
@@ -269,7 +269,7 @@ final class HostResourceMonitor: @unchecked Sendable {
                 growthPages: stats.compressions &+ stats.swapouts
             )
         #else
-            guard let mem = PlatformHostMetrics.memoryBytes() else { return nil }
+            guard let mem = PlatformHostMetrics.memorySnapshot() else { return nil }
             return MemorySnapshot(available: mem.availableBytes, growthPages: 0)
         #endif
     }

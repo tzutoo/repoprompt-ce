@@ -8,10 +8,16 @@
 //  Uses DispatchSourceRead for event-driven I/O (no polling).
 //
 
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import Logging
 import MCP
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 import RepoPromptShared
 
 #if DEBUG
@@ -620,7 +626,7 @@ public actor UnixSocketMCPTransport: Transport {
         } catch {
             POSIXDescriptorSupport.shutdownSocketReadWrite(connectedFD)
             if connectedFD >= 0 {
-                Darwin.close(connectedFD)
+                PlatformPOSIX.close(connectedFD)
             }
             throw error
         }
@@ -1042,7 +1048,7 @@ public actor UnixSocketMCPTransport: Transport {
             }
             let written = frame.withUnsafeBytes { bytes -> Int in
                 guard let baseAddress = bytes.baseAddress else { return -1 }
-                return Darwin.write(fd, baseAddress, frame.count)
+                return PlatformPOSIX.write(fd, baseAddress, frame.count)
             }
             guard written == frame.count else {
                 let error = MCPError.transportError(UnixSocketWriteStalledError(
@@ -1146,7 +1152,7 @@ public actor UnixSocketMCPTransport: Transport {
         }
 
         // Create socket
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        let fd = PlatformPOSIX.socket(AF_UNIX, PlatformPOSIX.sockStream, 0)
         guard fd >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENOENT)
         }
@@ -1154,7 +1160,7 @@ public actor UnixSocketMCPTransport: Transport {
         do {
             try POSIXDescriptorSupport.setCloseOnExec(fd)
         } catch {
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
             throw error
         }
 
@@ -1164,18 +1170,15 @@ public actor UnixSocketMCPTransport: Transport {
 
         let path = socketURL.path
         guard path.utf8.count < MemoryLayout.size(ofValue: addr.sun_path) else {
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
             throw MCPError.internalError("Socket path too long: \(path)")
         }
 
         // Copy path to sun_path without raw-pointer rebinding/casts.
         var sunPath = addr.sun_path
         let sunPathSize = MemoryLayout.size(ofValue: sunPath)
-        path.withCString { cstr in
-            withUnsafeMutablePointer(to: &sunPath.0) { dst in
-                // Safer than strcpy; always NUL-terminates.
-                _ = Darwin.strlcpy(dst, cstr, sunPathSize)
-            }
+        withUnsafeMutablePointer(to: &sunPath.0) { dst in
+            PlatformPOSIX.copyCString(path, into: dst, maxBytes: sunPathSize)
         }
         addr.sun_path = sunPath
 
@@ -1183,19 +1186,18 @@ public actor UnixSocketMCPTransport: Transport {
         let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
         let result = withUnsafePointer(to: &addr) { addrPtr in
             addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPtr in
-                Darwin.connect(fd, sockaddrPtr, addrLen)
+                PlatformPOSIX.connect(fd, sockaddrPtr, addrLen)
             }
         }
 
         if result < 0 {
             let err = errno
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
             throw POSIXError(POSIXErrorCode(rawValue: err) ?? .ECONNREFUSED)
         }
 
         // Disable SIGPIPE on this socket
-        var noSigPipe: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        PlatformPOSIX.disableSigPipe(fd)
 
         // Set non-blocking mode for non-blocking writes
         let flags = fcntl(fd, F_GETFL)
@@ -1210,7 +1212,7 @@ public actor UnixSocketMCPTransport: Transport {
     /// Closes the socket if open. Callers that own teardown must issue shutdown first.
     private func closeSocket() {
         if socketFD >= 0 {
-            Darwin.close(socketFD)
+            PlatformPOSIX.close(socketFD)
             #if DEBUG
                 debugDescriptorCloseCount += 1
             #endif
@@ -1313,8 +1315,7 @@ public actor UnixSocketMCPTransport: Transport {
             try Self.ensureNonBlocking(fd: socketFD)
 
             // Disable SIGPIPE on this socket.
-            var noSigPipe: Int32 = 1
-            setsockopt(socketFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            PlatformPOSIX.disableSigPipe(socketFD)
 
             #if DEBUG
                 if failNextExistingFDConnectBeforeReaderStart {
@@ -1525,7 +1526,7 @@ public actor UnixSocketMCPTransport: Transport {
             }
 
             let written = remaining.withUnsafeBytes { buf in
-                Darwin.write(fd, buf.baseAddress!, buf.count)
+                PlatformPOSIX.write(fd, buf.baseAddress!, buf.count)
             }
 
             if written < 0 {
@@ -1945,7 +1946,7 @@ public actor UnixSocketMCPTransport: Transport {
                 return
             }
 
-            Darwin.close(identity.fd)
+            PlatformPOSIX.close(identity.fd)
             #if DEBUG
                 debugDescriptorCloseCount += 1
             #endif

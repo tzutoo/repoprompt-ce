@@ -6,10 +6,16 @@
 //  Handles bootstrap handshake, tool caching, and tool calls.
 //
 
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import Logging
 import MCP
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 import RepoPromptShared
 
 // MARK: - Progress Notification (CLI-side)
@@ -2283,7 +2289,7 @@ actor InteractiveMCPClientSession {
         }
 
         // Create socket
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        let fd = PlatformPOSIX.socket(AF_UNIX, PlatformPOSIX.sockStream, 0)
         guard fd >= 0 else {
             throw InteractiveSessionError.socketCreationFailed(errno: errno)
         }
@@ -2291,7 +2297,7 @@ actor InteractiveMCPClientSession {
         defer {
             if shouldCloseFD {
                 POSIXDescriptorSupport.shutdownSocketReadWrite(fd)
-                Darwin.close(fd)
+                PlatformPOSIX.close(fd)
             }
         }
 
@@ -2302,8 +2308,7 @@ actor InteractiveMCPClientSession {
         }
 
         // Disable SIGPIPE
-        var noSigPipe: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        PlatformPOSIX.disableSigPipe(fd)
 
         // Set up socket address
         var addr = sockaddr_un()
@@ -2324,7 +2329,7 @@ actor InteractiveMCPClientSession {
         let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
         let connectResult = withUnsafePointer(to: &addr) { addrPtr in
             addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPtr in
-                Darwin.connect(fd, sockaddrPtr, addrLen)
+                PlatformPOSIX.connect(fd, sockaddrPtr, addrLen)
             }
         }
 
@@ -2444,7 +2449,7 @@ actor InteractiveMCPClientSession {
                 throw InteractiveSessionError.connectionReset
             }
 
-            let bytesRead = Darwin.read(fd, readBuffer, 4096)
+            let bytesRead = PlatformPOSIX.read(fd, readBuffer, 4096)
             if bytesRead <= 0 {
                 if bytesRead < 0, errno == EAGAIN || errno == EINTR { continue }
                 throw InteractiveSessionError.serverClosed

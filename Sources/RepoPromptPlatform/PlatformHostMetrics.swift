@@ -33,6 +33,33 @@ public enum PlatformHostMetrics {
     public static func configureStdioBinaryMode() -> Int32 {
         rpce_set_stdio_binary_mode()
     }
+
+    public static func executablePath(forPID pid: Int32) -> String? {
+        guard pid > 0 else { return nil }
+        var buffer = [CChar](repeating: 0, count: 4096)
+        guard rpce_process_executable_path(Int64(pid), &buffer, buffer.count) == 0 else {
+            return nil
+        }
+        let nullIndex = buffer.firstIndex(of: 0) ?? buffer.count
+        let path = String(decoding: buffer[..<nullIndex].map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        return path.isEmpty ? nil : path
+    }
+
+    public struct PeerCredentials: Equatable, Sendable {
+        public let pid: Int32?
+        public let uid: UInt32?
+    }
+
+    public static func socketPeerCredentials(fd: Int32) -> PeerCredentials? {
+        var creds = rpce_peer_credentials_t()
+        guard rpce_socket_peer_credentials(fd, &creds) == 0 else {
+            return nil
+        }
+        return PeerCredentials(
+            pid: creds.has_pid && creds.pid > 0 ? Int32(clamping: creds.pid) : nil,
+            uid: creds.has_uid ? creds.uid : nil
+        )
+    }
 }
 
 /// Cross-platform debug flag lookup reading environment variables on all OSes,

@@ -1,6 +1,11 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 
 package enum DirectHeadlessChildBridge {
     private enum PumpDirection {
@@ -36,7 +41,7 @@ package enum DirectHeadlessChildBridge {
         }
         try validatePrivateEndpoint(path: endpoint)
         let fd = try connect(path: endpoint)
-        defer { Darwin.close(fd) }
+        defer { PlatformPOSIX.close(fd) }
         let handshake = DirectHeadlessChildEndpoint.Handshake(
             launchToken: launchToken,
             clientPrincipal: principal,
@@ -70,9 +75,9 @@ package enum DirectHeadlessChildBridge {
                 case .upstream:
                     // EOF from the nested client's stdin only closes the request half. Keep the
                     // response pump alive until the private endpoint reaches its terminal boundary.
-                    Darwin.shutdown(fd, SHUT_WR)
+                    PlatformPOSIX.shutdown(fd, SHUT_WR)
                 case .downstream:
-                    Darwin.shutdown(fd, SHUT_RDWR)
+                    PlatformPOSIX.shutdown(fd, SHUT_RDWR)
                     group.cancelAll()
                     return
                 }
@@ -101,15 +106,14 @@ package enum DirectHeadlessChildBridge {
     }
 
     private static func connect(path: String) throws -> Int32 {
-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        let fd = PlatformPOSIX.socket(AF_UNIX, PlatformPOSIX.sockStream, 0)
         guard fd >= 0 else { throw BridgeError.socket(errno: errno) }
-        var noSigPipe: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        PlatformPOSIX.disableSigPipe(fd)
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         let bytes = path.utf8CString
         guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
             throw BridgeError.pathTooLong
         }
         withUnsafeMutablePointer(to: &address.sun_path) { pointer in
@@ -121,12 +125,12 @@ package enum DirectHeadlessChildBridge {
         }
         let result = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                PlatformPOSIX.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
         guard result == 0 else {
             let code = errno
-            Darwin.close(fd)
+            PlatformPOSIX.close(fd)
             throw BridgeError.connect(errno: code)
         }
         return fd
@@ -136,13 +140,13 @@ package enum DirectHeadlessChildBridge {
         var buffer = [UInt8](repeating: 0, count: 16 * 1024)
         while !Task.isCancelled {
             var descriptor = pollfd(fd: source, events: Int16(POLLIN | POLLERR | POLLHUP), revents: 0)
-            let polled = Darwin.poll(&descriptor, 1, 100)
+            let polled = PlatformPOSIX.poll(&descriptor, 1, 100)
             if polled == 0 { continue }
             if polled < 0 {
                 if errno == EINTR { continue }
                 throw BridgeError.read(errno: errno)
             }
-            let count = Darwin.read(source, &buffer, buffer.count)
+            let count = PlatformPOSIX.read(source, &buffer, buffer.count)
             if count == 0 { return }
             if count < 0 {
                 if errno == EINTR || errno == EAGAIN { continue }
