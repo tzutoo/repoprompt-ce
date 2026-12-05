@@ -238,9 +238,40 @@
         "RepoPromptTestSupport"
       ]
     },
+    "RepoPromptDaemonCore": {
+      "source_root": "Sources/RepoPromptDaemonCore",
+      "allowed_dependencies": [
+        "RepoPromptACPProviders",
+        "RepoPromptAgentRuntime",
+        "RepoPromptClaudeProvider",
+        "RepoPromptCodexProvider",
+        "RepoPromptDomainRuntime",
+        "RepoPromptFoundation",
+        "RepoPromptHTTPProviders",
+        "RepoPromptMCPCore",
+        "RepoPromptMCPServer",
+        "RepoPromptPersistence",
+        "RepoPromptPlatform",
+        "RepoPromptProcess",
+        "RepoPromptSecureStorage",
+        "RepoPromptSettingsCore",
+        "RepoPromptShared",
+        "RepoPromptWorkspaceContext"
+      ],
+      "test_target": "RepoPromptDaemonCoreTests",
+      "app_free_tests": true
+    },
+    "RepoPromptDaemonCoreTests": {
+      "source_root": "Tests/RepoPromptDaemonCoreTests",
+      "allowed_dependencies": [
+        "RepoPromptDaemonCore",
+        "RepoPromptPlatform"
+      ]
+    },
     "RepoPromptMCP": {
       "source_root": "Sources/RepoPromptMCP",
       "allowed_dependencies": [
+        "RepoPromptDaemonCore",
         "RepoPromptDomainRuntime",
         "RepoPromptMCPCore",
         "RepoPromptPlatform",

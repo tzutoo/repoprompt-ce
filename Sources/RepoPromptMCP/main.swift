@@ -7,6 +7,7 @@ import Dispatch
 import Foundation
 import Logging
 import MCP
+import RepoPromptDaemonCore
 import RepoPromptDomainRuntime
 import RepoPromptMCPCore
 import RepoPromptPlatform
@@ -30,6 +31,17 @@ let mode = parseCLIMode()
 
 if case let .policyAdministration(arguments) = mode {
     await exit(RuntimePolicyAdministration.run(arguments: arguments))
+}
+
+if case let .daemon(arguments) = mode {
+    do {
+        let options = try DaemonRunOptions.parse(arguments: arguments, defaultBuildVersion: CLI_VERSION)
+        try await RepoPromptDaemonRunner.run(options: options, logger: log)
+        exit(MCPCLIExitCode.ok.rawValue)
+    } catch {
+        fputs("RepoPrompt MCP daemon: \(error)\n", stderr)
+        exit(MCPCLIExitCode.unknownError.rawValue)
+    }
 }
 
 if DirectHeadlessChildBridge.isRequested() {
@@ -137,6 +149,8 @@ case let .exec(options):
     service = ExecMCPService(options: options, logger: log)
 case .policyAdministration:
     fatalError("Policy administration exits before service composition")
+case .daemon:
+    fatalError("Daemon mode exits before service composition")
 }
 
 /// Use a quiet logger for ServiceLifecycle to suppress internal debug output

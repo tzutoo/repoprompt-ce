@@ -1,0 +1,266 @@
+import Foundation
+import RepoPromptDaemonCore
+import RepoPromptPlatform
+import XCTest
+
+final class RepoPromptDaemonCoreTests: XCTestCase {
+    private func makeTempDirectory() throws -> URL {
+        let dir = URL(fileURLWithPath: "/tmp", isDirectory: true)
+            .appendingPathComponent("rpce-daemon-test-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        return dir
+    }
+
+    func testPlatformIPCConcurrentClientsAndExclusivity() async throws {
+        let dir = try makeTempDirectory()
+        let endpoint = PlatformIPCEndpoint.unixSocket(dir.appendingPathComponent("echo.sock"))
+        let server = NativePlatformIPCServer(endpoint: endpoint)
+        let observedPeerPIDs = PlatformLockedState<[Int32]>(initialState: [])
+
+        try server.start { stream in
+            if let pid = stream.peerCredentials.pid {
+                observedPeerPIDs.withLock { $0.append(pid) }
+            }
+            while let chunk = try? await stream.readChunk(maxBytes: 4096), !chunk.isEmpty {
+                try? await stream.writeAll(chunk)
+            }
+            stream.shutdownAndClose()
+        }
+        defer { server.stopSync() }
+
+        // A second server binding the same live endpoint must fail with addressInUse.
+        let duplicate = NativePlatformIPCServer(endpoint: endpoint)
+        XCTAssertThrowsError(try duplicate.start { _ in }) { error in
+            guard case PlatformIPCError.addressInUse = error else {
+                XCTFail("Expected addressInUse, got \(error)")
+                return
+            }
+        }
+
+        // Run 4 concurrent clients through the accept loop.
+        try await withThrowingTaskGroup(of: String.self) { group in
+            for idx in 0 ..< 4 {
+                group.addTask {
+                    let stream = try PlatformIPCClient.connect(to: endpoint)
+                    defer { stream.shutdownAndClose() }
+                    let message = "ping-\(idx)"
+                    try await stream.writeAll(Data(message.utf8))
+                    let reply = try await stream.readChunk(maxBytes: 64)
+                    return String(decoding: reply, as: UTF8.self)
+                }
+            }
+            var replies: Set<String> = []
+            for try await reply in group {
+                replies.insert(reply)
+            }
+            XCTAssertEqual(replies, ["ping-0", "ping-1", "ping-2", "ping-3"])
+        }
+
+        let pids = observedPeerPIDs.withLock { $0 }
+        XCTAssertEqual(pids.count, 4)
+        XCTAssertTrue(pids.allSatisfy { $0 == ProcessInfo.processInfo.processIdentifier })
+    }
+
+    func testPlatformKillSignalWatcherReceivesTrigger() async throws {
+        let dir = try makeTempDirectory()
+        let target = PlatformKillSignalTarget.makeDefault(directory: dir, token: UUID().uuidString)
+        let watcher = PlatformKillSignalWatcher(target: target)
+
+        let triggered = expectation(description: "kill signal delivered")
+        try watcher.start(pollMilliseconds: 10) {
+            triggered.fulfill()
+        }
+        defer { watcher.stop() }
+
+        try PlatformKillSignalSender.trigger(target)
+        await fulfillment(of: [triggered], timeout: 2.0)
+    }
+
+    func testDaemonTokenFileStoreAndConstantTimeMatch() throws {
+        let dir = try makeTempDirectory()
+        let token = try DaemonLaunchToken.generate()
+        XCTAssertEqual(token.rawValue.count, 64)
+        XCTAssertTrue(token.matches(token.rawValue))
+        XCTAssertFalse(token.matches("wrong-token"))
+        XCTAssertFalse(token.matches(nil))
+
+        let tokenURL = dir.appendingPathComponent("daemon-session.token")
+        let store = DaemonTokenFileStore(tokenFileURL: tokenURL, token: token)
+        try store.write()
+        let loaded = try DaemonTokenFileStore.read(from: tokenURL)
+        XCTAssertEqual(loaded, token)
+
+        #if !os(Windows)
+            let attrs = try FileManager.default.attributesOfItem(atPath: tokenURL.path)
+            let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
+            XCTAssertEqual(perms, 0o600)
+        #endif
+
+        store.remove()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tokenURL.path))
+    }
+
+    func testDaemonUpgradePolicyDecisions() {
+        func makeHello(proto: Int = 1, build: String, runs: Int) -> DaemonHelloResponse {
+            DaemonHelloResponse(
+                protocolVersion: proto,
+                daemonBuildVersion: build,
+                pid: 42,
+                profile: "default",
+                platform: "macos",
+                activeRunCount: runs,
+                capabilities: [],
+                providers: []
+            )
+        }
+
+        XCTAssertEqual(
+            DaemonUpgradePolicy.evaluate(hello: makeHello(build: "1.2.0", runs: 2), expectedBuildVersion: "1.2.0"),
+            .compatibleReuse
+        )
+        XCTAssertEqual(
+            DaemonUpgradePolicy.evaluate(hello: makeHello(build: "1.1.0", runs: 0), expectedBuildVersion: "1.2.0"),
+            .restartForUpgrade
+        )
+        XCTAssertEqual(
+            DaemonUpgradePolicy.evaluate(hello: makeHello(build: "1.1.0", runs: 3), expectedBuildVersion: "1.2.0"),
+            .deferUpgradeActiveRuns(activeRunCount: 3)
+        )
+        XCTAssertEqual(
+            DaemonUpgradePolicy.evaluate(hello: makeHello(proto: 99, build: "1.2.0", runs: 0), expectedBuildVersion: "1.2.0"),
+            .incompatibleProtocol(clientVersion: 1, daemonVersion: 99)
+        )
+    }
+
+    func testDaemonHostAuthWorkspaceAndUpgradeHandoff() async throws {
+        let dir = try makeTempDirectory()
+        let workspaceDir = dir.appendingPathComponent("project", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspaceDir, withIntermediateDirectories: true)
+        let sampleFile = workspaceDir.appendingPathComponent("hello.txt")
+        try "hello cross-platform daemon".write(to: sampleFile, atomically: true, encoding: .utf8)
+
+        let outsideFile = dir.appendingPathComponent("secret.txt")
+        try "outside".write(to: outsideFile, atomically: true, encoding: .utf8)
+
+        let endpoint = PlatformIPCEndpoint.unixSocket(dir.appendingPathComponent("daemon.sock"))
+        let tokenFile = dir.appendingPathComponent("daemon.token")
+        let token = try DaemonLaunchToken.generate()
+        let walCheckpointed = PlatformLockedState(initialState: false)
+
+        let config = DaemonHostConfiguration(
+            endpoint: endpoint,
+            tokenFileURL: tokenFile,
+            token: token,
+            profile: "test-profile",
+            buildVersion: "2.0.0-test",
+            walCheckpointHandler: {
+                walCheckpointed.withLock { $0 = true }
+                return true
+            }
+        )
+        let host = RepoPromptDaemonHost(configuration: config)
+        try await host.start()
+
+        // 1. Unauthorized client is rejected.
+        let unauth = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(method: "daemon.hello", token: "bad-token"),
+            to: endpoint
+        )
+        XCTAssertFalse(unauth.ok)
+        XCTAssertEqual(unauth.error?.code, "unauthorized")
+
+        // 2. Authorized daemon.hello returns full metadata + provider catalog.
+        let hello = try await RepoPromptDaemonClient.hello(endpoint: endpoint, token: token)
+        XCTAssertEqual(hello.protocolVersion, DaemonProtocolConstants.protocolVersion)
+        XCTAssertEqual(hello.daemonBuildVersion, "2.0.0-test")
+        XCTAssertEqual(hello.profile, "test-profile")
+        XCTAssertEqual(hello.activeRunCount, 0)
+        XCTAssertTrue(hello.providers.contains { $0.id == "codex" })
+        XCTAssertTrue(hello.providers.contains { $0.id == "claude" })
+
+        // 3. Workspace open, read inside root succeeds, read outside root denied, selection & prompt round-trip.
+        let openResp = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(
+                method: "workspace.open",
+                token: token.rawValue,
+                params: ["path": .string(workspaceDir.path)]
+            ),
+            to: endpoint
+        )
+        XCTAssertTrue(openResp.ok)
+
+        let readOK = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(
+                method: "workspace.read_file",
+                token: token.rawValue,
+                params: ["path": .string(sampleFile.path)]
+            ),
+            to: endpoint
+        )
+        XCTAssertTrue(readOK.ok)
+        XCTAssertEqual(readOK.result?.objectValue?["content"]?.stringValue, "hello cross-platform daemon")
+
+        let readDenied = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(
+                method: "workspace.read_file",
+                token: token.rawValue,
+                params: ["path": .string(outsideFile.path)]
+            ),
+            to: endpoint
+        )
+        XCTAssertFalse(readDenied.ok)
+        XCTAssertEqual(readDenied.error?.code, "access_denied")
+
+        let setSel = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(
+                method: "selection.set",
+                token: token.rawValue,
+                params: ["paths": .array([.string("hello.txt")])]
+            ),
+            to: endpoint
+        )
+        XCTAssertTrue(setSel.ok)
+
+        let setPrompt = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(
+                method: "prompt.set",
+                token: token.rawValue,
+                params: ["text": .string("Review hello.txt")]
+            ),
+            to: endpoint
+        )
+        XCTAssertTrue(setPrompt.ok)
+
+        let getPrompt = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(method: "prompt.get", token: token.rawValue),
+            to: endpoint
+        )
+        XCTAssertEqual(getPrompt.result?.objectValue?["text"]?.stringValue, "Review hello.txt")
+
+        // 4. Upgrade handoff refused while an active run is registered.
+        await host.registerActiveRun(id: "run-1")
+        let blockedRestart = try await RepoPromptDaemonClient.requestRestartForUpgrade(
+            endpoint: endpoint,
+            token: token
+        )
+        XCTAssertFalse(blockedRestart.accepted)
+        XCTAssertEqual(blockedRestart.reason, "active_runs_in_progress")
+        XCTAssertEqual(blockedRestart.activeRunCount, 1)
+
+        // 5. Once active runs finish, restart_for_upgrade checkpoints WAL and stops daemon cleanly.
+        await host.finishActiveRun(id: "run-1")
+        let acceptedRestart = try await RepoPromptDaemonClient.requestRestartForUpgrade(
+            endpoint: endpoint,
+            token: token
+        )
+        XCTAssertTrue(acceptedRestart.accepted)
+        XCTAssertTrue(acceptedRestart.walCheckpointed)
+
+        await host.waitUntilStopped()
+        XCTAssertTrue(walCheckpointed.withLock { $0 })
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tokenFile.path))
+    }
+}

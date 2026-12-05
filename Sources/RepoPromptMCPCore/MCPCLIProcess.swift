@@ -16,7 +16,7 @@ import SystemPackage
 // MARK: - Version Constants
 
 /// Update this when releasing new versions
-let CLI_VERSION = "1.10.0"
+package let CLI_VERSION = "1.10.0"
 
 /// CLI verbose mode - controls debug output (enabled by --verbose flag)
 var cliVerboseMode = false
@@ -2634,6 +2634,7 @@ package enum CLIMode {
     case interactive(InteractiveOptions)
     case exec(ExecOptions)
     case policyAdministration([String])
+    case daemon([String])
 }
 
 private func parseToolTimeoutSeconds(_ raw: String) -> Double? {
@@ -2649,6 +2650,9 @@ package func parseCLIMode(arguments: [String] = CommandLine.arguments) -> CLIMod
     var hasNonBackendUserArgs = false
     if args.first == "policy" {
         return .policyAdministration(Array(args.dropFirst()))
+    }
+    if args.first == "daemon" {
+        return .daemon(Array(args.dropFirst()))
     }
     var interactiveOptions = InteractiveOptions()
     var execOptions = ExecOptions()

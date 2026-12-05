@@ -489,9 +489,47 @@ let package = Package(
             path: "Sources/RepoPrompt",
             swiftSettings: repoPromptAppSwiftSettings
         ),
+        .target(
+            name: "RepoPromptDaemonCore",
+            dependencies: [
+                "RepoPromptACPProviders",
+                "RepoPromptAgentRuntime",
+                "RepoPromptClaudeProvider",
+                "RepoPromptCodexProvider",
+                "RepoPromptDomainRuntime",
+                "RepoPromptFoundation",
+                "RepoPromptHTTPProviders",
+                "RepoPromptMCPCore",
+                "RepoPromptMCPServer",
+                "RepoPromptPersistence",
+                "RepoPromptPlatform",
+                "RepoPromptProcess",
+                "RepoPromptSecureStorage",
+                "RepoPromptSettingsCore",
+                "RepoPromptShared",
+                "RepoPromptWorkspaceContext",
+                .product(name: "Logging", package: "swift-log"),
+                .product(name: "MCP", package: "swift-sdk")
+            ],
+            path: "Sources/RepoPromptDaemonCore",
+            swiftSettings: swift6LanguageMode + [
+                .define("DEBUG", .when(configuration: .debug))
+            ]
+        ),
+        .testTarget(
+            name: "RepoPromptDaemonCoreTests",
+            dependencies: [
+                "RepoPromptDaemonCore",
+                "RepoPromptPlatform"
+            ],
+            path: "Tests/RepoPromptDaemonCoreTests",
+            swiftSettings: swift6LanguageMode + [
+                .define("DEBUG", .when(configuration: .debug))
+            ]
+        ),
         .executableTarget(
             name: "RepoPromptMCP",
-            dependencies: ["RepoPromptMCPCore", "RepoPromptPlatform", "RepoPromptShared", "RepoPromptDomainRuntime", .product(name: "Logging", package: "swift-log"), .product(name: "MCP", package: "swift-sdk"), .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"), .product(name: "SystemPackage", package: "swift-system")],
+            dependencies: ["RepoPromptDaemonCore", "RepoPromptMCPCore", "RepoPromptPlatform", "RepoPromptShared", "RepoPromptDomainRuntime", .product(name: "Logging", package: "swift-log"), .product(name: "MCP", package: "swift-sdk"), .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"), .product(name: "SystemPackage", package: "swift-system")],
             path: "Sources/RepoPromptMCP",
             swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
         ),

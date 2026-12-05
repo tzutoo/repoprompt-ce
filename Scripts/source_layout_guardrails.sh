@@ -945,7 +945,8 @@ if ! python3 Scripts/swift_imports.py --forbid-ui \
   Sources/RepoPromptPersistence Sources/RepoPromptSettingsCore \
   Sources/RepoPromptAIContracts Sources/RepoPromptAgentProviderContracts \
   Sources/RepoPromptClaudeProvider Sources/RepoPromptCodexProvider \
-  Sources/RepoPromptACPProviders Sources/RepoPromptHTTPProviders; then
+  Sources/RepoPromptACPProviders Sources/RepoPromptHTTPProviders \
+  Sources/RepoPromptDaemonCore; then
   fail "UI framework import in app-free target"
 fi
 if [[ -d Sources/RepoPromptProcess ]]; then

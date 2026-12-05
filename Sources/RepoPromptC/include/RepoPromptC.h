@@ -17,6 +17,7 @@
 #include "repo_platform_credentials.h"
 #include "repo_platform_crypto.h"
 #include "repo_platform_io.h"
+#include "repo_platform_ipc.h"
 #include "repo_platform_process.h"
 #include "repo_platform_watcher.h"
 #include "repo_process_security.h"

@@ -70,6 +70,18 @@ public enum PlatformCrypto {
         return hex
     }
 
+    /// Constant-time comparison for bearer tokens and MACs.
+    public static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
+        let lhsBytes = Array(lhs.utf8)
+        let rhsBytes = Array(rhs.utf8)
+        guard lhsBytes.count == rhsBytes.count else { return false }
+        var diff: UInt8 = 0
+        for index in 0 ..< lhsBytes.count {
+            diff |= lhsBytes[index] ^ rhsBytes[index]
+        }
+        return diff == 0
+    }
+
     fileprivate static let hexTable: [Character] = Array("0123456789abcdef")
 }
 
