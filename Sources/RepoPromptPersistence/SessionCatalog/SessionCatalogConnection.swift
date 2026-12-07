@@ -432,6 +432,14 @@ final class SessionCatalogConnection {
         )
     }
 
+    func close() {
+        database.close()
+    }
+
+    func checkpointWAL(truncate: Bool = true) throws -> Bool {
+        try database.checkpointWAL(truncate: truncate)
+    }
+
     func readCounters() -> SessionCatalogReadCounters {
         database.counters
     }

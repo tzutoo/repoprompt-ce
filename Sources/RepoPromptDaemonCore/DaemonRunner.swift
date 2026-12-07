@@ -1,5 +1,6 @@
 import Foundation
 import Logging
+import RepoPromptPersistence
 import RepoPromptPlatform
 
 public struct DaemonRunOptions: Sendable, Equatable {
@@ -117,12 +118,41 @@ public enum RepoPromptDaemonRunner {
             )
         }
 
+        let isIsolatedOverride = (options.endpointOverride?.isEmpty == false)
+            || (options.tokenFileOverride?.isEmpty == false)
+        let stateDirectory: URL
+        if isIsolatedOverride {
+            stateDirectory = tokenFileURL
+                .deletingLastPathComponent()
+                .appendingPathComponent("daemon-state-\(options.profile)", isDirectory: true)
+        } else {
+            let dirs = PlatformProfileDirectories.resolve(isDebug: Self.isDebugBuild)
+            let suffix = options.profile == "default" ? "daemon" : "daemon-\(options.profile)"
+            stateDirectory = dirs.stateRoot.appendingPathComponent(suffix, isDirectory: true)
+        }
+
+        let layout = DaemonEngineContainer.StorageLayout(stateDirectory: stateDirectory)
+        let sessionCatalog = try? SessionCatalogStore(databaseURL: layout.sessionCatalogURL)
+        let walCheckpointHandler: @Sendable () async -> Bool = {
+            guard let sessionCatalog else { return true }
+            do {
+                return try await sessionCatalog.checkpointWAL(truncate: true)
+            } catch {
+                logger.warning("Daemon WAL truncate checkpoint failed", metadata: ["error": "\(error)"])
+                return false
+            }
+        }
+
         let config = DaemonHostConfiguration(
             endpoint: endpoint,
             tokenFileURL: tokenFileURL,
             token: token,
             profile: options.profile,
-            buildVersion: options.buildVersion
+            buildVersion: options.buildVersion,
+            stateDirectory: stateDirectory,
+            useSystemKeychainByDefault: !isIsolatedOverride,
+            walCheckpointHandler: walCheckpointHandler,
+            sessionCatalogOverride: sessionCatalog
         )
 
         let host = RepoPromptDaemonHost(configuration: config, logger: logger)

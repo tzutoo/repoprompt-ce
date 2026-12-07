@@ -11,7 +11,7 @@ final class SessionCatalogDatabase {
         case null
     }
 
-    private let connection: OpaquePointer
+    private var connection: OpaquePointer?
     private(set) var counters = SessionCatalogReadCounters()
 
     init(url: URL, readOnly: Bool = false) throws {
@@ -38,7 +38,28 @@ final class SessionCatalogDatabase {
         sqlite3_busy_timeout(pointer, 50)
     }
 
-    deinit { sqlite3_close_v2(connection) }
+    deinit { close() }
+
+    func close() {
+        guard let pointer = connection else { return }
+        connection = nil
+        sqlite3_close_v2(pointer)
+    }
+
+    func checkpointWAL(truncate: Bool = true) throws -> Bool {
+        guard let connection else { throw SessionCatalogError.database(SQLITE_MISUSE) }
+        let mode: Int32 = truncate ? SQLITE_CHECKPOINT_TRUNCATE : SQLITE_CHECKPOINT_FULL
+        var logFrames: Int32 = 0
+        var ckptFrames: Int32 = 0
+        let rc = sqlite3_wal_checkpoint_v2(connection, nil, mode, &logFrames, &ckptFrames)
+        if rc == SQLITE_BUSY || rc == SQLITE_LOCKED {
+            return false
+        }
+        guard rc == SQLITE_OK else {
+            throw SessionCatalogError.database(rc)
+        }
+        return logFrames == ckptFrames
+    }
 
     func resetCounters() {
         counters = SessionCatalogReadCounters()
@@ -49,6 +70,7 @@ final class SessionCatalogDatabase {
     }
 
     func rows<T>(_ sql: String, _ bindings: [Binding] = [], map: (OpaquePointer) throws -> T) throws -> [T] {
+        guard let connection else { throw SessionCatalogError.database(SQLITE_MISUSE) }
         var pointer: OpaquePointer?
         let prepared = sqlite3_prepare_v2(connection, sql, -1, &pointer, nil)
         guard prepared == SQLITE_OK, let statement = pointer else {
