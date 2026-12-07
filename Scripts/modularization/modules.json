@@ -12,16 +12,21 @@
     },
     "RepoPrompt": {
       "source_root": "Sources/RepoPromptExecutable",
-      "platforms": ["macOS"],
+      "platforms": [
+        "macOS"
+      ],
       "allowed_dependencies": [
         "RepoPromptApp"
       ]
     },
     "RepoPromptApp": {
       "source_root": "Sources/RepoPrompt",
-      "platforms": ["macOS"],
+      "platforms": [
+        "macOS"
+      ],
       "allowed_dependencies": [
         "RepoPromptClaudeProvider",
+        "RepoPromptPiRuntime",
         "RepoPromptAgentProviderContracts",
         "RepoPromptHTTPProviders",
         "RepoPromptACPProviders",
@@ -34,6 +39,7 @@
         "RepoPromptDomainRuntime",
         "RepoPromptAgentRuntime",
         "RepoPromptFoundation",
+        "RepoPromptPlatform",
         "RepoPromptInstrumentation",
         "RepoPromptProcess",
         "RepoPromptRegexCore",
@@ -87,53 +93,149 @@
     },
     "RepoPromptClaudeProvider": {
       "source_root": "Sources/RepoPromptClaudeProvider",
-      "allowed_dependencies": ["RepoPromptAgentProviderContracts", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptFoundation", "RepoPromptPlatform", "RepoPromptProcess", "RepoPromptProviderQuota"],
+      "allowed_dependencies": [
+        "RepoPromptAgentProviderContracts",
+        "RepoPromptAIContracts",
+        "RepoPromptDomainRuntime",
+        "RepoPromptFoundation",
+        "RepoPromptPlatform",
+        "RepoPromptProcess",
+        "RepoPromptProviderQuota"
+      ],
       "test_target": "RepoPromptClaudeProviderTests",
       "app_free_tests": true
     },
     "RepoPromptClaudeProviderTests": {
       "source_root": "Tests/RepoPromptClaudeProviderTests",
-      "allowed_dependencies": ["RepoPromptClaudeProvider", "RepoPromptAgentProviderContracts", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptProcess"]
+      "allowed_dependencies": [
+        "RepoPromptClaudeProvider",
+        "RepoPromptAgentProviderContracts",
+        "RepoPromptAIContracts",
+        "RepoPromptDomainRuntime",
+        "RepoPromptProcess"
+      ]
+    },
+    "RepoPromptPiRuntime": {
+      "source_root": "Sources/RepoPromptPiRuntime",
+      "allowed_dependencies": [
+        "RepoPromptAgentProviderContracts",
+        "RepoPromptAIContracts",
+        "RepoPromptDomainRuntime",
+        "RepoPromptFoundation",
+        "RepoPromptMCPCore",
+        "RepoPromptPlatform",
+        "RepoPromptProcess",
+        "RepoPromptSecureStorage",
+        "RepoPromptSettingsCore",
+        "RepoPromptShared"
+      ],
+      "test_target": "RepoPromptPiRuntimeTests",
+      "app_free_tests": true
+    },
+    "RepoPromptPiRuntimeTests": {
+      "source_root": "Tests/RepoPromptPiRuntimeTests",
+      "allowed_dependencies": [
+        "RepoPromptPiRuntime",
+        "RepoPromptAgentProviderContracts",
+        "RepoPromptAIContracts",
+        "RepoPromptDomainRuntime",
+        "RepoPromptPlatform",
+        "RepoPromptProcess",
+        "RepoPromptSecureStorage",
+        "RepoPromptSettingsCore",
+        "RepoPromptShared"
+      ]
     },
     "RepoPromptAgentProviderContracts": {
       "source_root": "Sources/RepoPromptAgentProviderContracts",
-      "allowed_dependencies": ["RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptProviderQuota"],
+      "allowed_dependencies": [
+        "RepoPromptAIContracts",
+        "RepoPromptDomainRuntime",
+        "RepoPromptProviderQuota"
+      ],
       "test_target": "RepoPromptAgentProviderContractsTests",
       "app_free_tests": true
     },
     "RepoPromptAgentProviderContractsTests": {
       "source_root": "Tests/RepoPromptAgentProviderContractsTests",
-      "allowed_dependencies": ["RepoPromptAgentProviderContracts", "RepoPromptAIContracts", "RepoPromptDomainRuntime"]
+      "allowed_dependencies": [
+        "RepoPromptAgentProviderContracts",
+        "RepoPromptAIContracts",
+        "RepoPromptDomainRuntime"
+      ]
     },
     "RepoPromptHTTPProviders": {
       "source_root": "Sources/RepoPromptHTTPProviders",
-      "allowed_dependencies": ["RepoPromptAgentProviderContracts", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptFoundation", "RepoPromptPlatform"],
+      "allowed_dependencies": [
+        "RepoPromptAgentProviderContracts",
+        "RepoPromptAIContracts",
+        "RepoPromptDomainRuntime",
+        "RepoPromptFoundation",
+        "RepoPromptPlatform"
+      ],
       "test_target": "RepoPromptHTTPProvidersTests",
       "app_free_tests": true
     },
     "RepoPromptHTTPProvidersTests": {
       "source_root": "Tests/RepoPromptHTTPProvidersTests",
-      "allowed_dependencies": ["RepoPromptHTTPProviders", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptFoundation"]
+      "allowed_dependencies": [
+        "RepoPromptHTTPProviders",
+        "RepoPromptAIContracts",
+        "RepoPromptDomainRuntime",
+        "RepoPromptFoundation"
+      ]
     },
     "RepoPromptCodexProvider": {
       "source_root": "Sources/RepoPromptCodexProvider",
-      "allowed_dependencies": ["RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptMCPCore", "RepoPromptPlatform", "RepoPromptProcess", "RepoPromptProviderQuota", "RepoPromptShared", "RepoPromptAgentProviderContracts", "RepoPromptFoundation"],
+      "allowed_dependencies": [
+        "RepoPromptAIContracts",
+        "RepoPromptDomainRuntime",
+        "RepoPromptMCPCore",
+        "RepoPromptPlatform",
+        "RepoPromptProcess",
+        "RepoPromptProviderQuota",
+        "RepoPromptShared",
+        "RepoPromptAgentProviderContracts",
+        "RepoPromptFoundation"
+      ],
       "test_target": "RepoPromptCodexProviderTests",
       "app_free_tests": true
     },
     "RepoPromptCodexProviderTests": {
       "source_root": "Tests/RepoPromptCodexProviderTests",
-      "allowed_dependencies": ["RepoPromptCodexProvider", "RepoPromptAIContracts", "RepoPromptShared", "RepoPromptDomainRuntime", "RepoPromptProcess"]
+      "allowed_dependencies": [
+        "RepoPromptCodexProvider",
+        "RepoPromptAIContracts",
+        "RepoPromptShared",
+        "RepoPromptDomainRuntime",
+        "RepoPromptProcess"
+      ]
     },
     "RepoPromptACPProviders": {
       "source_root": "Sources/RepoPromptACPProviders",
-      "allowed_dependencies": ["RepoPromptAgentProviderContracts", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptFoundation", "RepoPromptMCPCore", "RepoPromptPlatform", "RepoPromptProcess"],
+      "allowed_dependencies": [
+        "RepoPromptAgentProviderContracts",
+        "RepoPromptAIContracts",
+        "RepoPromptDomainRuntime",
+        "RepoPromptFoundation",
+        "RepoPromptMCPCore",
+        "RepoPromptPlatform",
+        "RepoPromptProcess"
+      ],
       "test_target": "RepoPromptACPProvidersTests",
       "app_free_tests": true
     },
     "RepoPromptACPProvidersTests": {
       "source_root": "Tests/RepoPromptACPProvidersTests",
-      "allowed_dependencies": ["RepoPromptACPProviders", "RepoPromptAgentProviderContracts", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptFileSystem", "RepoPromptFoundation", "RepoPromptProcess"]
+      "allowed_dependencies": [
+        "RepoPromptACPProviders",
+        "RepoPromptAgentProviderContracts",
+        "RepoPromptAIContracts",
+        "RepoPromptDomainRuntime",
+        "RepoPromptFileSystem",
+        "RepoPromptFoundation",
+        "RepoPromptProcess"
+      ]
     },
     "RepoPromptAIContracts": {
       "source_root": "Sources/RepoPromptAIContracts",
@@ -143,7 +245,9 @@
     },
     "RepoPromptAIContractsTests": {
       "source_root": "Tests/RepoPromptAIContractsTests",
-      "allowed_dependencies": ["RepoPromptAIContracts"]
+      "allowed_dependencies": [
+        "RepoPromptAIContracts"
+      ]
     },
     "RepoPromptProviderQuota": {
       "source_root": "Sources/RepoPromptProviderQuota",
@@ -163,9 +267,9 @@
         "RepoPromptAIContracts",
         "RepoPromptDomainRuntime",
         "RepoPromptFoundation",
+        "RepoPromptPlatform",
         "RepoPromptInstrumentation",
         "RepoPromptPersistence",
-        "RepoPromptPlatform",
         "RepoPromptSettingsCore",
         "RepoPromptShared",
         "RepoPromptVCS"
@@ -251,6 +355,7 @@
         "RepoPromptMCPCore",
         "RepoPromptMCPServer",
         "RepoPromptPersistence",
+        "RepoPromptPiRuntime",
         "RepoPromptPlatform",
         "RepoPromptProcess",
         "RepoPromptSecureStorage",
@@ -391,6 +496,7 @@
         "RepoPromptDomainRuntime",
         "RepoPromptPlatform",
         "RepoPromptProviderQuota",
+        "RepoPromptSecureStorage",
         "RepoPromptShared"
       ],
       "test_target": "RepoPromptSettingsCoreTests",
@@ -425,9 +531,12 @@
     },
     "RepoPromptTests": {
       "source_root": "Tests/RepoPromptTests",
-      "platforms": ["macOS"],
+      "platforms": [
+        "macOS"
+      ],
       "allowed_dependencies": [
         "RepoPromptClaudeProvider",
+        "RepoPromptPiRuntime",
         "RepoPromptAgentProviderContracts",
         "RepoPromptHTTPProviders",
         "RepoPromptACPProviders",
@@ -437,6 +546,7 @@
         "RepoPromptCodeMapCore",
         "RepoPromptDomainRuntime",
         "RepoPromptFoundation",
+        "RepoPromptPlatform",
         "RepoPromptInstrumentation",
         "RepoPromptMCPCore",
         "RepoPromptProcess",
@@ -468,7 +578,9 @@
     },
     "Sparkle": {
       "source_root": "Vendor/Sparkle/Sparkle.xcframework",
-      "platforms": ["macOS"],
+      "platforms": [
+        "macOS"
+      ],
       "allowed_dependencies": []
     },
     "TreeSitterScannerSupport": {
@@ -491,7 +603,10 @@
       "source_root": "Tests/RepoPromptSettingsCoreTests",
       "allowed_dependencies": [
         "RepoPromptSettingsCore",
-        "RepoPromptProviderQuota"
+        "RepoPromptAIContracts",
+        "RepoPromptPlatform",
+        "RepoPromptProviderQuota",
+        "RepoPromptSecureStorage"
       ]
     },
     "RepoPromptWorkspaceContext": {
@@ -502,9 +617,9 @@
         "RepoPromptDomainRuntime",
         "RepoPromptFileSystem",
         "RepoPromptFoundation",
+        "RepoPromptPlatform",
         "RepoPromptInstrumentation",
         "RepoPromptPersistence",
-        "RepoPromptPlatform",
         "RepoPromptRegexCore",
         "RepoPromptSettingsCore",
         "RepoPromptShared",
@@ -564,7 +679,9 @@
     },
     "RepoPromptIrohSpikeMac": {
       "source_root": "Spikes/IrohTransportSpikeMac",
-      "platforms": ["macOS"],
+      "platforms": [
+        "macOS"
+      ],
       "allowed_dependencies": []
     }
   },
@@ -650,19 +767,27 @@
     },
     "ClaudeNativeLaunchEnvironmentResolving": {
       "owner": "RepoPromptClaudeProvider",
-      "former_app_files": ["Sources/RepoPrompt/Infrastructure/AI/Providers/ClaudeCode/SDK/ClaudeNativeLaunchEnvironmentResolving.swift"]
+      "former_app_files": [
+        "Sources/RepoPrompt/Infrastructure/AI/Providers/ClaudeCode/SDK/ClaudeNativeLaunchEnvironmentResolving.swift"
+      ]
     },
     "ClaudeCodeAgentConfigValue": {
       "owner": "RepoPromptClaudeProvider",
-      "former_app_files": ["Sources/RepoPrompt/Infrastructure/AI/Providers/ClaudeCode/ClaudeCodeAgentConfigValue.swift"]
+      "former_app_files": [
+        "Sources/RepoPrompt/Infrastructure/AI/Providers/ClaudeCode/ClaudeCodeAgentConfigValue.swift"
+      ]
     },
     "AgentCLIToolContext": {
       "owner": "RepoPromptAIContracts",
-      "former_app_files": ["Sources/RepoPrompt/Infrastructure/AI/Providers/AgentCLIToolContext.swift"]
+      "former_app_files": [
+        "Sources/RepoPrompt/Infrastructure/AI/Providers/AgentCLIToolContext.swift"
+      ]
     },
     "ClaudeCompatibleInfrastructureBridge": {
       "owner": "RepoPromptClaudeProvider",
-      "former_app_files": ["Sources/RepoPrompt/Infrastructure/AI/Providers/ClaudeCode/ClaudeCompatibleProviderRuntimeBridgeCore.swift"]
+      "former_app_files": [
+        "Sources/RepoPrompt/Infrastructure/AI/Providers/ClaudeCode/ClaudeCompatibleProviderRuntimeBridgeCore.swift"
+      ]
     },
     "RemainingHTTPExecutionFamily": {
       "owner": "RepoPromptHTTPProviders",
@@ -773,15 +898,21 @@
     },
     "DomainToolResultRetention": {
       "owner": "RepoPromptDomainRuntime",
-      "former_app_files": ["Sources/RepoPrompt/Features/AgentMode/Runtime/ToolTracking/AgentToolResultPayloadRetention.swift"]
+      "former_app_files": [
+        "Sources/RepoPrompt/Features/AgentMode/Runtime/ToolTracking/AgentToolResultPayloadRetention.swift"
+      ]
     },
     "DomainMCPServerConfiguration": {
       "owner": "RepoPromptDomainRuntime",
-      "former_app_files": ["Sources/RepoPrompt/Infrastructure/MCP/RepoPromptMCPServerConfiguration.swift"]
+      "former_app_files": [
+        "Sources/RepoPrompt/Infrastructure/MCP/RepoPromptMCPServerConfiguration.swift"
+      ]
     },
     "AIProviderError": {
       "owner": "RepoPromptAIContracts",
-      "former_app_files": ["Sources/RepoPrompt/Infrastructure/AI/Providers/AIProviderError.swift"]
+      "former_app_files": [
+        "Sources/RepoPrompt/Infrastructure/AI/Providers/AIProviderError.swift"
+      ]
     },
     "ACPProviderContractsAndOpenCode": {
       "owner": "RepoPromptACPProviders",
@@ -1124,6 +1255,34 @@
         "Sources/RepoPrompt/Features/Workspaces/WorkspaceSessionSidecarMigration.swift",
         "Sources/RepoPrompt/Features/AgentMode/WorkspaceDirectoryName.swift",
         "Sources/RepoPrompt/Features/Workspaces/WorkspaceEphemeralStorage.swift"
+      ]
+    },
+    "GrokBuildModelSpecifierContract": {
+      "owner": "RepoPromptAIContracts",
+      "former_app_files": [
+        "Sources/RepoPrompt/Infrastructure/AI/Providers/GrokBuild/GrokBuildModelSpecifier.swift"
+      ]
+    },
+    "AgentPermissionSecureStoreExtraction": {
+      "owner": "RepoPromptSettingsCore",
+      "former_app_files": [
+        "Sources/RepoPrompt/Features/AgentMode/Runtime/ProviderBindings/AgentPermissionSecureStore.swift",
+        "Sources/RepoPrompt/Features/AgentMode/Runtime/ProviderBindings/AgentProviderPermissionProfile.swift",
+        "Sources/RepoPrompt/Features/AgentMode/Runtime/ProviderBindings/AgentProviderBindingModels.swift"
+      ]
+    },
+    "PiNativeRuntimeExtraction": {
+      "owner": "RepoPromptPiRuntime",
+      "former_app_files": [
+        "Sources/RepoPrompt/Infrastructure/AI/Providers/Pi/PiProviderRuntimeBridge.swift",
+        "Sources/RepoPrompt/Infrastructure/AI/Providers/Pi/PiNativeSessionController.swift",
+        "Sources/RepoPrompt/Infrastructure/AI/Providers/Pi/PiExecAgentProvider.swift",
+        "Sources/RepoPrompt/Infrastructure/AI/Providers/Pi/PiExecAgentConfig.swift",
+        "Sources/RepoPrompt/Infrastructure/AI/Providers/Pi/PiConnectionProbe.swift",
+        "Sources/RepoPrompt/Infrastructure/AI/Providers/Pi/PiPromptImageEncoder.swift",
+        "Sources/RepoPrompt/Infrastructure/AI/Providers/Pi/PiAgentToolPreferences.swift",
+        "Sources/RepoPrompt/Features/AgentMode/Models/ModelSelection/PiModelRegistry.swift",
+        "Sources/RepoPrompt/Features/AgentMode/Models/ModelSelection/PiCommandRegistry.swift"
       ]
     }
   }

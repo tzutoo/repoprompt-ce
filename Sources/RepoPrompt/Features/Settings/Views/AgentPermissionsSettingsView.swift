@@ -29,6 +29,7 @@
 //  - Components:  /RepoPrompt/Views/Settings/AgentPermissionSettingsComponents.swift
 //
 
+import RepoPromptSettingsCore
 import SwiftUI
 
 /// Settings page that shows top-level CLI provider permissions and the sub-agent

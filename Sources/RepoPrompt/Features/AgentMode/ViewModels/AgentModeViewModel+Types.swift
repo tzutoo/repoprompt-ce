@@ -3,6 +3,7 @@ import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
+import RepoPromptSettingsCore
 
 enum AgentSidebarThreadKey: Hashable, Equatable {
     case session(UUID)

@@ -1,44 +1,9 @@
 import Foundation
+import RepoPromptAIContracts
+import RepoPromptSettingsCore
 
 enum AntigravityAgentToolPreferences {
-    enum PermissionLevel: String, CaseIterable, Hashable {
-        case `default`
-        case autoEdit = "auto_edit"
-        case yolo
-
-        var displayName: String {
-            switch self {
-            case .default: "Default"
-            case .autoEdit: "Auto Edit"
-            case .yolo: "Yolo"
-            }
-        }
-
-        var detailText: String {
-            switch self {
-            case .default: "Antigravity decides when tool approval is required."
-            case .autoEdit: "Antigravity can edit files while retaining approval safeguards."
-            case .yolo: "Antigravity runs available tools without approval prompts."
-            }
-        }
-
-        var iconName: String {
-            self == .yolo ? "exclamationmark.shield.fill" : "shield"
-        }
-
-        var isWarning: Bool {
-            self == .yolo
-        }
-
-        static func from(rawValue: String?) -> PermissionLevel {
-            guard let raw = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !raw.isEmpty
-            else {
-                return .autoEdit
-            }
-            return PermissionLevel(rawValue: raw.lowercased()) ?? .autoEdit
-        }
-    }
+    typealias PermissionLevel = AntigravityPermissionLevel
 
     private static let key = "antigravityACPAgentMode"
 

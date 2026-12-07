@@ -1,6 +1,8 @@
 import Foundation
 import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
+import RepoPromptPiRuntime
+import RepoPromptSettingsCore
 
 @MainActor
 final class AgentProviderPreferenceSnapshotStore {

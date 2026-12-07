@@ -946,7 +946,7 @@ if ! python3 Scripts/swift_imports.py --forbid-ui \
   Sources/RepoPromptAIContracts Sources/RepoPromptAgentProviderContracts \
   Sources/RepoPromptClaudeProvider Sources/RepoPromptCodexProvider \
   Sources/RepoPromptACPProviders Sources/RepoPromptHTTPProviders \
-  Sources/RepoPromptDaemonCore; then
+  Sources/RepoPromptPiRuntime Sources/RepoPromptDaemonCore; then
   fail "UI framework import in app-free target"
 fi
 if [[ -d Sources/RepoPromptProcess ]]; then
@@ -959,10 +959,17 @@ print_matches "ambient UserDefaults.standard in an M8 provider or contract targe
   grep -R -n -E 'UserDefaults[.]standard' \
     Sources/RepoPromptAIContracts Sources/RepoPromptAgentProviderContracts \
     Sources/RepoPromptClaudeProvider Sources/RepoPromptCodexProvider \
-    Sources/RepoPromptACPProviders Sources/RepoPromptHTTPProviders --include='*.swift'
+    Sources/RepoPromptACPProviders Sources/RepoPromptHTTPProviders \
+    Sources/RepoPromptPiRuntime --include='*.swift'
+# RepoPromptPiProvider stays behind the single PiProviderRuntimeBridge import boundary.
+pi_provider_imports="$(grep -R -n -E '^[[:space:]]*(@testable[[:space:]]+)?import[[:space:]]+((typealias|struct|class|enum|protocol|let|var|func)[[:space:]]+)?RepoPromptPiProvider([[:space:].;]|$)' Sources --include='*.swift' | grep -v -E '^Sources/RepoPromptPiRuntime/PiProviderRuntimeBridge\.swift:' || true)"
+if [[ -n "$pi_provider_imports" ]]; then
+  fail "RepoPromptPiProvider imported outside Sources/RepoPromptPiRuntime/PiProviderRuntimeBridge.swift"
+  printf '%s\n' "$pi_provider_imports" >&2
+fi
 # These consumers use NativeAgentRuntimeControlling; construction stays elsewhere.
 print_matches "concrete provider import in a neutral native runtime consumer" \
-  grep -n -E 'import[[:space:]]+((typealias|struct|class|enum|protocol|let|var|func)[[:space:]]+)?RepoPrompt(ClaudeProvider|ClaudeCompatibleProvider|CodexProvider|ACPProviders|HTTPProviders)([[:space:].;]|$)' \
+  grep -n -E 'import[[:space:]]+((typealias|struct|class|enum|protocol|let|var|func)[[:space:]]+)?RepoPrompt(ClaudeProvider|ClaudeCompatibleProvider|CodexProvider|ACPProviders|HTTPProviders|PiRuntime|PiProvider)([[:space:].;]|$)' \
     Sources/RepoPrompt/Features/AgentMode/Runtime/Runners/ClaudeIntegratedAgentModeRunner.swift \
     Sources/RepoPrompt/Features/AgentMode/Runtime/Claude/ClaudeControllerEventListener.swift
 

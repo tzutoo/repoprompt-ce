@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptSettingsCore
 
 struct ClaudeControllerLaunchPolicy: Equatable {
     let permissionMode: String?

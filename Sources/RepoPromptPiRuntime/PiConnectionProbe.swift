@@ -6,23 +6,39 @@ import RepoPromptProcess
 /// binary, RPC liveness, and built-in MCP (`/mcp` from `builtin:mcp`), and
 /// captures a model snapshot for the Agent Mode catalog. Launch flags match
 /// interactive/headless Agent Mode so user-global custom catalogs remain visible.
-enum PiConnectionProbe {
-    struct Result: Equatable {
-        let sessionId: String?
-        let modelSummary: String?
-        let builtinMCPDetected: Bool
-        let availableModelCount: Int
-        let models: [PiProviderRuntimeBridge.ModelDescriptor]
-        let commands: [PiProviderRuntimeBridge.DiscoveredCommand]
+package enum PiConnectionProbe {
+    package struct Result: Equatable {
+        package let sessionId: String?
+        package let modelSummary: String?
+        package let builtinMCPDetected: Bool
+        package let availableModelCount: Int
+        package let models: [PiProviderRuntimeBridge.ModelDescriptor]
+        package let commands: [PiProviderRuntimeBridge.DiscoveredCommand]
+
+        package init(
+            sessionId: String?,
+            modelSummary: String?,
+            builtinMCPDetected: Bool,
+            availableModelCount: Int,
+            models: [PiProviderRuntimeBridge.ModelDescriptor],
+            commands: [PiProviderRuntimeBridge.DiscoveredCommand]
+        ) {
+            self.sessionId = sessionId
+            self.modelSummary = modelSummary
+            self.builtinMCPDetected = builtinMCPDetected
+            self.availableModelCount = availableModelCount
+            self.models = models
+            self.commands = commands
+        }
     }
 
-    enum ProbeError: Error, LocalizedError, Equatable {
+    package enum ProbeError: Error, LocalizedError, Equatable {
         case piNotInstalled
         case rpcInitializationFailed(String)
         case builtinMCPMissing
         case timedOut(seconds: Int)
 
-        var errorDescription: String? {
+        package var errorDescription: String? {
             switch self {
             case .piNotInstalled:
                 "The pi CLI was not found. Install it under a user-owned npm prefix (`npm i -g @earendil-works/pi-coding-agent`)."
@@ -36,7 +52,7 @@ enum PiConnectionProbe {
         }
     }
 
-    static func probe(timeout: TimeInterval = 20) async throws -> Result {
+    package static func probe(timeout: TimeInterval = 20) async throws -> Result {
         // GUI launches inherit a minimal PATH; mirror the interactive controller and
         // resolve against the cached login-shell environment plus native defaults.
         let launchEnvironment = await ProcessEnvironmentBuilder.build(
@@ -51,10 +67,10 @@ enum PiConnectionProbe {
         let resolved = CommandPathResolver.resolve(
             "pi",
             environment: launchEnvironment,
-            additionalPaths: CLIPathHints.nativeDefaultsSupplemented(with: []),
+            additionalPaths: CLILaunchProfiles.nativeDefaultsSupplemented(with: []),
             preferredBasenames: ["pi"]
         )
-        guard resolved.contains("/"), FileManager.default.isExecutableFile(atPath: resolved) else {
+        guard CommandPathResolver.launchability(of: resolved) == .launchable else {
             throw ProbeError.piNotInstalled
         }
 

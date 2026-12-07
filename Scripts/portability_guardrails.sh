@@ -29,6 +29,7 @@ hardened_targets=(
   "Sources/RepoPromptCodeMapCore"
   "Sources/RepoPromptFoundation"
   "Sources/RepoPromptInstrumentation"
+  "Sources/RepoPromptPiRuntime"
   "Packages/RepoPromptAgentProviders/Sources"
 )
 

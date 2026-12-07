@@ -2,6 +2,7 @@ import Foundation
 import RepoPromptACPProviders
 import RepoPromptAIContracts
 @_spi(TestSupport) @testable import RepoPromptApp
+import RepoPromptSettingsCore
 import XCTest
 
 final class GrokBuildACPModelPollingServiceTests: XCTestCase {

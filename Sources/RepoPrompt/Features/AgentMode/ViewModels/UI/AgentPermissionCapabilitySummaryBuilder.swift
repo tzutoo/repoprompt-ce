@@ -8,6 +8,8 @@
 
 import Foundation
 import RepoPromptAIContracts
+import RepoPromptPiRuntime
+import RepoPromptSettingsCore
 
 /// Summary DTO consumed by Agent Permissions settings surfaces to render a capability
 /// row for each CLI provider.

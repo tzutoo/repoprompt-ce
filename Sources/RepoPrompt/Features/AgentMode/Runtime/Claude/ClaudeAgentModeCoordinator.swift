@@ -5,6 +5,7 @@ import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
 import RepoPromptClaudeProvider
 import RepoPromptDomainRuntime
+import RepoPromptPiRuntime
 import RepoPromptSettingsCore
 
 @MainActor

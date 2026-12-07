@@ -2,6 +2,7 @@ import Foundation
 import RepoPromptACPProviders
 import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
+import RepoPromptSettingsCore
 
 /// Host-injected provider and routing capabilities. The runtime owns their vocabulary;
 /// presentation composition supplies implementations without becoming their type owner.

@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import Logging
 import RepoPromptFileSystem
+import RepoPromptPiRuntime
 import RepoPromptProcess
 import RepoPromptSecureStorage
 import RepoPromptSettingsCore
@@ -261,6 +262,9 @@ public enum RepoPromptApplication {
         Self.checkDebugStateBoundary()
         GlobalSettingsStore.installApplicationModelIdentityPolicy()
         let defaultsReport = BundleIdentityDefaultsMigration.migrateIfNeeded()
+        let piPreferenceStore = UserDefaultsProviderPreferenceStore(defaults: .standard)
+        PiModelRegistry.configureBackingStore(piPreferenceStore)
+        PiCommandRegistry.configureBackingStore(piPreferenceStore)
         let defaultsOutcome: IdentityTransitionDiagnosticEvent.Outcome = switch defaultsReport.outcome {
         case .skipped: .skipped
         case .alreadyCompleted: .alreadyCompleted

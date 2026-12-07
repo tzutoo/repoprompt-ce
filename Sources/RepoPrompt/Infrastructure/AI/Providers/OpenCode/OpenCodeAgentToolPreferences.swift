@@ -1,64 +1,10 @@
 import Foundation
 import RepoPromptACPProviders
+import RepoPromptAIContracts
+import RepoPromptSettingsCore
 
 enum OpenCodeAgentToolPreferences {
-    enum PermissionLevel: String, CaseIterable {
-        case managedDefault
-        case fullAccess
-
-        var displayName: String {
-            switch self {
-            case .managedDefault:
-                "Default"
-            case .fullAccess:
-                "Full Access"
-            }
-        }
-
-        var detailText: String {
-            switch self {
-            case .managedDefault:
-                "OpenCode asks before running tools that need approval."
-            case .fullAccess:
-                "OpenCode runs available tools without approval prompts."
-            }
-        }
-
-        var iconName: String {
-            switch self {
-            case .managedDefault:
-                "shield"
-            case .fullAccess:
-                "exclamationmark.shield.fill"
-            }
-        }
-
-        var isWarning: Bool {
-            self == .fullAccess
-        }
-
-        var acceptsPendingApprovalWhenActivated: Bool {
-            self == .fullAccess
-        }
-
-        var sessionModeID: String {
-            switch self {
-            case .managedDefault:
-                OpenCodeAgentConfig.managedSessionModeID
-            case .fullAccess:
-                OpenCodeAgentConfig.managedFullAccessSessionModeID
-            }
-        }
-
-        static func from(sessionModeID: String) -> PermissionLevel {
-            switch sessionModeID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-            case OpenCodeAgentConfig.managedFullAccessSessionModeID:
-                .fullAccess
-            default:
-                .managedDefault
-            }
-        }
-    }
+    typealias PermissionLevel = OpenCodePermissionLevel
 
     private static let sessionModeKey = "openCodeACPSessionMode"
 

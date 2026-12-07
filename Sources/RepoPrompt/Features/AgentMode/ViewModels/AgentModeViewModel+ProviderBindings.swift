@@ -1,6 +1,7 @@
 import Foundation
 import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
+import RepoPromptSettingsCore
 
 @MainActor
 extension AgentModeViewModel {

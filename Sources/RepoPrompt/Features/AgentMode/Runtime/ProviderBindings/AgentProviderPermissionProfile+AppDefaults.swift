@@ -1,19 +1,9 @@
 import Foundation
 import RepoPromptAIContracts
+import RepoPromptPiRuntime
+import RepoPromptSettingsCore
 
-/// Source of effective provider permissions for Agent Mode runs.
-///
-/// User-configured runs read the existing provider preference wrappers. MCP-originated
-/// runs use the sub-agent permission policy: Safe Managed by default, optional inherited
-/// provider settings, or one concrete provider-native override without mutating direct-agent
-/// preferences.
-enum AgentProviderPermissionProfile: Equatable {
-    case userConfigured
-    case mcpSafeDefaults
-    case providerOverride(AgentProviderPermissionLevelID)
-}
-
-// MARK: - Compatibility helpers
+// MARK: - App-defaulted compatibility helpers for AgentProviderPermissionProfile
 
 extension AgentProviderPermissionProfile {
     var codexSandboxMode: CodexAgentToolPreferences.SandboxMode {
@@ -63,15 +53,6 @@ extension AgentProviderPermissionProfile {
             true
         case .userConfigured, .providerOverride:
             userConfigured
-        }
-    }
-
-    var codexSuppressesThirdPartyMCPServers: Bool {
-        switch self {
-        case .mcpSafeDefaults:
-            true
-        case .userConfigured, .providerOverride:
-            false
         }
     }
 
@@ -138,80 +119,10 @@ extension AgentProviderPermissionProfile {
         grokBuildPermissionLevel(loadUserConfigured: { userConfigured })
     }
 
-    func codexPermissionLevel(loadUserConfigured: () -> CodexAgentToolPreferences.PermissionLevel) -> CodexAgentToolPreferences.PermissionLevel {
-        switch self {
-        case .userConfigured: loadUserConfigured()
-        case .mcpSafeDefaults: .autoReview
-        case let .providerOverride(.codex(level)): level
-        case .providerOverride: .defaultPermission
-        }
-    }
-
-    func claudePermissionLevel(loadUserConfigured: () -> ClaudeAgentToolPreferences.PermissionLevel) -> ClaudeAgentToolPreferences.PermissionLevel {
-        switch self {
-        case .userConfigured: loadUserConfigured()
-        case .mcpSafeDefaults: .requireApproval
-        case let .providerOverride(.claude(level)): level
-        case .providerOverride: .requireApproval
-        }
-    }
-
-    func openCodePermissionLevel(loadUserConfigured: () -> OpenCodeAgentToolPreferences.PermissionLevel) -> OpenCodeAgentToolPreferences.PermissionLevel {
-        switch self {
-        case .userConfigured: loadUserConfigured()
-        case .mcpSafeDefaults: .managedDefault
-        case let .providerOverride(.openCode(level)): level
-        case .providerOverride: .managedDefault
-        }
-    }
-
-    func antigravityPermissionLevel(loadUserConfigured: () -> AntigravityAgentToolPreferences.PermissionLevel) -> AntigravityAgentToolPreferences.PermissionLevel {
-        switch self {
-        case .userConfigured: loadUserConfigured()
-        case .mcpSafeDefaults: .autoEdit
-        case let .providerOverride(.antigravity(level)): level
-        case .providerOverride: .autoEdit
-        }
-    }
-
-    func cursorPermissionLevel(loadUserConfigured: () -> CursorAgentToolPreferences.PermissionLevel) -> CursorAgentToolPreferences.PermissionLevel {
-        switch self {
-        case .userConfigured: loadUserConfigured()
-        case .mcpSafeDefaults: .managedDefault
-        case let .providerOverride(.cursor(level)): level
-        case .providerOverride: .managedDefault
-        }
-    }
-
-    func grokBuildPermissionLevel(loadUserConfigured: () -> GrokBuildAgentToolPreferences.PermissionLevel) -> GrokBuildAgentToolPreferences.PermissionLevel {
-        switch self {
-        case .userConfigured: loadUserConfigured()
-        case .mcpSafeDefaults: .managedDefault
-        case let .providerOverride(.grokBuild(level)): level
-        case .providerOverride: .managedDefault
-        }
-    }
-
     func piPermissionLevel(
         userConfigured: PiAgentToolPreferences.PermissionLevel = PiAgentToolPreferences.permissionLevel()
     ) -> PiAgentToolPreferences.PermissionLevel {
-        switch self {
-        case .userConfigured: userConfigured
-        case .mcpSafeDefaults: .mcpOnly
-        case let .providerOverride(.pi(level)): level
-        case .providerOverride: .mcpOnly
-        }
-    }
-
-    func devinPermissionLevel(
-        userConfigured: DevinAgentToolPreferences.PermissionLevel
-    ) -> DevinAgentToolPreferences.PermissionLevel {
-        switch self {
-        case .userConfigured: userConfigured
-        case .mcpSafeDefaults: .normal
-        case let .providerOverride(.devin(level)): level
-        case .providerOverride: .normal
-        }
+        piPermissionLevel(loadUserConfigured: { userConfigured })
     }
 
     func acpSessionModeID(for agent: AgentProviderKind) -> String? {

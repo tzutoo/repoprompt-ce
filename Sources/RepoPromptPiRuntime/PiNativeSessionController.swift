@@ -1,5 +1,9 @@
 import Foundation
 import RepoPromptAgentProviderContracts
+import RepoPromptAIContracts
+import RepoPromptDomainRuntime
+import RepoPromptFoundation
+import RepoPromptPlatform
 import RepoPromptProcess
 
 /// Interactive Agent Mode controller for the pi coding agent's RPC mode.
@@ -16,39 +20,42 @@ import RepoPromptProcess
 ///   that gate. Probe launches still auto-cancel.
 /// - `runtimeInit` carries the pi session identity; the Claude-compatible
 ///   initialize snapshot stays `nil`.
-actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePromptSending {
-    struct Options {
+package actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePromptSending {
+    package struct Options {
         /// Explicit executable override (tests). When `nil`, `pi` is resolved
         /// from the launch environment.
-        var executableURL: URL?
+        package var executableURL: URL?
         /// Working directory for the pi process (RPCE worktree root).
-        var workingDirectory: URL?
+        package var workingDirectory: URL?
         /// Optional validator invoked with the resolved executable before launch
         /// (Agent Mode supplies `ExecutableFileIdentity` trusted-path checks).
-        var processValidator: (@Sendable (URL) throws -> Void)?
+        package var processValidator: (@Sendable (URL) throws -> Void)?
         /// Ephemeral built-in MCP server entries for the RepoPrompt MCP server.
-        var mcpServers: [String: PiProviderRuntimeBridge.MCPServerConfiguration]
+        package var mcpServers: [String: PiProviderRuntimeBridge.MCPServerConfiguration]
         /// MCP client name pi's built-in client presents (`pi`).
         /// When set, the launched process PID is registered as the expected agent
         /// PID for the run-scoped pending connection policy, mirroring the Claude
         /// controller's registration.
-        var expectedPIDMCPClientName: String?
+        package var expectedPIDMCPClientName: String?
+        /// Optional MCP host controller for expected-PID registration/cleanup.
+        package var mcpHost: (any PiMCPHostControlling)?
         /// Tool surface for the managed launch.
-        var toolProfile: PiProviderRuntimeBridge.ToolProfile
+        package var toolProfile: PiProviderRuntimeBridge.ToolProfile
         /// Load the bash/edit/write `tool_call` confirm gate. Off for Full Access.
-        var loadsApprovalGate: Bool
+        package var loadsApprovalGate: Bool
         /// Suppress `-na`/`-nc` determinism flags (tests with fake binaries).
-        var suppressDeterminismFlags: Bool
-        var enableDebugLogging: Bool
-        var stateRequestTimeout: TimeInterval
-        var commandTimeout: TimeInterval
+        package var suppressDeterminismFlags: Bool
+        package var enableDebugLogging: Bool
+        package var stateRequestTimeout: TimeInterval
+        package var commandTimeout: TimeInterval
 
-        init(
+        package init(
             executableURL: URL? = nil,
             workingDirectory: URL? = nil,
             processValidator: (@Sendable (URL) throws -> Void)? = nil,
             mcpServers: [String: PiProviderRuntimeBridge.MCPServerConfiguration] = [:],
             expectedPIDMCPClientName: String? = nil,
+            mcpHost: (any PiMCPHostControlling)? = nil,
             toolProfile: PiProviderRuntimeBridge.ToolProfile = .standard,
             loadsApprovalGate: Bool = false,
             suppressDeterminismFlags: Bool = false,
@@ -61,6 +68,7 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
             self.processValidator = processValidator
             self.mcpServers = mcpServers
             self.expectedPIDMCPClientName = expectedPIDMCPClientName
+            self.mcpHost = mcpHost
             self.toolProfile = toolProfile
             self.loadsApprovalGate = loadsApprovalGate
             self.suppressDeterminismFlags = suppressDeterminismFlags
@@ -70,7 +78,7 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
         }
     }
 
-    enum ControllerError: Error, LocalizedError {
+    package enum ControllerError: Error, LocalizedError {
         case piNotInstalled
         case invalidExecutable(String)
         case mcpConfigurationWriteFailed(String)
@@ -78,7 +86,7 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
         case commandFailed(String)
         case processTerminated(Int32, stderr: String?)
 
-        var errorDescription: String? {
+        package var errorDescription: String? {
             switch self {
             case .piNotInstalled:
                 "The pi coding agent CLI was not found. Install it with `npm install -g @earendil-works/pi-coding-agent` under a user-owned prefix."
@@ -111,7 +119,7 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
     private var stdoutConsumerTask: Task<Void, Never>?
     private var stderrConsumerTask: Task<Void, Never>?
     private var lineAccumulator = PiProviderRuntimeBridge.RPCLineAccumulator()
-    private var registeredExpectedAgentPID: pid_t?
+    private var registeredExpectedAgentPID: PlatformProcessID?
     private var pendingResponses: [String: (Result<PiProviderRuntimeBridge.RPCResponse, Error>) -> Void] = [:]
     private var nextRequestSequence = 0
     private var ephemeralMCPInjectorURL: URL?
@@ -135,22 +143,22 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
     private var appliedConfigurationProof: NativeAgentRuntimeConfigurationProof?
     private var cachedDiscoveredCommands: [PiProviderRuntimeBridge.DiscoveredCommand] = []
 
-    init(options: Options, runID: UUID = UUID()) {
+    package init(options: Options, runID: UUID = UUID()) {
         self.options = options
         self.runID = runID
     }
 
     // MARK: - NativeAgentRuntimeControlling
 
-    var hasActiveSession: Bool {
+    package var hasActiveSession: Bool {
         process?.isRunning == true
     }
 
-    var hasTurnInFlight: Bool {
+    package var hasTurnInFlight: Bool {
         turnInFlight
     }
 
-    var events: AsyncStream<NativeAgentRuntimeEvent> {
+    package var events: AsyncStream<NativeAgentRuntimeEvent> {
         get async {
             if let eventStream {
                 return eventStream
@@ -163,11 +171,11 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
         }
     }
 
-    func ensureEventsStreamReady() async {
+    package func ensureEventsStreamReady() async {
         _ = await events
     }
 
-    func resetEventsStreamForNewRun() async {
+    package func resetEventsStreamForNewRun() async {
         eventStreamContinuation?.finish()
         let stream = AsyncStream<NativeAgentRuntimeEvent> { continuation in
             self.eventStreamContinuation = continuation
@@ -175,7 +183,7 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
         eventStream = stream
     }
 
-    func startOrResume(
+    package func startOrResume(
         existingSessionID: String?,
         model: String?,
         effortLevel: NativeAgentRuntimeEffortLevel?,
@@ -214,7 +222,7 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
         // selected family is unauthenticated. Claude-shaped effortLevel is ignored
         // here: pi thinking includes `off`/`minimal`, which the coordinator applies
         // through `applyThinkingLevel` / proof-bearing apply.
-        if let model, !model.isEmpty, model != AgentModel.defaultModel.rawValue {
+        if let model, !model.isEmpty, model != AgentModelDefaults.defaultModelRawValue {
             try await applyModelAndEffort(model: model, effortLevel: nil)
         }
         _ = effortLevel
@@ -225,11 +233,11 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
         return NativeAgentRuntimeSessionRef(sessionID: currentSessionIDValue)
     }
 
-    func currentSessionRef() async -> NativeAgentRuntimeSessionRef {
+    package func currentSessionRef() async -> NativeAgentRuntimeSessionRef {
         NativeAgentRuntimeSessionRef(sessionID: currentSessionIDValue)
     }
 
-    func applyModelAndEffort(model: String?, effortLevel: NativeAgentRuntimeEffortLevel?) async throws {
+    package func applyModelAndEffort(model: String?, effortLevel: NativeAgentRuntimeEffortLevel?) async throws {
         guard hasActiveSession else {
             throw NativeAgentRuntimeControllerError.processNotRunning
         }
@@ -239,7 +247,7 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
     /// Proof-bearing application. pi applies model/effort synchronously over RPC, so a
     /// successful application mints the receipt directly; there is no deferred flag-settings
     /// pipeline whose result could land after a newer intent.
-    func applyModelAndEffortWithProof(model: String?, effortLevel: NativeAgentRuntimeEffortLevel?) async throws -> NativeAgentRuntimeConfigurationApplication {
+    package func applyModelAndEffortWithProof(model: String?, effortLevel: NativeAgentRuntimeEffortLevel?) async throws -> NativeAgentRuntimeConfigurationApplication {
         guard hasActiveSession else {
             throw NativeAgentRuntimeControllerError.processNotRunning
         }
@@ -273,7 +281,7 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
         }
     }
 
-    func discoveredSlashCommands() async -> [PiProviderRuntimeBridge.DiscoveredCommand] {
+    package func discoveredSlashCommands() async -> [PiProviderRuntimeBridge.DiscoveredCommand] {
         if cachedDiscoveredCommands.isEmpty {
             await refreshDiscoveredCommandsBestEffort()
         }
@@ -282,7 +290,7 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
 
     /// Pi-only thinking vocabulary includes `off` and `minimal`, which are not
     /// `NativeAgentRuntimeEffortLevel` cases. Call this when the picker selected those.
-    func applyThinkingLevel(_ level: String) async throws {
+    package func applyThinkingLevel(_ level: String) async throws {
         guard hasActiveSession else {
             throw NativeAgentRuntimeControllerError.processNotRunning
         }
@@ -297,7 +305,7 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
     /// First-party pi compact. Unlike Claude/Codex, this is an RPC command, not a
     /// `/compact` user turn. A successful response synthesizes a completed native
     /// turn so Agent Mode's self-compact state machine can finish.
-    func compactSession(customInstructions: String? = nil) async throws -> UUID {
+    package func compactSession(customInstructions: String? = nil) async throws -> UUID {
         guard hasActiveSession else {
             throw NativeAgentRuntimeControllerError.processNotRunning
         }
@@ -326,18 +334,18 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
     /// Proof-bearing send. pi mints its receipt during the same dispatch, so a receipt that
     /// no longer matches is either stale (previous process/application) or foreign; reject it
     /// rather than deliver a turn the coordinator believes was certified.
-    func sendUserMessage(_ text: String, configuration: NativeAgentRuntimeConfigurationProof, images: [NativeAgentRuntimeImage]) async throws -> UUID {
+    package func sendUserMessage(_ text: String, configuration: NativeAgentRuntimeConfigurationProof, images: [NativeAgentRuntimeImage]) async throws -> UUID {
         guard appliedConfigurationProof == configuration else {
             throw NativeAgentRuntimeControllerError.configurationNotCurrent
         }
         return try await sendUserMessage(text, images: images)
     }
 
-    func sendUserMessage(_ text: String) async throws -> UUID {
+    package func sendUserMessage(_ text: String) async throws -> UUID {
         try await sendUserMessage(text, images: [])
     }
 
-    func sendUserMessage(_ text: String, images: [NativeAgentRuntimeImage]) async throws -> UUID {
+    package func sendUserMessage(_ text: String, images: [NativeAgentRuntimeImage]) async throws -> UUID {
         guard hasActiveSession else {
             throw NativeAgentRuntimeControllerError.processNotRunning
         }
@@ -360,7 +368,7 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
         return turnID
     }
 
-    func interruptTurn(reason: String) async -> NativeAgentRuntimeInterruptOutcome {
+    package func interruptTurn(reason: String) async -> NativeAgentRuntimeInterruptOutcome {
         guard hasActiveSession else { return .failed }
         guard turnInFlight else { return .noTurnInFlight }
         // pi's documented Esc recipe: drop queued messages first, then abort.
@@ -378,7 +386,7 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
         pendingResponses.removeAll()
     }
 
-    func shutdown() async {
+    package func shutdown() async {
         guard !shutDown else { return }
         shutDown = true
         appliedConfigurationProof = nil
@@ -413,7 +421,7 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
         eventStream = nil
     }
 
-    func respondToPermissionRequest(id: String, decision: AgentApprovalDecision) async {
+    package func respondToPermissionRequest(id: String, decision: AgentApprovalDecision) async {
         let confirmed: Bool? = switch decision {
         case .accept, .acceptForSession, .acceptWithExecpolicyAmendment:
             true
@@ -502,13 +510,16 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
         configurationLifetime = UUID()
         appliedConfigurationProof = nil
         stdinHandle = stdinPipe.fileHandleForWriting
-        if let expectedPIDMCPClientName = options.expectedPIDMCPClientName, process.isRunning {
-            let pid = process.processIdentifier
+        if let expectedPIDMCPClientName = options.expectedPIDMCPClientName,
+           let mcpHost = options.mcpHost,
+           process.isRunning
+        {
+            let pid = PlatformProcessID(rawValue: Int64(process.processIdentifier))
             registeredExpectedAgentPID = pid
             // Await: the eagerly-connecting adapter can reach the server within
             // seconds of launch; registration must land before the armed
             // expected-PID policy evaluates the connection.
-            await ServerNetworkManager.shared.registerExpectedAgentPID(pid, for: expectedPIDMCPClientName, runID: runID)
+            await mcpHost.registerExpectedAgentPID(pid, clientName: expectedPIDMCPClientName, runID: runID)
         }
         let stdoutChannel = FileHandleChunkChannel()
         stdoutChunkChannel = stdoutChannel
@@ -558,12 +569,13 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
 
     private func clearRegisteredExpectedAgentPID() {
         guard let pid = registeredExpectedAgentPID,
-              let clientName = options.expectedPIDMCPClientName
+              let clientName = options.expectedPIDMCPClientName,
+              let mcpHost = options.mcpHost
         else { return }
         registeredExpectedAgentPID = nil
         let runID = runID
         Task {
-            await ServerNetworkManager.shared.clearExpectedAgentPID(pid, for: clientName, runID: runID)
+            await mcpHost.clearExpectedAgentPID(pid, clientName: clientName, runID: runID)
         }
     }
 
@@ -593,10 +605,10 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
         let resolved = CommandPathResolver.resolve(
             "pi",
             environment: environment,
-            additionalPaths: CLIPathHints.nativeDefaultsSupplemented(with: []),
+            additionalPaths: CLILaunchProfiles.nativeDefaultsSupplemented(with: []),
             preferredBasenames: ["pi"]
         )
-        guard resolved.contains("/"), FileManager.default.isExecutableFile(atPath: resolved) else {
+        guard CommandPathResolver.launchability(of: resolved) == .launchable else {
             throw ControllerError.piNotInstalled
         }
         let url = URL(fileURLWithPath: resolved)

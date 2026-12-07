@@ -5,6 +5,7 @@ import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
 import RepoPromptClaudeProvider
 import RepoPromptCodexProvider
+import RepoPromptPiRuntime
 import RepoPromptProcess
 import RepoPromptSettingsCore
 
@@ -141,7 +142,11 @@ final class AgentRuntimeProviderService {
             if Self.enableDebugLogging {
                 Self.logger.debug("Created PiExecAgentProvider")
             }
-            return PiExecAgentProvider(config: config, expectedPID: expectedPID)
+            return PiExecAgentProvider(
+                config: config,
+                mcpHost: AppPiMCPHostController(expectedPID: expectedPID),
+                toolObserver: AppPiHeadlessToolEventObserver()
+            )
         case .antigravity:
             return AntigravityACPHeadlessAgentProvider(modelString: modelString)
         case .devin:

@@ -2,7 +2,9 @@ import Foundation
 import RepoPromptAIContracts
 @testable import RepoPromptApp
 import RepoPromptCodexProvider
+import RepoPromptPiRuntime
 import RepoPromptSecureStorage
+import RepoPromptSettingsCore
 import XCTest
 
 final class AgentPermissionSecureStoreTests: XCTestCase {

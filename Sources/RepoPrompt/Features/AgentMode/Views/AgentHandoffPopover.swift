@@ -1,5 +1,6 @@
 import AppKit
 import RepoPromptAIContracts
+import RepoPromptPiRuntime
 import SwiftUI
 
 /// Popover content for agent handoff configuration.

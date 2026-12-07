@@ -1,74 +1,13 @@
 import Foundation
 import RepoPromptAIContracts
+import RepoPromptSettingsCore
 
 enum CodexAgentToolPreferences {
     typealias AppServerRequestValueStyle = CodexAppServerRequestValueStyle
     typealias ApprovalPolicy = CodexApprovalPolicy
     typealias SandboxMode = CodexSandboxMode
     typealias ApprovalReviewer = CodexApprovalReviewer
-
-    enum PermissionLevel: String, CaseIterable {
-        case readOnly
-        case defaultPermission
-        case autoReview
-        case fullAccess
-
-        var displayName: String {
-            switch self {
-            case .readOnly: "Read Only"
-            case .defaultPermission: "Default"
-            case .autoReview: "Auto Review"
-            case .fullAccess: "Full Access"
-            }
-        }
-
-        var iconName: String {
-            switch self {
-            case .readOnly: "lock.shield"
-            case .defaultPermission: "shield"
-            case .autoReview: "checkmark.shield"
-            case .fullAccess: "exclamationmark.shield.fill"
-            }
-        }
-
-        var isWarning: Bool {
-            self == .fullAccess
-        }
-
-        var approvalPolicy: ApprovalPolicy {
-            switch self {
-            case .readOnly, .defaultPermission, .autoReview: .onRequest
-            case .fullAccess: .never
-            }
-        }
-
-        var sandboxMode: SandboxMode {
-            switch self {
-            case .readOnly: .readOnly
-            case .defaultPermission, .autoReview: .workspaceWrite
-            case .fullAccess: .dangerFullAccess
-            }
-        }
-
-        var approvalReviewer: ApprovalReviewer {
-            switch self {
-            case .autoReview: .autoReview
-            case .readOnly, .defaultPermission, .fullAccess: .user
-            }
-        }
-
-        static func from(sandbox: SandboxMode) -> PermissionLevel {
-            from(sandbox: sandbox, approvalReviewer: .user)
-        }
-
-        static func from(sandbox: SandboxMode, approvalReviewer: ApprovalReviewer) -> PermissionLevel {
-            switch sandbox {
-            case .readOnly: .readOnly
-            case .workspaceWrite: approvalReviewer == .autoReview ? .autoReview : .defaultPermission
-            case .dangerFullAccess: .fullAccess
-            }
-        }
-    }
+    typealias PermissionLevel = CodexPermissionLevel
 
     struct Snapshot {
         let bashToolEnabled: Bool

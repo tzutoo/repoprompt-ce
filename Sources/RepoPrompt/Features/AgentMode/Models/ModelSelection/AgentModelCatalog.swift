@@ -4,6 +4,7 @@ import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
 import RepoPromptClaudeProvider
 import RepoPromptCodexProvider
+import RepoPromptPiRuntime
 import RepoPromptSettingsCore
 
 enum AgentModelCatalog {
@@ -1512,7 +1513,6 @@ enum AgentModelCatalog {
         let config = store.config(for: id)
         return store.isConfigured(id) && config.isEnabled && config.isValid
     }
-
 
     private static func isCompatibleBackendAgent(_ agentKind: AgentProviderKind) -> Bool {
         ClaudeCompatibleModelCatalogAdapter.compatibleBackendID(for: agentKind) != nil

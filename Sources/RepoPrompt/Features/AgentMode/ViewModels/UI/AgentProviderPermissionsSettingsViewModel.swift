@@ -9,6 +9,7 @@ import Combine
 import Foundation
 import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
+import RepoPromptSettingsCore
 
 @MainActor
 final class AgentProviderPermissionsSettingsViewModel: ObservableObject {
@@ -145,7 +146,6 @@ final class AgentProviderPermissionsSettingsViewModel: ObservableObject {
         revision &+= 1
         onProviderPreferenceChanged?(providerID)
     }
-
 
     private func subscribeToSecureStoreChanges() {
         notificationCenter.publisher(for: .agentPermissionSecureStoreDidChange)

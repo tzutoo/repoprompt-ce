@@ -2,122 +2,24 @@ import Foundation
 import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
 import RepoPromptClaudeProvider
+import RepoPromptSettingsCore
 
-struct ClaudeAgentToolPreferences {
-    enum AgentModePromptDelivery: String, CaseIterable {
-        case userMessageXML
-        case userMessageXMLWithEmptySystemPrompt
-        case nativeSystemPrompt
-
-        var displayName: String {
-            switch self {
-            case .nativeSystemPrompt:
-                "Replace System Prompt"
-            case .userMessageXMLWithEmptySystemPrompt:
-                "User Message (No Native)"
-            case .userMessageXML:
-                "User Message (Keep Native)"
-            }
-        }
-
-        var detailText: String {
-            switch self {
-            case .nativeSystemPrompt:
-                "RepoPrompt instructions replace Claude Code's native system prompt."
-            case .userMessageXMLWithEmptySystemPrompt:
-                "RepoPrompt instructions are added to the user message, and Claude Code's native system prompt is removed."
-            case .userMessageXML:
-                "RepoPrompt instructions are added to the user message, and Claude Code keeps its native prompt."
-            }
-        }
-
-        var sendsRepoPromptAsUserMessage: Bool {
-            ClaudeCompatibleProviderRuntimeBridge.sendsRepoPromptAsUserMessage(delivery: self)
-        }
-
-        func nativeSystemPromptOverride(instructions: String) -> String? {
-            ClaudeCompatibleProviderRuntimeBridge.nativeSystemPromptOverride(
-                instructions: instructions,
-                delivery: self
-            )
-        }
+extension ClaudeAgentModePromptDelivery {
+    var sendsRepoPromptAsUserMessage: Bool {
+        ClaudeCompatibleProviderRuntimeBridge.sendsRepoPromptAsUserMessage(delivery: self)
     }
 
-    enum PermissionLevel: String, CaseIterable {
-        case requireApproval
-        case autoApproveEdits
-        case auto
-        case fullAccess
-
-        var displayName: String {
-            switch self {
-            case .requireApproval:
-                "Require Approval"
-            case .autoApproveEdits:
-                "Auto-approve Edits"
-            case .auto:
-                "Auto (Preview)"
-            case .fullAccess:
-                "Full Access"
-            }
-        }
-
-        var detailText: String {
-            switch self {
-            case .requireApproval:
-                "Claude prompts for approval before running tools."
-            case .autoApproveEdits:
-                "Claude auto-approves file edits and common filesystem commands."
-            case .auto:
-                "Claude auto-approves tool calls that pass background safety checks. Research preview — behavior may change."
-            case .fullAccess:
-                "Claude runs every tool without prompting. Use only in trusted environments."
-            }
-        }
-
-        var iconName: String {
-            switch self {
-            case .requireApproval:
-                "lock.shield"
-            case .autoApproveEdits:
-                "shield"
-            case .auto:
-                "bolt.shield"
-            case .fullAccess:
-                "exclamationmark.shield.fill"
-            }
-        }
-
-        var isWarning: Bool {
-            self == .fullAccess
-        }
-
-        var permissionMode: String {
-            switch self {
-            case .requireApproval:
-                "default"
-            case .autoApproveEdits:
-                "acceptEdits"
-            case .auto:
-                "auto"
-            case .fullAccess:
-                "bypassPermissions"
-            }
-        }
-
-        static func from(permissionMode: String) -> PermissionLevel {
-            switch permissionMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-            case "acceptedits":
-                .autoApproveEdits
-            case "auto":
-                .auto
-            case "bypasspermissions":
-                .fullAccess
-            default:
-                .requireApproval
-            }
-        }
+    func nativeSystemPromptOverride(instructions: String) -> String? {
+        ClaudeCompatibleProviderRuntimeBridge.nativeSystemPromptOverride(
+            instructions: instructions,
+            delivery: self
+        )
     }
+}
+
+enum ClaudeAgentToolPreferences {
+    typealias AgentModePromptDelivery = ClaudeAgentModePromptDelivery
+    typealias PermissionLevel = ClaudePermissionLevel
 
     enum UnsupportedAutoPermissionFallback: Equatable {
         case autoApproveEdits

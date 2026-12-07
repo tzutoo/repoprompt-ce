@@ -11,6 +11,7 @@
 //
 
 import RepoPromptAIContracts
+import RepoPromptSettingsCore
 import SwiftUI
 
 struct AgentProviderPermissionLevelSection: View {

@@ -1,12 +1,11 @@
 import Foundation
-import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
 import RepoPromptSecureStorage
 
 // SEARCH-HELPER: Secure Agent Permission Storage, Keychain-backed permission documents, fail-closed permissions
 
 /// Permission storage domains persisted as one canonical plain JSON secure document each.
-enum AgentPermissionSecureDomain: String, CaseIterable, Hashable {
+package enum AgentPermissionSecureDomain: String, CaseIterable, Hashable {
     case subagent
     case codex
     case claude
@@ -17,7 +16,7 @@ enum AgentPermissionSecureDomain: String, CaseIterable, Hashable {
     case devin
     case pi
 
-    var secureStorageAccount: SecureStorageAccount {
+    package var secureStorageAccount: SecureStorageAccount {
         switch self {
         case .subagent:
             .agentPermissionSubagentDocument
@@ -40,13 +39,13 @@ enum AgentPermissionSecureDomain: String, CaseIterable, Hashable {
         }
     }
 
-    var storageKey: String {
+    package var storageKey: String {
         secureStorageAccount.identifier
     }
 }
 
-struct AgentPermissionStorageDiagnostic: Equatable {
-    enum Kind: Equatable {
+package struct AgentPermissionStorageDiagnostic: Equatable {
+    package enum Kind: Equatable {
         case keychainReadFailed
         case keychainWriteFailed
         case keychainInteractionNotAllowed
@@ -55,41 +54,56 @@ struct AgentPermissionStorageDiagnostic: Equatable {
         case unsupportedFutureSchema
     }
 
-    let domain: AgentPermissionSecureDomain
-    let kind: Kind
-    let message: String
-    let occurredAt: Date
+    package let domain: AgentPermissionSecureDomain
+    package let kind: Kind
+    package let message: String
+    package let occurredAt: Date
+
+    package init(domain: AgentPermissionSecureDomain, kind: Kind, message: String, occurredAt: Date) {
+        self.domain = domain
+        self.kind = kind
+        self.message = message
+        self.occurredAt = occurredAt
+    }
 }
 
-struct AgentPermissionStorageResetResult: Equatable {
-    let succeededDomains: [AgentPermissionSecureDomain]
-    let failedDomains: [AgentPermissionSecureDomain]
+package struct AgentPermissionStorageResetResult: Equatable {
+    package let succeededDomains: [AgentPermissionSecureDomain]
+    package let failedDomains: [AgentPermissionSecureDomain]
 
-    var succeeded: Bool {
+    package init(
+        succeededDomains: [AgentPermissionSecureDomain],
+        failedDomains: [AgentPermissionSecureDomain]
+    ) {
+        self.succeededDomains = succeededDomains
+        self.failedDomains = failedDomains
+    }
+
+    package var succeeded: Bool {
         failedDomains.isEmpty
     }
 }
 
-extension Notification.Name {
+package extension Notification.Name {
     static let agentPermissionPresentationDidChange = Notification.Name("RepoPrompt.agentPermissionPresentationDidChange")
     static let agentPermissionSecureStoreDidChange = Notification.Name("RepoPrompt.agentPermissionSecureStoreDidChange")
     static let agentPermissionSecureStoreDiagnosticsDidChange = Notification.Name("RepoPrompt.agentPermissionSecureStoreDiagnosticsDidChange")
 }
 
-enum AgentPermissionSecureStoreNotificationKey {
-    static let domain = "domain"
-    static let writeSucceeded = "writeSucceeded"
+package enum AgentPermissionSecureStoreNotificationKey {
+    package static let domain = "domain"
+    package static let writeSucceeded = "writeSucceeded"
 }
 
-struct SecureSubagentPermissionDocument: Codable, Equatable {
-    static let currentSchemaVersion = 2
+package struct SecureSubagentPermissionDocument: Codable, Equatable {
+    package static let currentSchemaVersion = 2
 
-    var schemaVersion: Int
-    var updatedAt: Date
-    var globalPolicyRaw: String?
-    var providerPermissionLevelsRawByProviderID: [String: String]?
+    package var schemaVersion: Int
+    package var updatedAt: Date
+    package var globalPolicyRaw: String?
+    package var providerPermissionLevelsRawByProviderID: [String: String]?
 
-    init(
+    package init(
         schemaVersion: Int = currentSchemaVersion,
         updatedAt: Date = Date(),
         globalPolicyRaw: String? = AgentSubagentPermissionPolicy.safeManaged.rawValue,
@@ -101,15 +115,15 @@ struct SecureSubagentPermissionDocument: Codable, Equatable {
         self.providerPermissionLevelsRawByProviderID = providerPermissionLevelsRawByProviderID
     }
 
-    static func failClosedDocument(now: Date = Date()) -> SecureSubagentPermissionDocument {
+    package static func failClosedDocument(now: Date = Date()) -> SecureSubagentPermissionDocument {
         SecureSubagentPermissionDocument(updatedAt: now)
     }
 
-    func globalPolicy() -> AgentSubagentPermissionPolicy {
+    package func globalPolicy() -> AgentSubagentPermissionPolicy {
         AgentSubagentPermissionPolicy(rawValue: globalPolicyRaw ?? "") ?? .safeManaged
     }
 
-    func providerPermissionLevel(for providerID: AgentProviderBindingID) -> AgentProviderPermissionLevelID {
+    package func providerPermissionLevel(for providerID: AgentProviderBindingID) -> AgentProviderPermissionLevelID {
         guard let raw = providerPermissionLevelsRawByProviderID?[providerID.rawValue],
               let level = AgentProviderPermissionLevelID(providerID: providerID, subagentRawValue: raw)
         else {
@@ -119,23 +133,23 @@ struct SecureSubagentPermissionDocument: Codable, Equatable {
     }
 }
 
-struct SecureCodexPermissionDocument: Codable, Equatable {
-    static let currentSchemaVersion = 1
+package struct SecureCodexPermissionDocument: Codable, Equatable {
+    package static let currentSchemaVersion = 1
 
-    var schemaVersion: Int
-    var updatedAt: Date
-    var approvalPolicyRaw: String?
-    var sandboxModeRaw: String?
-    var approvalReviewerRaw: String?
-    var bashToolEnabled: Bool?
-    var mcpServerTogglesByNormalizedName: [String: Bool]?
+    package var schemaVersion: Int
+    package var updatedAt: Date
+    package var approvalPolicyRaw: String?
+    package var sandboxModeRaw: String?
+    package var approvalReviewerRaw: String?
+    package var bashToolEnabled: Bool?
+    package var mcpServerTogglesByNormalizedName: [String: Bool]?
 
-    init(
+    package init(
         schemaVersion: Int = currentSchemaVersion,
         updatedAt: Date = Date(),
-        approvalPolicyRaw: String? = CodexAgentToolPreferences.ApprovalPolicy.onRequest.persistedValue,
-        sandboxModeRaw: String? = CodexAgentToolPreferences.SandboxMode.workspaceWrite.persistedValue,
-        approvalReviewerRaw: String? = CodexAgentToolPreferences.ApprovalReviewer.autoReview.persistedValue,
+        approvalPolicyRaw: String? = CodexApprovalPolicy.onRequest.persistedValue,
+        sandboxModeRaw: String? = CodexSandboxMode.workspaceWrite.persistedValue,
+        approvalReviewerRaw: String? = CodexApprovalReviewer.autoReview.persistedValue,
         bashToolEnabled: Bool? = true,
         mcpServerTogglesByNormalizedName: [String: Bool]? = nil
     ) {
@@ -148,57 +162,57 @@ struct SecureCodexPermissionDocument: Codable, Equatable {
         self.mcpServerTogglesByNormalizedName = mcpServerTogglesByNormalizedName
     }
 
-    static func failClosedDocument(now: Date = Date()) -> SecureCodexPermissionDocument {
+    package static func failClosedDocument(now: Date = Date()) -> SecureCodexPermissionDocument {
         SecureCodexPermissionDocument(
             updatedAt: now,
-            approvalReviewerRaw: CodexAgentToolPreferences.ApprovalReviewer.user.persistedValue,
+            approvalReviewerRaw: CodexApprovalReviewer.user.persistedValue,
             bashToolEnabled: false
         )
     }
 
-    func approvalPolicy() -> CodexAgentToolPreferences.ApprovalPolicy {
-        CodexAgentToolPreferences.ApprovalPolicy(storedValue: approvalPolicyRaw ?? "") ?? .onRequest
+    package func approvalPolicy() -> CodexApprovalPolicy {
+        CodexApprovalPolicy(storedValue: approvalPolicyRaw ?? "") ?? .onRequest
     }
 
-    func sandboxMode() -> CodexAgentToolPreferences.SandboxMode {
-        CodexAgentToolPreferences.SandboxMode(storedValue: sandboxModeRaw ?? "") ?? .workspaceWrite
+    package func sandboxMode() -> CodexSandboxMode {
+        CodexSandboxMode(storedValue: sandboxModeRaw ?? "") ?? .workspaceWrite
     }
 
-    func approvalReviewer() -> CodexAgentToolPreferences.ApprovalReviewer {
+    package func approvalReviewer() -> CodexApprovalReviewer {
         guard let approvalReviewerRaw else { return .autoReview }
-        return CodexAgentToolPreferences.ApprovalReviewer(storedValue: approvalReviewerRaw) ?? .user
+        return CodexApprovalReviewer(storedValue: approvalReviewerRaw) ?? .user
     }
 
-    func permissionLevel() -> CodexAgentToolPreferences.PermissionLevel {
-        CodexAgentToolPreferences.PermissionLevel.from(
+    package func permissionLevel() -> CodexPermissionLevel {
+        CodexPermissionLevel.from(
             sandbox: sandboxMode(),
             approvalReviewer: approvalReviewer()
         )
     }
 
-    func mcpServerEnabled(normalizedName: String) -> Bool {
+    package func mcpServerEnabled(normalizedName: String) -> Bool {
         let key = Self.normalizedMCPServerKey(normalizedName)
         return mcpServerTogglesByNormalizedName?[key] ?? false
     }
 
-    static func normalizedMCPServerKey(_ value: String) -> String {
+    package static func normalizedMCPServerKey(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 }
 
-struct SecureClaudePermissionDocument: Codable, Equatable {
-    static let currentSchemaVersion = 1
+package struct SecureClaudePermissionDocument: Codable, Equatable {
+    package static let currentSchemaVersion = 1
 
-    var schemaVersion: Int
-    var updatedAt: Date
-    var permissionModeRaw: String?
-    var bashToolEnabled: Bool?
-    var mcpStrictModeEnabled: Bool?
+    package var schemaVersion: Int
+    package var updatedAt: Date
+    package var permissionModeRaw: String?
+    package var bashToolEnabled: Bool?
+    package var mcpStrictModeEnabled: Bool?
 
-    init(
+    package init(
         schemaVersion: Int = currentSchemaVersion,
         updatedAt: Date = Date(),
-        permissionModeRaw: String? = ClaudeAgentToolPreferences.PermissionLevel.requireApproval.permissionMode,
+        permissionModeRaw: String? = ClaudePermissionLevel.requireApproval.permissionMode,
         bashToolEnabled: Bool? = true,
         mcpStrictModeEnabled: Bool? = true
     ) {
@@ -209,207 +223,207 @@ struct SecureClaudePermissionDocument: Codable, Equatable {
         self.mcpStrictModeEnabled = mcpStrictModeEnabled
     }
 
-    static func failClosedDocument(now: Date = Date()) -> SecureClaudePermissionDocument {
+    package static func failClosedDocument(now: Date = Date()) -> SecureClaudePermissionDocument {
         SecureClaudePermissionDocument(updatedAt: now, bashToolEnabled: false, mcpStrictModeEnabled: true)
     }
 
-    func permissionMode() -> String {
+    package func permissionMode() -> String {
         Self.normalizedPermissionMode(permissionModeRaw, preserveUnknown: true)
     }
 
-    func permissionLevel() -> ClaudeAgentToolPreferences.PermissionLevel {
-        ClaudeAgentToolPreferences.PermissionLevel.from(permissionMode: permissionMode())
+    package func permissionLevel() -> ClaudePermissionLevel {
+        ClaudePermissionLevel.from(permissionMode: permissionMode())
     }
 
-    static func normalizedPermissionMode(_ raw: String?, preserveUnknown: Bool) -> String {
+    package static func normalizedPermissionMode(_ raw: String?, preserveUnknown: Bool) -> String {
         let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         switch trimmed.lowercased() {
         case "acceptedits":
-            return ClaudeAgentToolPreferences.PermissionLevel.autoApproveEdits.permissionMode
+            return ClaudePermissionLevel.autoApproveEdits.permissionMode
         case "auto":
-            return ClaudeAgentToolPreferences.PermissionLevel.auto.permissionMode
+            return ClaudePermissionLevel.auto.permissionMode
         case "bypasspermissions":
-            return ClaudeAgentToolPreferences.PermissionLevel.fullAccess.permissionMode
+            return ClaudePermissionLevel.fullAccess.permissionMode
         case "default":
-            return ClaudeAgentToolPreferences.PermissionLevel.requireApproval.permissionMode
+            return ClaudePermissionLevel.requireApproval.permissionMode
         default:
             return preserveUnknown && !trimmed.isEmpty
                 ? trimmed
-                : ClaudeAgentToolPreferences.PermissionLevel.requireApproval.permissionMode
+                : ClaudePermissionLevel.requireApproval.permissionMode
         }
     }
 }
 
-struct SecureOpenCodePermissionDocument: Codable, Equatable {
-    static let currentSchemaVersion = 1
+package struct SecureOpenCodePermissionDocument: Codable, Equatable {
+    package static let currentSchemaVersion = 1
 
-    var schemaVersion: Int
-    var updatedAt: Date
-    var permissionLevelRaw: String?
+    package var schemaVersion: Int
+    package var updatedAt: Date
+    package var permissionLevelRaw: String?
 
-    init(
+    package init(
         schemaVersion: Int = currentSchemaVersion,
         updatedAt: Date = Date(),
-        permissionLevelRaw: String? = OpenCodeAgentToolPreferences.PermissionLevel.managedDefault.rawValue
+        permissionLevelRaw: String? = OpenCodePermissionLevel.managedDefault.rawValue
     ) {
         self.schemaVersion = schemaVersion
         self.updatedAt = updatedAt
         self.permissionLevelRaw = permissionLevelRaw
     }
 
-    static func failClosedDocument(now: Date = Date()) -> SecureOpenCodePermissionDocument {
+    package static func failClosedDocument(now: Date = Date()) -> SecureOpenCodePermissionDocument {
         SecureOpenCodePermissionDocument(updatedAt: now)
     }
 
-    func permissionLevel() -> OpenCodeAgentToolPreferences.PermissionLevel {
-        OpenCodeAgentToolPreferences.PermissionLevel(rawValue: permissionLevelRaw ?? "") ?? .managedDefault
+    package func permissionLevel() -> OpenCodePermissionLevel {
+        OpenCodePermissionLevel(rawValue: permissionLevelRaw ?? "") ?? .managedDefault
     }
 
-    func sessionModeID() -> String {
+    package func sessionModeID() -> String {
         permissionLevel().sessionModeID
     }
 }
 
-struct SecureCursorPermissionDocument: Codable, Equatable {
-    static let currentSchemaVersion = 1
+package struct SecureCursorPermissionDocument: Codable, Equatable {
+    package static let currentSchemaVersion = 1
 
-    var schemaVersion: Int
-    var updatedAt: Date
-    var permissionLevelRaw: String?
+    package var schemaVersion: Int
+    package var updatedAt: Date
+    package var permissionLevelRaw: String?
 
-    init(
+    package init(
         schemaVersion: Int = currentSchemaVersion,
         updatedAt: Date = Date(),
-        permissionLevelRaw: String? = CursorAgentToolPreferences.PermissionLevel.managedDefault.rawValue
+        permissionLevelRaw: String? = CursorPermissionLevel.managedDefault.rawValue
     ) {
         self.schemaVersion = schemaVersion
         self.updatedAt = updatedAt
         self.permissionLevelRaw = permissionLevelRaw
     }
 
-    static func failClosedDocument(now: Date = Date()) -> SecureCursorPermissionDocument {
+    package static func failClosedDocument(now: Date = Date()) -> SecureCursorPermissionDocument {
         SecureCursorPermissionDocument(updatedAt: now)
     }
 
-    func permissionLevel() -> CursorAgentToolPreferences.PermissionLevel {
-        CursorAgentToolPreferences.PermissionLevel.from(rawValue: permissionLevelRaw)
+    package func permissionLevel() -> CursorPermissionLevel {
+        CursorPermissionLevel.from(rawValue: permissionLevelRaw)
     }
 }
 
-struct SecureGrokBuildPermissionDocument: Codable, Equatable {
-    static let currentSchemaVersion = 1
+package struct SecureGrokBuildPermissionDocument: Codable, Equatable {
+    package static let currentSchemaVersion = 1
 
-    var schemaVersion: Int
-    var updatedAt: Date
-    var permissionLevelRaw: String?
+    package var schemaVersion: Int
+    package var updatedAt: Date
+    package var permissionLevelRaw: String?
 
-    init(
+    package init(
         schemaVersion: Int = currentSchemaVersion,
         updatedAt: Date = Date(),
-        permissionLevelRaw: String? = GrokBuildAgentToolPreferences.PermissionLevel.managedDefault.rawValue
+        permissionLevelRaw: String? = GrokBuildPermissionLevel.managedDefault.rawValue
     ) {
         self.schemaVersion = schemaVersion
         self.updatedAt = updatedAt
         self.permissionLevelRaw = permissionLevelRaw
     }
 
-    static func failClosedDocument(now: Date = Date()) -> SecureGrokBuildPermissionDocument {
+    package static func failClosedDocument(now: Date = Date()) -> SecureGrokBuildPermissionDocument {
         SecureGrokBuildPermissionDocument(updatedAt: now)
     }
 
-    func permissionLevel() -> GrokBuildAgentToolPreferences.PermissionLevel {
-        GrokBuildAgentToolPreferences.PermissionLevel.from(rawValue: permissionLevelRaw)
+    package func permissionLevel() -> GrokBuildPermissionLevel {
+        GrokBuildPermissionLevel.from(rawValue: permissionLevelRaw)
     }
 }
 
-struct SecurePiPermissionDocument: Codable, Equatable {
-    static let currentSchemaVersion = 1
+package struct SecurePiPermissionDocument: Codable, Equatable {
+    package static let currentSchemaVersion = 1
 
-    var schemaVersion: Int
-    var updatedAt: Date
-    var permissionLevelRaw: String?
+    package var schemaVersion: Int
+    package var updatedAt: Date
+    package var permissionLevelRaw: String?
 
-    init(
+    package init(
         schemaVersion: Int = currentSchemaVersion,
         updatedAt: Date = Date(),
-        permissionLevelRaw: String? = PiAgentToolPreferences.PermissionLevel.mcpOnly.rawValue
+        permissionLevelRaw: String? = PiPermissionLevel.mcpOnly.rawValue
     ) {
         self.schemaVersion = schemaVersion
         self.updatedAt = updatedAt
         self.permissionLevelRaw = permissionLevelRaw
     }
 
-    static func failClosedDocument(now: Date = Date()) -> SecurePiPermissionDocument {
+    package static func failClosedDocument(now: Date = Date()) -> SecurePiPermissionDocument {
         SecurePiPermissionDocument(
             updatedAt: now,
-            permissionLevelRaw: PiAgentToolPreferences.PermissionLevel.mcpOnly.rawValue
+            permissionLevelRaw: PiPermissionLevel.mcpOnly.rawValue
         )
     }
 
-    func permissionLevel() -> PiAgentToolPreferences.PermissionLevel {
-        PiAgentToolPreferences.PermissionLevel(rawValue: permissionLevelRaw ?? "") ?? .mcpOnly
+    package func permissionLevel() -> PiPermissionLevel {
+        PiPermissionLevel(rawValue: permissionLevelRaw ?? "") ?? .mcpOnly
     }
 }
 
-struct SecureDevinPermissionDocument: Codable, Equatable {
-    static let currentSchemaVersion = 1
+package struct SecureDevinPermissionDocument: Codable, Equatable {
+    package static let currentSchemaVersion = 1
 
-    var schemaVersion: Int
-    var updatedAt: Date
-    var permissionLevelRaw: String?
+    package var schemaVersion: Int
+    package var updatedAt: Date
+    package var permissionLevelRaw: String?
 
-    init(
+    package init(
         schemaVersion: Int = currentSchemaVersion,
         updatedAt: Date = Date(),
-        permissionLevelRaw: String? = DevinAgentToolPreferences.PermissionLevel.providerDefault.rawValue
+        permissionLevelRaw: String? = DevinPermissionLevel.providerDefault.rawValue
     ) {
         self.schemaVersion = schemaVersion
         self.updatedAt = updatedAt
         self.permissionLevelRaw = permissionLevelRaw
     }
 
-    static func failClosedDocument(now: Date = Date()) -> SecureDevinPermissionDocument {
+    package static func failClosedDocument(now: Date = Date()) -> SecureDevinPermissionDocument {
         SecureDevinPermissionDocument(
             updatedAt: now,
-            permissionLevelRaw: DevinAgentToolPreferences.PermissionLevel.normal.rawValue
+            permissionLevelRaw: DevinPermissionLevel.normal.rawValue
         )
     }
 
-    func permissionLevel() -> DevinAgentToolPreferences.PermissionLevel {
-        DevinAgentToolPreferences.PermissionLevel.from(rawValue: permissionLevelRaw)
+    package func permissionLevel() -> DevinPermissionLevel {
+        DevinPermissionLevel.from(rawValue: permissionLevelRaw)
     }
 }
 
-struct SecureAntigravityPermissionDocument: Codable, Equatable {
-    static let currentSchemaVersion = 1
+package struct SecureAntigravityPermissionDocument: Codable, Equatable {
+    package static let currentSchemaVersion = 1
 
-    var schemaVersion: Int
-    var updatedAt: Date
-    var permissionLevelRaw: String?
+    package var schemaVersion: Int
+    package var updatedAt: Date
+    package var permissionLevelRaw: String?
 
-    init(
+    package init(
         schemaVersion: Int = currentSchemaVersion,
         updatedAt: Date = Date(),
-        permissionLevelRaw: String? = AntigravityAgentToolPreferences.PermissionLevel.autoEdit.rawValue
+        permissionLevelRaw: String? = AntigravityPermissionLevel.autoEdit.rawValue
     ) {
         self.schemaVersion = schemaVersion
         self.updatedAt = updatedAt
         self.permissionLevelRaw = permissionLevelRaw
     }
 
-    static func failClosedDocument(now: Date = Date()) -> SecureAntigravityPermissionDocument {
+    package static func failClosedDocument(now: Date = Date()) -> SecureAntigravityPermissionDocument {
         SecureAntigravityPermissionDocument(updatedAt: now)
     }
 
-    func permissionLevel() -> AntigravityAgentToolPreferences.PermissionLevel {
-        AntigravityAgentToolPreferences.PermissionLevel.from(rawValue: permissionLevelRaw)
+    package func permissionLevel() -> AntigravityPermissionLevel {
+        AntigravityPermissionLevel.from(rawValue: permissionLevelRaw)
     }
 }
 
 /// Backend access, document caches, and diagnostics are serialized by lock.
 /// Presentation uses its own short lock, which is never held during backend access.
-final class AgentPermissionSecureStore: @unchecked Sendable {
-    static let shared = AgentPermissionSecureStore(secureStrings: SecureKeysService())
+package final class AgentPermissionSecureStore: @unchecked Sendable {
+    package static let shared = AgentPermissionSecureStore(secureStrings: SecureKeysService())
 
     private let secureStrings: SecurePlainStringStoring
     private let lock = NSRecursiveLock()
@@ -418,17 +432,37 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
     private let now: () -> Date
     private let notificationCenter: NotificationCenter
 
-    struct Documents: Equatable {
-        var codex: SecureCodexPermissionDocument?
-        var claude: SecureClaudePermissionDocument?
-        var openCode: SecureOpenCodePermissionDocument?
-        var cursor: SecureCursorPermissionDocument?
-        var grokBuild: SecureGrokBuildPermissionDocument?
-        var antigravity: SecureAntigravityPermissionDocument?
-        var devin: SecureDevinPermissionDocument?
-        var pi: SecurePiPermissionDocument?
+    package struct Documents: Equatable {
+        package var codex: SecureCodexPermissionDocument?
+        package var claude: SecureClaudePermissionDocument?
+        package var openCode: SecureOpenCodePermissionDocument?
+        package var cursor: SecureCursorPermissionDocument?
+        package var grokBuild: SecureGrokBuildPermissionDocument?
+        package var antigravity: SecureAntigravityPermissionDocument?
+        package var devin: SecureDevinPermissionDocument?
+        package var pi: SecurePiPermissionDocument?
 
-        func contains(_ providerID: AgentProviderBindingID) -> Bool {
+        package init(
+            codex: SecureCodexPermissionDocument? = nil,
+            claude: SecureClaudePermissionDocument? = nil,
+            openCode: SecureOpenCodePermissionDocument? = nil,
+            cursor: SecureCursorPermissionDocument? = nil,
+            grokBuild: SecureGrokBuildPermissionDocument? = nil,
+            antigravity: SecureAntigravityPermissionDocument? = nil,
+            devin: SecureDevinPermissionDocument? = nil,
+            pi: SecurePiPermissionDocument? = nil
+        ) {
+            self.codex = codex
+            self.claude = claude
+            self.openCode = openCode
+            self.cursor = cursor
+            self.grokBuild = grokBuild
+            self.antigravity = antigravity
+            self.devin = devin
+            self.pi = pi
+        }
+
+        package func contains(_ providerID: AgentProviderBindingID) -> Bool {
             switch providerID {
             case .codex: codex != nil
             case .claude: claude != nil
@@ -475,7 +509,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
         }
     }
 
-    init(
+    package init(
         secureStrings: SecurePlainStringStoring,
         notificationCenter: NotificationCenter = .default,
         now: @escaping () -> Date = Date.init
@@ -488,15 +522,15 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
 
     // MARK: - Diagnostics
 
-    func diagnostics() -> [AgentPermissionStorageDiagnostic] {
+    package func diagnostics() -> [AgentPermissionStorageDiagnostic] {
         withLock { diagnosticsByDomain.values.sorted { $0.domain.rawValue < $1.domain.rawValue } }
     }
 
-    func diagnostic(for domain: AgentPermissionSecureDomain) -> AgentPermissionStorageDiagnostic? {
+    package func diagnostic(for domain: AgentPermissionSecureDomain) -> AgentPermissionStorageDiagnostic? {
         withLock { diagnosticsByDomain[domain] }
     }
 
-    func clearCachedDocuments() {
+    package func clearCachedDocuments() {
         withLockAndDeferredSideEffects { _ in
             subagentCache = nil
             codexCache = nil
@@ -512,7 +546,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
 
     /// Returns the latest committed cache contents and schedules at most one cold load
     /// per provider. The load publishes under the same lock as writes and invalidation.
-    func presentationDocuments(for providerID: AgentProviderBindingID) -> Documents {
+    package func presentationDocuments(for providerID: AgentProviderBindingID) -> Documents {
         presentationLock.lock()
         let snapshot = presentedDocuments
         let shouldLoad = !snapshot.contains(providerID) && pendingPresentationLoads.insert(providerID).inserted
@@ -529,12 +563,12 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
     }
 
     /// Reads the last committed Codex document without waiting on the store or starting a load.
-    func cachedCodexPermissions() -> SecureCodexPermissionDocument? {
+    package func cachedCodexPermissions() -> SecureCodexPermissionDocument? {
         presentationLock.withLock { presentedDocuments.codex }
     }
 
     /// The committed permission is visible before observers schedule their runtime updates.
-    func cachedAntigravityAllowsFullAccess() -> Bool {
+    package func cachedAntigravityAllowsFullAccess() -> Bool {
         presentationLock.withLock { presentedDocuments.antigravity?.permissionLevel() == .yolo }
     }
 
@@ -555,7 +589,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
     }
 
     /// Execution callers can await the canonical store without blocking their actor.
-    func readOffMain<Value: Sendable>(
+    package func readOffMain<Value: Sendable>(
         _ read: @escaping @Sendable (AgentPermissionSecureStore) -> Value
     ) async -> Value {
         await withCheckedContinuation { continuation in
@@ -564,7 +598,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
     }
 
     @discardableResult
-    func resetAgentPermissionsToSafeDefaults() -> AgentPermissionStorageResetResult {
+    package func resetAgentPermissionsToSafeDefaults() -> AgentPermissionStorageResetResult {
         withLockAndDeferredSideEffects { effects in
             var succeededDomains: [AgentPermissionSecureDomain] = []
             var failedDomains: [AgentPermissionSecureDomain] = []
@@ -623,63 +657,63 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
 
     // MARK: - Public reads
 
-    func subagentPermissions() -> SecureSubagentPermissionDocument {
+    package func subagentPermissions() -> SecureSubagentPermissionDocument {
         withLockAndDeferredSideEffects { effects in
             loadSubagentPermissionsLocked(deferred: &effects)
         }
     }
 
-    func subagentPolicy() -> AgentSubagentPermissionPolicy {
+    package func subagentPolicy() -> AgentSubagentPermissionPolicy {
         subagentPermissions().globalPolicy()
     }
 
-    func providerSubagentPermissionLevel(for providerID: AgentProviderBindingID) -> AgentProviderPermissionLevelID {
+    package func providerSubagentPermissionLevel(for providerID: AgentProviderBindingID) -> AgentProviderPermissionLevelID {
         subagentPermissions().providerPermissionLevel(for: providerID)
     }
 
-    func codexPermissions() -> SecureCodexPermissionDocument {
+    package func codexPermissions() -> SecureCodexPermissionDocument {
         withLockAndDeferredSideEffects { effects in
             loadCodexPermissionsLocked(deferred: &effects)
         }
     }
 
-    func claudePermissions() -> SecureClaudePermissionDocument {
+    package func claudePermissions() -> SecureClaudePermissionDocument {
         withLockAndDeferredSideEffects { effects in
             loadClaudePermissionsLocked(deferred: &effects)
         }
     }
 
-    func openCodePermissions() -> SecureOpenCodePermissionDocument {
+    package func openCodePermissions() -> SecureOpenCodePermissionDocument {
         withLockAndDeferredSideEffects { effects in
             loadOpenCodePermissionsLocked(deferred: &effects)
         }
     }
 
-    func cursorPermissions() -> SecureCursorPermissionDocument {
+    package func cursorPermissions() -> SecureCursorPermissionDocument {
         withLockAndDeferredSideEffects { effects in
             loadCursorPermissionsLocked(deferred: &effects)
         }
     }
 
-    func grokBuildPermissions() -> SecureGrokBuildPermissionDocument {
+    package func grokBuildPermissions() -> SecureGrokBuildPermissionDocument {
         withLockAndDeferredSideEffects { effects in
             loadGrokBuildPermissionsLocked(deferred: &effects)
         }
     }
 
-    func antigravityPermissions() -> SecureAntigravityPermissionDocument {
+    package func antigravityPermissions() -> SecureAntigravityPermissionDocument {
         withLockAndDeferredSideEffects { effects in
             loadAntigravityPermissionsLocked(deferred: &effects)
         }
     }
 
-    func devinPermissions() -> SecureDevinPermissionDocument {
+    package func devinPermissions() -> SecureDevinPermissionDocument {
         withLockAndDeferredSideEffects { effects in
             loadDevinPermissionsLocked(deferred: &effects)
         }
     }
 
-    func piPermissions() -> SecurePiPermissionDocument {
+    package func piPermissions() -> SecurePiPermissionDocument {
         withLockAndDeferredSideEffects { effects in
             loadPiPermissionsLocked(deferred: &effects)
         }
@@ -688,7 +722,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
     // MARK: - Public writes
 
     @discardableResult
-    func updateSubagentPermissions(_ mutation: (inout SecureSubagentPermissionDocument) -> Void) -> Bool {
+    package func updateSubagentPermissions(_ mutation: (inout SecureSubagentPermissionDocument) -> Void) -> Bool {
         withLockAndDeferredSideEffects { effects in
             var document = loadSubagentPermissionsLocked(deferred: &effects)
             mutation(&document)
@@ -699,7 +733,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
     }
 
     @discardableResult
-    func updateCodexPermissions(_ mutation: (inout SecureCodexPermissionDocument) -> Void) -> Bool {
+    package func updateCodexPermissions(_ mutation: (inout SecureCodexPermissionDocument) -> Void) -> Bool {
         withLockAndDeferredSideEffects { effects in
             var document = loadCodexPermissionsLocked(deferred: &effects)
             mutation(&document)
@@ -710,7 +744,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
     }
 
     @discardableResult
-    func updateClaudePermissions(_ mutation: (inout SecureClaudePermissionDocument) -> Void) -> Bool {
+    package func updateClaudePermissions(_ mutation: (inout SecureClaudePermissionDocument) -> Void) -> Bool {
         withLockAndDeferredSideEffects { effects in
             var document = loadClaudePermissionsLocked(deferred: &effects)
             mutation(&document)
@@ -721,7 +755,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
     }
 
     @discardableResult
-    func updateOpenCodePermissions(_ mutation: (inout SecureOpenCodePermissionDocument) -> Void) -> Bool {
+    package func updateOpenCodePermissions(_ mutation: (inout SecureOpenCodePermissionDocument) -> Void) -> Bool {
         withLockAndDeferredSideEffects { effects in
             var document = loadOpenCodePermissionsLocked(deferred: &effects)
             mutation(&document)
@@ -732,7 +766,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
     }
 
     @discardableResult
-    func updateCursorPermissions(_ mutation: (inout SecureCursorPermissionDocument) -> Void) -> Bool {
+    package func updateCursorPermissions(_ mutation: (inout SecureCursorPermissionDocument) -> Void) -> Bool {
         withLockAndDeferredSideEffects { effects in
             var document = loadCursorPermissionsLocked(deferred: &effects)
             mutation(&document)
@@ -743,7 +777,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
     }
 
     @discardableResult
-    func updateGrokBuildPermissions(_ mutation: (inout SecureGrokBuildPermissionDocument) -> Void) -> Bool {
+    package func updateGrokBuildPermissions(_ mutation: (inout SecureGrokBuildPermissionDocument) -> Void) -> Bool {
         withLockAndDeferredSideEffects { effects in
             var document = loadGrokBuildPermissionsLocked(deferred: &effects)
             mutation(&document)
@@ -754,7 +788,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
     }
 
     @discardableResult
-    func updateAntigravityPermissions(_ mutation: (inout SecureAntigravityPermissionDocument) -> Void) -> Bool {
+    package func updateAntigravityPermissions(_ mutation: (inout SecureAntigravityPermissionDocument) -> Void) -> Bool {
         withLockAndDeferredSideEffects { effects in
             var document = loadAntigravityPermissionsLocked(deferred: &effects)
             mutation(&document)
@@ -765,7 +799,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
     }
 
     @discardableResult
-    func setCodexPermissionLevel(_ level: CodexAgentToolPreferences.PermissionLevel) -> Bool {
+    package func setCodexPermissionLevel(_ level: CodexPermissionLevel) -> Bool {
         updateCodexPermissions { document in
             document.approvalPolicyRaw = level.approvalPolicy.persistedValue
             document.sandboxModeRaw = level.sandboxMode.persistedValue
@@ -774,35 +808,35 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
     }
 
     @discardableResult
-    func setClaudePermissionLevel(_ level: ClaudeAgentToolPreferences.PermissionLevel) -> Bool {
+    package func setClaudePermissionLevel(_ level: ClaudePermissionLevel) -> Bool {
         updateClaudePermissions { document in
             document.permissionModeRaw = level.permissionMode
         }
     }
 
     @discardableResult
-    func setOpenCodePermissionLevel(_ level: OpenCodeAgentToolPreferences.PermissionLevel) -> Bool {
+    package func setOpenCodePermissionLevel(_ level: OpenCodePermissionLevel) -> Bool {
         updateOpenCodePermissions { document in
             document.permissionLevelRaw = level.rawValue
         }
     }
 
     @discardableResult
-    func setCursorPermissionLevel(_ level: CursorAgentToolPreferences.PermissionLevel) -> Bool {
+    package func setCursorPermissionLevel(_ level: CursorPermissionLevel) -> Bool {
         updateCursorPermissions { document in
             document.permissionLevelRaw = level.rawValue
         }
     }
 
     @discardableResult
-    func setGrokBuildPermissionLevel(_ level: GrokBuildAgentToolPreferences.PermissionLevel) -> Bool {
+    package func setGrokBuildPermissionLevel(_ level: GrokBuildPermissionLevel) -> Bool {
         updateGrokBuildPermissions { document in
             document.permissionLevelRaw = level.rawValue
         }
     }
 
     @discardableResult
-    func updatePiPermissions(_ mutation: (inout SecurePiPermissionDocument) -> Void) -> Bool {
+    package func updatePiPermissions(_ mutation: (inout SecurePiPermissionDocument) -> Void) -> Bool {
         withLockAndDeferredSideEffects { effects in
             var document = loadPiPermissionsLocked(deferred: &effects)
             mutation(&document)
@@ -813,21 +847,21 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
     }
 
     @discardableResult
-    func setPiPermissionLevel(_ level: PiAgentToolPreferences.PermissionLevel) -> Bool {
+    package func setPiPermissionLevel(_ level: PiPermissionLevel) -> Bool {
         updatePiPermissions { document in
             document.permissionLevelRaw = level.rawValue
         }
     }
 
     @discardableResult
-    func setAntigravityPermissionLevel(_ level: AntigravityAgentToolPreferences.PermissionLevel) -> Bool {
+    package func setAntigravityPermissionLevel(_ level: AntigravityPermissionLevel) -> Bool {
         updateAntigravityPermissions { document in
             document.permissionLevelRaw = level.rawValue
         }
     }
 
     @discardableResult
-    func updateDevinPermissions(_ mutation: (inout SecureDevinPermissionDocument) -> Void) -> Bool {
+    package func updateDevinPermissions(_ mutation: (inout SecureDevinPermissionDocument) -> Void) -> Bool {
         withLockAndDeferredSideEffects { effects in
             var document = loadDevinPermissionsLocked(deferred: &effects)
             mutation(&document)
@@ -838,7 +872,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
     }
 
     @discardableResult
-    func setDevinPermissionLevel(_ level: DevinAgentToolPreferences.PermissionLevel) -> Bool {
+    package func setDevinPermissionLevel(_ level: DevinPermissionLevel) -> Bool {
         updateDevinPermissions { document in
             document.permissionLevelRaw = level.rawValue
         }
@@ -1148,18 +1182,18 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
             document.schemaVersion = SecureCodexPermissionDocument.currentSchemaVersion
             changed = true
         }
-        let approval = CodexAgentToolPreferences.ApprovalPolicy(storedValue: document.approvalPolicyRaw ?? "") ?? .onRequest
+        let approval = CodexApprovalPolicy(storedValue: document.approvalPolicyRaw ?? "") ?? .onRequest
         if document.approvalPolicyRaw != approval.persistedValue {
             document.approvalPolicyRaw = approval.persistedValue
             changed = true
         }
-        let sandbox = CodexAgentToolPreferences.SandboxMode(storedValue: document.sandboxModeRaw ?? "") ?? .workspaceWrite
+        let sandbox = CodexSandboxMode(storedValue: document.sandboxModeRaw ?? "") ?? .workspaceWrite
         if document.sandboxModeRaw != sandbox.persistedValue {
             document.sandboxModeRaw = sandbox.persistedValue
             changed = true
         }
-        let reviewer: CodexAgentToolPreferences.ApprovalReviewer = if let raw = document.approvalReviewerRaw {
-            CodexAgentToolPreferences.ApprovalReviewer(storedValue: raw) ?? .user
+        let reviewer: CodexApprovalReviewer = if let raw = document.approvalReviewerRaw {
+            CodexApprovalReviewer(storedValue: raw) ?? .user
         } else {
             .autoReview
         }
@@ -1215,7 +1249,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
             document.schemaVersion = SecureOpenCodePermissionDocument.currentSchemaVersion
             changed = true
         }
-        let level = OpenCodeAgentToolPreferences.PermissionLevel(rawValue: document.permissionLevelRaw ?? "") ?? .managedDefault
+        let level = OpenCodePermissionLevel(rawValue: document.permissionLevelRaw ?? "") ?? .managedDefault
         if document.permissionLevelRaw != level.rawValue {
             document.permissionLevelRaw = level.rawValue
             changed = true
@@ -1230,7 +1264,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
             document.schemaVersion = SecureCursorPermissionDocument.currentSchemaVersion
             changed = true
         }
-        let level = CursorAgentToolPreferences.PermissionLevel.from(rawValue: document.permissionLevelRaw)
+        let level = CursorPermissionLevel.from(rawValue: document.permissionLevelRaw)
         if document.permissionLevelRaw != level.rawValue {
             document.permissionLevelRaw = level.rawValue
             changed = true
@@ -1245,7 +1279,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
             document.schemaVersion = SecurePiPermissionDocument.currentSchemaVersion
             changed = true
         }
-        let level = PiAgentToolPreferences.PermissionLevel(rawValue: document.permissionLevelRaw ?? "") ?? .mcpOnly
+        let level = PiPermissionLevel(rawValue: document.permissionLevelRaw ?? "") ?? .mcpOnly
         if document.permissionLevelRaw != level.rawValue {
             document.permissionLevelRaw = level.rawValue
             changed = true
@@ -1260,7 +1294,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
             document.schemaVersion = SecureGrokBuildPermissionDocument.currentSchemaVersion
             changed = true
         }
-        let level = GrokBuildAgentToolPreferences.PermissionLevel.from(rawValue: document.permissionLevelRaw)
+        let level = GrokBuildPermissionLevel.from(rawValue: document.permissionLevelRaw)
         if document.permissionLevelRaw != level.rawValue {
             document.permissionLevelRaw = level.rawValue
             changed = true
@@ -1275,7 +1309,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
             document.schemaVersion = SecureAntigravityPermissionDocument.currentSchemaVersion
             changed = true
         }
-        let level = AntigravityAgentToolPreferences.PermissionLevel.from(rawValue: document.permissionLevelRaw)
+        let level = AntigravityPermissionLevel.from(rawValue: document.permissionLevelRaw)
         if document.permissionLevelRaw != level.rawValue {
             document.permissionLevelRaw = level.rawValue
             changed = true
@@ -1290,7 +1324,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
             document.schemaVersion = SecureDevinPermissionDocument.currentSchemaVersion
             changed = true
         }
-        let level = DevinAgentToolPreferences.PermissionLevel.from(rawValue: document.permissionLevelRaw)
+        let level = DevinPermissionLevel.from(rawValue: document.permissionLevelRaw)
         if document.permissionLevelRaw != level.rawValue {
             document.permissionLevelRaw = level.rawValue
             changed = true
@@ -1318,6 +1352,8 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
             SecureAntigravityPermissionDocument.currentSchemaVersion
         case _ as SecureDevinPermissionDocument:
             SecureDevinPermissionDocument.currentSchemaVersion
+        case _ as SecurePiPermissionDocument:
+            SecurePiPermissionDocument.currentSchemaVersion
         default:
             1
         }
@@ -1340,6 +1376,8 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
         case let value as SecureAntigravityPermissionDocument:
             value.schemaVersion
         case let value as SecureDevinPermissionDocument:
+            value.schemaVersion
+        case let value as SecurePiPermissionDocument:
             value.schemaVersion
         default:
             1

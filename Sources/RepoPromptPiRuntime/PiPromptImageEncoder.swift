@@ -1,17 +1,23 @@
 import Foundation
 import RepoPromptAgentProviderContracts
-import UniformTypeIdentifiers
+import RepoPromptDomainRuntime
+import RepoPromptPlatform
 
 /// In-memory image payload for the pi RPC prompt. Callers encode composer
 /// attachments before crossing into the pi session controller. This stays out
 /// of the shared native-runtime contract because Claude and Codex sends are text-only.
-struct NativeAgentRuntimeImage: Equatable {
-    let data: Data
-    let mimeType: String
+package struct NativeAgentRuntimeImage: Equatable {
+    package let data: Data
+    package let mimeType: String
+
+    package init(data: Data, mimeType: String) {
+        self.data = data
+        self.mimeType = mimeType
+    }
 }
 
 /// Pi-only prompt send. The shared `NativeAgentRuntimeControlling` send stays text-only.
-protocol PiNativeImagePromptSending: Actor {
+package protocol PiNativeImagePromptSending: Actor {
     func sendUserMessage(_ text: String, configuration: NativeAgentRuntimeConfigurationProof, images: [NativeAgentRuntimeImage]) async throws -> UUID
 }
 
@@ -20,11 +26,11 @@ protocol PiNativeImagePromptSending: Actor {
 /// RPCE stores attachments as local files or URLs. pi RPC wants base64 + mimeType.
 /// Keep this encoder independent of the session actor so tests can cover the
 /// file/mime/size rules without launching pi.
-enum PiPromptImageEncoder {
-    static let maximumBytesPerImage = 8 * 1024 * 1024
-    static let maximumImageCount = 8
+package enum PiPromptImageEncoder {
+    package static let maximumBytesPerImage = 8 * 1024 * 1024
+    package static let maximumImageCount = 8
 
-    enum EncoderError: Error, LocalizedError, Equatable {
+    package enum EncoderError: Error, LocalizedError, Equatable {
         case emptyAttachmentList
         case tooManyImages(count: Int)
         case unsupportedSource(String)
@@ -34,7 +40,7 @@ enum PiPromptImageEncoder {
         case unsupportedType(String)
         case remoteURLNotSupported(String)
 
-        var errorDescription: String? {
+        package var errorDescription: String? {
             switch self {
             case .emptyAttachmentList:
                 "No image attachments were provided."
@@ -56,7 +62,7 @@ enum PiPromptImageEncoder {
         }
     }
 
-    static func encode(_ attachments: [AgentFileAttachment]) throws -> [NativeAgentRuntimeImage] {
+    package static func encode(_ attachments: [AgentFileAttachment]) throws -> [NativeAgentRuntimeImage] {
         let images = attachments.filter { $0.kind == .image }
         guard !images.isEmpty else { return [] }
         guard images.count <= maximumImageCount else {
@@ -65,7 +71,7 @@ enum PiPromptImageEncoder {
         return try images.map(encode)
     }
 
-    static func encode(_ attachment: AgentFileAttachment) throws -> NativeAgentRuntimeImage {
+    package static func encode(_ attachment: AgentFileAttachment) throws -> NativeAgentRuntimeImage {
         switch attachment.source {
         case let .url(rawURL):
             throw EncoderError.remoteURLNotSupported(rawURL)
@@ -89,7 +95,7 @@ enum PiPromptImageEncoder {
         }
     }
 
-    static func mimeType(for url: URL) throws -> String {
+    package static func mimeType(for url: URL) throws -> String {
         let ext = url.pathExtension.lowercased()
         switch ext {
         case "png":
@@ -101,12 +107,10 @@ enum PiPromptImageEncoder {
         case "webp":
             return "image/webp"
         default:
-            if let type = UTType(filenameExtension: ext),
-               let mime = type.preferredMIMEType,
-               mime.hasPrefix("image/"),
-               ["image/png", "image/jpeg", "image/gif", "image/webp"].contains(mime)
+            if let mime = PlatformUTType.preferredImageMIMEType(forFilenameExtension: ext),
+               ["image/png", "image/jpeg", "image/gif", "image/webp"].contains(mime.lowercased())
             {
-                return mime
+                return mime.lowercased()
             }
             throw EncoderError.unsupportedType(url.path)
         }

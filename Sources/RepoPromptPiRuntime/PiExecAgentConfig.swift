@@ -1,13 +1,13 @@
 import Foundation
 
 /// Configuration for headless pi discovery / Context Builder runs.
-struct PiExecAgentConfig {
-    let modelString: String?
-    let enableDebugLogging: Bool
-    let workspacePath: String?
-    let toolProfile: PiProviderRuntimeBridge.ToolProfile
+package struct PiExecAgentConfig {
+    package let modelString: String?
+    package let enableDebugLogging: Bool
+    package let workspacePath: String?
+    package let toolProfile: PiProviderRuntimeBridge.ToolProfile
 
-    init(
+    package init(
         modelString: String? = nil,
         enableDebugLogging: Bool = false,
         workspacePath: String? = nil,

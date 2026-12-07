@@ -16,6 +16,7 @@
 //  - Sub:      /RepoPrompt/Views/Settings/AgentSubagentPolicySettingsView.swift
 //
 
+import RepoPromptSettingsCore
 import SwiftUI
 
 // MARK: - Layout constants

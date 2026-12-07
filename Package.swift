@@ -58,6 +58,7 @@ var packageDependencies: [Package.Dependency] = [
 var repoPromptAppDependencies: [Target.Dependency] = [
     "RepoPromptMCPServer",
     "RepoPromptClaudeProvider",
+    "RepoPromptPiRuntime",
     "RepoPromptAgentProviderContracts",
     "RepoPromptHTTPProviders",
     "RepoPromptACPProviders",
@@ -67,6 +68,7 @@ var repoPromptAppDependencies: [Target.Dependency] = [
     "RepoPromptDomainRuntime",
     "RepoPromptAgentRuntime",
     "RepoPromptFoundation",
+    "RepoPromptPlatform",
     "RepoPromptProcess",
     "RepoPromptInstrumentation",
     "RepoPromptSecureStorage",
@@ -94,7 +96,6 @@ var repoPromptAppDependencies: [Target.Dependency] = [
     .product(name: "JSONSchema", package: "JSONSchema"),
     .product(name: "Ontology", package: "ontology"),
     .product(name: "RepoPromptClaudeCompatibleProvider", package: "RepoPromptAgentProviders"),
-    .product(name: "RepoPromptPiProvider", package: "RepoPromptAgentProviders"),
     .product(name: "RepoPromptRemoteNetworking", package: remoteNetworkingPackage)
 ]
 
@@ -110,6 +111,7 @@ var repoPromptSettingsCoreSwiftSettings: [SwiftSetting] = [
 var repoPromptTestDependencies: [Target.Dependency] = [
     "RepoPromptMCPServer",
     "RepoPromptClaudeProvider",
+    "RepoPromptPiRuntime",
     "RepoPromptAgentProviderContracts",
     "RepoPromptHTTPProviders",
     "RepoPromptACPProviders",
@@ -120,6 +122,7 @@ var repoPromptTestDependencies: [Target.Dependency] = [
     "RepoPromptWorkspaceContext",
     "RepoPromptWorkspaceContextTestSupport",
     "RepoPromptFoundation",
+    "RepoPromptPlatform",
     "RepoPromptProcess",
     "RepoPromptInstrumentation",
     "RepoPromptSecureStorage",
@@ -191,6 +194,40 @@ let package = Package(
             name: "RepoPromptClaudeProviderTests",
             dependencies: ["RepoPromptClaudeProvider", "RepoPromptAgentProviderContracts", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptProcess"],
             path: "Tests/RepoPromptClaudeProviderTests"
+        ),
+        .target(
+            name: "RepoPromptPiRuntime",
+            dependencies: [
+                "RepoPromptAgentProviderContracts",
+                "RepoPromptAIContracts",
+                "RepoPromptDomainRuntime",
+                "RepoPromptFoundation",
+                "RepoPromptMCPCore",
+                "RepoPromptPlatform",
+                "RepoPromptProcess",
+                "RepoPromptSecureStorage",
+                "RepoPromptSettingsCore",
+                "RepoPromptShared",
+                .product(name: "RepoPromptPiProvider", package: "RepoPromptAgentProviders")
+            ],
+            path: "Sources/RepoPromptPiRuntime",
+            swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
+        ),
+        .testTarget(
+            name: "RepoPromptPiRuntimeTests",
+            dependencies: [
+                "RepoPromptPiRuntime",
+                "RepoPromptAgentProviderContracts",
+                "RepoPromptAIContracts",
+                "RepoPromptDomainRuntime",
+                "RepoPromptPlatform",
+                "RepoPromptProcess",
+                "RepoPromptSecureStorage",
+                "RepoPromptSettingsCore",
+                "RepoPromptShared"
+            ],
+            path: "Tests/RepoPromptPiRuntimeTests",
+            swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
         ),
         .target(
             name: "RepoPromptAgentProviderContracts",
@@ -371,13 +408,13 @@ let package = Package(
         ),
         .testTarget(
             name: "RepoPromptSettingsCoreTests",
-            dependencies: ["RepoPromptSettingsCore", "RepoPromptProviderQuota"],
+            dependencies: ["RepoPromptSettingsCore", "RepoPromptAIContracts", "RepoPromptPlatform", "RepoPromptProviderQuota", "RepoPromptSecureStorage"],
             path: "Tests/RepoPromptSettingsCoreTests",
             swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
         ),
         .target(
             name: "RepoPromptSettingsCore",
-            dependencies: ["RepoPromptAIContracts", "RepoPromptFoundation", "RepoPromptDomainRuntime", "RepoPromptPlatform", "RepoPromptProviderQuota", "RepoPromptShared"],
+            dependencies: ["RepoPromptAIContracts", "RepoPromptFoundation", "RepoPromptDomainRuntime", "RepoPromptPlatform", "RepoPromptProviderQuota", "RepoPromptSecureStorage", "RepoPromptShared"],
             path: "Sources/RepoPromptSettingsCore",
             swiftSettings: repoPromptSettingsCoreSwiftSettings
         ),
@@ -502,6 +539,7 @@ let package = Package(
                 "RepoPromptMCPCore",
                 "RepoPromptMCPServer",
                 "RepoPromptPersistence",
+                "RepoPromptPiRuntime",
                 "RepoPromptPlatform",
                 "RepoPromptProcess",
                 "RepoPromptSecureStorage",

@@ -3,6 +3,7 @@ import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
+import RepoPromptPlatform
 import RepoPromptProcess
 
 /// Headless pi provider for Context Builder discovery and other one-shot runs.
@@ -10,10 +11,10 @@ import RepoPromptProcess
 /// Launches `pi --mode json` with the same deterministic MCP injection profile as the
 /// interactive controller: built-in MCP (`builtin:mcp` + `registerMcpServer` injector),
 /// mcp-only tools by default, and expected-PID registration against `pi`.
-final class PiExecAgentProvider: HeadlessAgentProvider {
+package final class PiExecAgentProvider: HeadlessAgentProvider {
     private let config: PiExecAgentConfig
-    private let expectedPID: HeadlessExpectedPIDCallbacks
-    private let toolTracking = AgentToolTrackingController()
+    private let mcpHost: (any PiMCPHostControlling)?
+    private let toolObserver: (any PiHeadlessToolEventObserving)?
     private var streamTask: Task<Void, Never>?
     private var ephemeralMCPInjectorURL: URL?
     private var runner: CLIProcessRunner?
@@ -22,14 +23,22 @@ final class PiExecAgentProvider: HeadlessAgentProvider {
         config.enableDebugLogging
     }
 
-    init(config: PiExecAgentConfig, expectedPID: HeadlessExpectedPIDCallbacks = .live) {
+    package init(
+        config: PiExecAgentConfig,
+        mcpHost: (any PiMCPHostControlling)? = nil,
+        toolObserver: (any PiHeadlessToolEventObserving)? = nil
+    ) {
         self.config = config
-        self.expectedPID = expectedPID
+        self.mcpHost = mcpHost
+        self.toolObserver = toolObserver
     }
 
     // MARK: - HeadlessAgentProvider
 
-    func streamAgentMessage(_ message: RepoPromptDomainRuntime.AgentMessage, runID: UUID?) async throws -> AsyncThrowingStream<RepoPromptDomainRuntime.AIStreamResult, Error> {
+    package func streamAgentMessage(
+        _ message: RepoPromptDomainRuntime.AgentMessage,
+        runID: UUID?
+    ) async throws -> AsyncThrowingStream<RepoPromptDomainRuntime.AIStreamResult, Error> {
         AsyncThrowingStream { continuation in
             self.streamTask?.cancel()
             self.streamTask = Task { [weak self] in
@@ -56,7 +65,7 @@ final class PiExecAgentProvider: HeadlessAgentProvider {
         }
     }
 
-    func dispose() async {
+    package func dispose() async {
         await cancelRunningWork()
     }
 
@@ -72,13 +81,22 @@ final class PiExecAgentProvider: HeadlessAgentProvider {
             print("[PiExec] starting headless run \(actualRunID.uuidString)")
         }
 
-        guard await ServerNetworkManager.shared.isRunning() else {
-            throw AIProviderError.invalidConfiguration(detail: "Could not start MCP server. Check MCP settings and try again.")
+        if let mcpHost {
+            guard await mcpHost.isMCPServerRunning() else {
+                throw AIProviderError.invalidConfiguration(detail: "Could not start MCP server. Check MCP settings and try again.")
+            }
         }
 
         let environment = await launchEnvironment
         let executablePath = try resolveExecutable(environment: environment)
-        let injectorPath = try writeEphemeralMCPInjector(runID: actualRunID)
+        let injectorPath: String? = if let serverConfiguration = await mcpHost?.repoPromptMCPConfiguration(
+            for: actualRunID,
+            clientName: PiProviderRuntimeBridge.mcpClientName
+        ) {
+            try writeEphemeralMCPInjector(runID: actualRunID, serverConfiguration: serverConfiguration)
+        } else {
+            nil
+        }
         defer { removeEphemeralMCPInjector() }
 
         let combinedPrompt = combinedPrompt(from: message)
@@ -104,31 +122,42 @@ final class PiExecAgentProvider: HeadlessAgentProvider {
             captureStderrTailBytes: 256 * 1024,
             logStdinSampleBytes: 0
         )
-        processConfig.ensureAdditionalPaths(CLIPathHints.nativeDefaultsSupplemented(with: []))
+        processConfig.ensureAdditionalPaths(CLILaunchProfiles.nativeDefaultsSupplemented(with: []))
         let runner = CLIProcessRunner(config: processConfig)
         self.runner = runner
 
         try await AsyncScope.withCleanup({}, cleanup: {
-            await self.toolTracking.stopTracking()
+            await self.toolObserver?.stopTracking()
             await runner.cancelAll()
             self.runner = nil
         }) {
-            self.toolTracking.startTracking(
+            await self.toolObserver?.startTracking(
                 runID: actualRunID,
-                clientNameHint: AgentProviderKind.piMCPClientID,
+                clientNameHint: PiProviderRuntimeBridge.mcpClientName,
                 continuation: continuation
             )
 
+            let mcpHost = self.mcpHost
             let stream = try await runner.runStreaming(
                 args: launchOptions.arguments(),
                 stdin: String?.none,
                 outputMode: CLIProcessRunner.OutputFlagMode.none,
                 timeout: 6000,
-                onProcessStarted: { [expectedPID] pid in
-                    await expectedPID.register(pid, AgentProviderKind.piMCPClientID, actualRunID)
+                onProcessStarted: { pid in
+                    guard let mcpHost else { return }
+                    await mcpHost.registerExpectedAgentPID(
+                        PlatformProcessID(rawValue: Int64(pid)),
+                        clientName: PiProviderRuntimeBridge.mcpClientName,
+                        runID: actualRunID
+                    )
                 },
-                onProcessTerminated: { [expectedPID] pid in
-                    await expectedPID.clear(pid, AgentProviderKind.piMCPClientID, actualRunID)
+                onProcessTerminated: { pid in
+                    guard let mcpHost else { return }
+                    await mcpHost.clearExpectedAgentPID(
+                        PlatformProcessID(rawValue: Int64(pid)),
+                        clientName: PiProviderRuntimeBridge.mcpClientName,
+                        runID: actualRunID
+                    )
                 }
             )
 
@@ -218,7 +247,7 @@ final class PiExecAgentProvider: HeadlessAgentProvider {
     private func cancelRunningWork() async {
         streamTask?.cancel()
         streamTask = nil
-        await toolTracking.stopTracking()
+        await toolObserver?.stopTracking()
         await runner?.cancelAll()
         runner = nil
         removeEphemeralMCPInjector()
@@ -229,7 +258,7 @@ final class PiExecAgentProvider: HeadlessAgentProvider {
     private var modelSelection: PiProviderRuntimeBridge.ModelSelection? {
         guard let raw = config.modelString?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty,
-              raw != AgentModel.defaultModel.rawValue
+              raw != AgentModelDefaults.defaultModelRawValue
         else {
             return nil
         }
@@ -271,10 +300,10 @@ final class PiExecAgentProvider: HeadlessAgentProvider {
         let resolved = CommandPathResolver.resolve(
             "pi",
             environment: environment,
-            additionalPaths: CLIPathHints.nativeDefaultsSupplemented(with: []),
+            additionalPaths: CLILaunchProfiles.nativeDefaultsSupplemented(with: []),
             preferredBasenames: ["pi"]
         )
-        guard resolved.contains("/"), FileManager.default.isExecutableFile(atPath: resolved) else {
+        guard CommandPathResolver.launchability(of: resolved) == .launchable else {
             throw AIProviderError.invalidConfiguration(
                 detail: "The pi coding agent CLI was not found. Install it with `npm install -g @earendil-works/pi-coding-agent` under a user-owned prefix."
             )
@@ -282,8 +311,10 @@ final class PiExecAgentProvider: HeadlessAgentProvider {
         return resolved
     }
 
-    private func writeEphemeralMCPInjector(runID: UUID) throws -> String {
-        let serverConfiguration = RepoPromptMCPServerConfiguration.repoPrompt
+    private func writeEphemeralMCPInjector(
+        runID: UUID,
+        serverConfiguration: RepoPromptMCPServerConfiguration
+    ) throws -> String {
         let source: String
         do {
             source = try PiProviderRuntimeBridge.MCPInjector.extensionSource(
@@ -320,7 +351,7 @@ final class PiExecAgentProvider: HeadlessAgentProvider {
 
     #if DEBUG
         /// Test seam for JSON event mapping without launching a process.
-        static func test_parseJSONLLine(_ data: Data, sessionID: inout String?) -> [RepoPromptDomainRuntime.AIStreamResult] {
+        package static func test_parseJSONLLine(_ data: Data, sessionID: inout String?) -> [RepoPromptDomainRuntime.AIStreamResult] {
             PiExecAgentProvider(config: .init()).parseJSONLLine(data, sessionID: &sessionID)
         }
     #endif
@@ -348,10 +379,25 @@ final class PiExecAgentProvider: HeadlessAgentProvider {
         case "message_end":
             return parseMessageEnd(object)
         case "tool_execution_start":
-            // MCP tools are surfaced through AgentToolTrackingController observers.
+            // MCP tools are surfaced through the tool observer's MCP tracking.
             // Built-in tools are disabled in the default mcpOnly profile.
+            if let toolObserver, let toolName = object["toolName"]?.stringValue ?? object["tool_name"]?.stringValue {
+                let argsJSON = object["args"].flatMap { value -> String? in
+                    guard let encoded = try? JSONEncoder().encode(value) else { return nil }
+                    return String(data: encoded, encoding: .utf8)
+                }
+                Task {
+                    await toolObserver.trackToolStart(name: toolName, arguments: argsJSON)
+                }
+            }
             return []
         case "tool_execution_end":
+            if let toolObserver, let toolName = object["toolName"]?.stringValue ?? object["tool_name"]?.stringValue {
+                let isError = object["isError"]?.boolValue ?? object["is_error"]?.boolValue ?? false
+                Task {
+                    await toolObserver.trackToolFinish(name: toolName, success: !isError)
+                }
+            }
             return []
         case "agent_settled":
             return [
