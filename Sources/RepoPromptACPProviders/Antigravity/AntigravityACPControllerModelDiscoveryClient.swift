@@ -1,12 +1,34 @@
 import Foundation
-import RepoPromptACPProviders
 import RepoPromptAIContracts
 
-/// Reuse one ACP session per workspace when refreshing the signed-in model catalog.
-actor AntigravityACPControllerModelDiscoveryClient: AntigravityACPModelDiscoveryClient {
+/// Reuse one ACP session per workspace when refreshing the signed-in Antigravity model catalog.
+package actor AntigravityACPControllerModelDiscoveryClient: AntigravityACPModelDiscoveryClient {
+    package typealias HostFactory = @Sendable () -> any ACPAgentSessionHost
+    package typealias ProviderFactory = @Sendable () -> AntigravityACPAgentProvider
+
+    private let hostFactory: HostFactory
+    private let providerFactory: ProviderFactory
     private var retainedSessionIDByWorkspaceKey: [String: String] = [:]
 
-    func discoverModels(workspacePath: String?) async throws -> ACPDiscoveredSessionModels? {
+    package init(
+        hostFactory: @escaping HostFactory,
+        providerFactory: @escaping ProviderFactory = {
+            AntigravityACPAgentProvider(
+                executablePath: "agy_acp_server.par",
+                harnessPath: nil,
+                installedRuntime: { nil },
+                prepareSessionHome: { try AntigravityACPAgentProvider.defaultSessionHome() },
+                toolNames: ACPDefaultToolNameResolution.current,
+                installedCLI: { AntigravityCLILocator.installedCommand() },
+                includeRepoPromptMCPServer: false
+            )
+        }
+    ) {
+        self.hostFactory = hostFactory
+        self.providerFactory = providerFactory
+    }
+
+    package func discoverModels(workspacePath: String?) async throws -> ACPDiscoveredSessionModels? {
         let workspaceKey = Self.discoveryWorkspaceKey(for: workspacePath)
         let retainedSessionID = retainedSessionIDByWorkspaceKey[workspaceKey]
         let request = ACPRunRequest(
@@ -17,7 +39,7 @@ actor AntigravityACPControllerModelDiscoveryClient: AntigravityACPModelDiscovery
             attachments: [],
             taskLabelKind: nil
         )
-        let provider = AntigravityACPAgentProvider(includeRepoPromptMCPServer: false)
+        let provider = providerFactory()
         let support = try await provider.support(for: request)
         guard support == .supported else {
             throw AIProviderError.invalidConfiguration(
@@ -25,7 +47,11 @@ actor AntigravityACPControllerModelDiscoveryClient: AntigravityACPModelDiscovery
             )
         }
 
-        let controller = try ACPAgentSessionController(provider: provider, runRequest: request)
+        let controller = try ACPAgentSessionController(
+            provider: provider,
+            runRequest: request,
+            host: hostFactory()
+        )
         do {
             _ = try await controller.bootstrap()
             guard let snapshot = await controller.currentDiscoveredSessionModels(), !snapshot.options.isEmpty else {
@@ -47,14 +73,14 @@ actor AntigravityACPControllerModelDiscoveryClient: AntigravityACPModelDiscovery
 
     private func retainVerifiedIdentity(_ identity: ACPProviderSessionIdentity, workspaceKey: String) {
         // Only verified load IDs may be retained; a candidate ID would defeat the
-        // controller's load→new recovery contract.
+        // controller's load->new recovery contract.
         guard identity.loadSessionIDConfidence == .verified,
               let loadID = identity.loadSessionID?.trimmingCharacters(in: .whitespacesAndNewlines),
               !loadID.isEmpty
         else {
             return
         }
-        // On a load→new recovery the verified identity is the fresh session, so this
+        // On a load->new recovery the verified identity is the fresh session, so this
         // assignment also replaces an invalidated retained ID.
         retainedSessionIDByWorkspaceKey[workspaceKey] = loadID
     }

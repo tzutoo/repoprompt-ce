@@ -1,7 +1,7 @@
 import Foundation
 import RepoPromptAIContracts
 
-package final class AgentACPModelRegistry {
+package final class AgentACPModelRegistry: @unchecked Sendable {
     package struct Dependencies {
         package let loadAll: @Sendable () -> [ACPProviderID: ACPDiscoveredSessionModels]
         package let load: (ACPProviderID) -> ACPDiscoveredSessionModels?
@@ -57,10 +57,10 @@ package final class AgentACPModelRegistry {
     ) -> Bool {
         preconditionNotInvalidating()
         guard let providerRecord = ACPDynamicModelCanonicalization.canonicalProviderRecord(
-            from: snapshot,
-            providerID: providerID
-        ),
-            let normalizedSnapshot = ACPDynamicModelCanonicalization.snapshot(from: providerRecord)
+                  from: snapshot,
+                  providerID: providerID
+              ),
+              let normalizedSnapshot = ACPDynamicModelCanonicalization.snapshot(from: providerRecord)
         else {
             return false
         }

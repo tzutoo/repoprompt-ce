@@ -1,15 +1,14 @@
 import Foundation
-import RepoPromptACPProviders
 import RepoPromptAIContracts
 import RepoPromptProcess
 import RepoPromptSettingsCore
 
 /// Optional name-based mitigation for provider children, not a credential sandbox.
 /// Provider identity is supplied by the launch owner, never inferred from a command.
-enum ProviderEnvironmentFiltering {
-    typealias RemovedNamesProvider = @Sendable (String) async -> Set<String>
+package enum ProviderEnvironmentFiltering: Sendable {
+    package typealias RemovedNamesProvider = @Sendable (String) async -> Set<String>
 
-    static func filter(
+    package static func filter(
         _ environment: [String: String],
         for provider: AgentProviderKind,
         explicitOverrides: [String: String] = [:],
@@ -25,7 +24,7 @@ enum ProviderEnvironmentFiltering {
         return applying(removedNames: removedNames, to: environment, explicitOverrides: explicitOverrides)
     }
 
-    static func filterACP(
+    package static func filterACP(
         _ environment: [String: String],
         launchConfiguration: ACPLaunchConfiguration,
         for provider: AgentProviderKind,
@@ -41,7 +40,7 @@ enum ProviderEnvironmentFiltering {
         )
     }
 
-    static func applying(
+    package static func applying(
         removedNames: Set<String>,
         to environment: [String: String],
         explicitOverrides: [String: String] = [:]
@@ -51,7 +50,7 @@ enum ProviderEnvironmentFiltering {
         return ProcessEnvironmentSanitizer.sanitizedForChildLaunch(result)
     }
 
-    static func cliFilter(
+    package static func cliFilter(
         for provider: AgentProviderKind,
         explicitOverrides: [String: String] = [:],
         removedNamesProvider: RemovedNamesProvider? = nil

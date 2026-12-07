@@ -220,7 +220,9 @@
         "RepoPromptFoundation",
         "RepoPromptMCPCore",
         "RepoPromptPlatform",
-        "RepoPromptProcess"
+        "RepoPromptProcess",
+        "RepoPromptSecureStorage",
+        "RepoPromptSettingsCore"
       ],
       "test_target": "RepoPromptACPProvidersTests",
       "app_free_tests": true
@@ -234,7 +236,10 @@
         "RepoPromptDomainRuntime",
         "RepoPromptFileSystem",
         "RepoPromptFoundation",
-        "RepoPromptProcess"
+        "RepoPromptPlatform",
+        "RepoPromptProcess",
+        "RepoPromptSecureStorage",
+        "RepoPromptSettingsCore"
       ]
     },
     "RepoPromptAIContracts": {
@@ -346,10 +351,14 @@
       "source_root": "Sources/RepoPromptDaemonCore",
       "allowed_dependencies": [
         "RepoPromptACPProviders",
+        "RepoPromptAgentProviderContracts",
         "RepoPromptAgentRuntime",
+        "RepoPromptAIContracts",
         "RepoPromptClaudeProvider",
+        "RepoPromptCodeMapCore",
         "RepoPromptCodexProvider",
         "RepoPromptDomainRuntime",
+        "RepoPromptFileSystem",
         "RepoPromptFoundation",
         "RepoPromptHTTPProviders",
         "RepoPromptMCPCore",
@@ -358,9 +367,11 @@
         "RepoPromptPiRuntime",
         "RepoPromptPlatform",
         "RepoPromptProcess",
+        "RepoPromptProviderQuota",
         "RepoPromptSecureStorage",
         "RepoPromptSettingsCore",
         "RepoPromptShared",
+        "RepoPromptVCS",
         "RepoPromptWorkspaceContext"
       ],
       "test_target": "RepoPromptDaemonCoreTests",
@@ -369,8 +380,15 @@
     "RepoPromptDaemonCoreTests": {
       "source_root": "Tests/RepoPromptDaemonCoreTests",
       "allowed_dependencies": [
+        "RepoPromptACPProviders",
+        "RepoPromptAIContracts",
         "RepoPromptDaemonCore",
-        "RepoPromptPlatform"
+        "RepoPromptDomainRuntime",
+        "RepoPromptPiRuntime",
+        "RepoPromptPlatform",
+        "RepoPromptProcess",
+        "RepoPromptSecureStorage",
+        "RepoPromptSettingsCore"
       ]
     },
     "RepoPromptMCP": {
@@ -1283,6 +1301,22 @@
         "Sources/RepoPrompt/Infrastructure/AI/Providers/Pi/PiAgentToolPreferences.swift",
         "Sources/RepoPrompt/Features/AgentMode/Models/ModelSelection/PiModelRegistry.swift",
         "Sources/RepoPrompt/Features/AgentMode/Models/ModelSelection/PiCommandRegistry.swift"
+      ]
+    },
+    "DomainChildLaunchEnvironmentBridgeExtraction": {
+      "owner": "RepoPromptDomainRuntime",
+      "former_app_files": [
+        "Sources/RepoPrompt/Infrastructure/AI/Agents/DomainChildLaunchEnvironmentBridge.swift"
+      ]
+    },
+    "AntigravityCrossPlatformExtraction": {
+      "owner": "RepoPromptACPProviders",
+      "former_app_files": [
+        "Sources/RepoPrompt/Infrastructure/AI/ACP/ACPProviderSupport.swift",
+        "Sources/RepoPrompt/Infrastructure/AI/Providers/ProviderEnvironmentFiltering.swift",
+        "Sources/RepoPrompt/Infrastructure/AI/Providers/Antigravity/AntigravityAgentToolPreferences.swift",
+        "Sources/RepoPrompt/Infrastructure/AI/Providers/Antigravity/AntigravityACPControllerModelDiscoveryClient.swift",
+        "Sources/RepoPrompt/Infrastructure/AI/Providers/Antigravity/AntigravityChatProvider.swift"
       ]
     }
   }

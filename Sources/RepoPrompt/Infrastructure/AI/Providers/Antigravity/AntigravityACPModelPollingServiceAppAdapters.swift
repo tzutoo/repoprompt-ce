@@ -40,6 +40,15 @@ enum AntigravityLaunchDiagnostic {
     }
 }
 
+extension AntigravityACPControllerModelDiscoveryClient {
+    init() {
+        self.init(
+            hostFactory: { ACPAgentSessionAppHost() },
+            providerFactory: { AntigravityACPAgentProvider(includeRepoPromptMCPServer: false) }
+        )
+    }
+}
+
 extension AntigravityACPModelPollingService {
     static let shared = AntigravityACPModelPollingService(
         client: AntigravityACPControllerModelDiscoveryClient(),

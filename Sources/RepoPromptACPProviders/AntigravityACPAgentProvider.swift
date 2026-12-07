@@ -1,6 +1,7 @@
 import Foundation
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 import RepoPromptProcess
 
 /// Google Antigravity's official ACP runtime provider.
@@ -8,6 +9,17 @@ import RepoPromptProcess
 package struct AntigravityACPAgentProvider: ACPAgentProvider {
     /// agy ACP 1.5.17 truncates model-facing prompt text after this many UTF-8 bytes.
     package static let maximumPromptTextBytes = AgentToolDiffLimits.antigravityMaximumPromptTextBytes
+
+    /// Cross-platform default session home for legacy managed Antigravity ACP profiles.
+    package static func defaultSessionHome(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> URL {
+        let sessionHome = PlatformProfileDirectories.resolve(isDebug: false, environment: environment)
+            .dataRoot
+            .appendingPathComponent("Antigravity/Profiles/default", isDirectory: true)
+        try FileManager.default.createDirectory(at: sessionHome, withIntermediateDirectories: true)
+        return sessionHome
+    }
 
     static let yoloLaunchArgument = "--dangerously-skip-permissions"
 

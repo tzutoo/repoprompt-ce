@@ -136,17 +136,126 @@ public enum DaemonJSONValue: Codable, Sendable, Equatable {
     }
 }
 
+public struct DaemonProviderModelDescriptor: Codable, Sendable, Equatable {
+    public let id: String
+    public let displayName: String
+    public let description: String?
+    public let isDefault: Bool
+    public let supportsImages: Bool
+    public let thinkingLevels: [String]
+    public let contextWindow: Int?
+
+    public init(
+        id: String,
+        displayName: String,
+        description: String? = nil,
+        isDefault: Bool = false,
+        supportsImages: Bool = false,
+        thinkingLevels: [String] = [],
+        contextWindow: Int? = nil
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.description = description
+        self.isDefault = isDefault
+        self.supportsImages = supportsImages
+        self.thinkingLevels = thinkingLevels
+        self.contextWindow = contextWindow
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case displayName
+        case description
+        case isDefault
+        case supportsImages
+        case thinkingLevels
+        case contextWindow
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        displayName = try container.decode(String.self, forKey: .displayName)
+        description = try container.decodeIfPresent(String.self, forKey: .description)
+        isDefault = try container.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
+        supportsImages = try container.decodeIfPresent(Bool.self, forKey: .supportsImages) ?? false
+        thinkingLevels = try container.decodeIfPresent([String].self, forKey: .thinkingLevels) ?? []
+        contextWindow = try container.decodeIfPresent(Int.self, forKey: .contextWindow)
+    }
+}
+
 public struct DaemonProviderDescriptor: Codable, Sendable, Equatable {
     public let id: String
     public let displayName: String
     public let kind: String
     public let available: Bool
+    public let executablePath: String?
+    public let permissionLevel: String?
+    public let supportsImages: Bool
+    public let supportsThinkingLevel: Bool
+    public let supportsSteer: Bool
+    public let supportsCompact: Bool
+    public let models: [DaemonProviderModelDescriptor]
+    public let statusDetail: String?
 
-    public init(id: String, displayName: String, kind: String, available: Bool) {
+    public init(
+        id: String,
+        displayName: String,
+        kind: String,
+        available: Bool,
+        executablePath: String? = nil,
+        permissionLevel: String? = nil,
+        supportsImages: Bool = false,
+        supportsThinkingLevel: Bool = false,
+        supportsSteer: Bool = false,
+        supportsCompact: Bool = false,
+        models: [DaemonProviderModelDescriptor] = [],
+        statusDetail: String? = nil
+    ) {
         self.id = id
         self.displayName = displayName
         self.kind = kind
         self.available = available
+        self.executablePath = executablePath
+        self.permissionLevel = permissionLevel
+        self.supportsImages = supportsImages
+        self.supportsThinkingLevel = supportsThinkingLevel
+        self.supportsSteer = supportsSteer
+        self.supportsCompact = supportsCompact
+        self.models = models
+        self.statusDetail = statusDetail
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case displayName
+        case kind
+        case available
+        case executablePath
+        case permissionLevel
+        case supportsImages
+        case supportsThinkingLevel
+        case supportsSteer
+        case supportsCompact
+        case models
+        case statusDetail
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        displayName = try container.decode(String.self, forKey: .displayName)
+        kind = try container.decode(String.self, forKey: .kind)
+        available = try container.decode(Bool.self, forKey: .available)
+        executablePath = try container.decodeIfPresent(String.self, forKey: .executablePath)
+        permissionLevel = try container.decodeIfPresent(String.self, forKey: .permissionLevel)
+        supportsImages = try container.decodeIfPresent(Bool.self, forKey: .supportsImages) ?? false
+        supportsThinkingLevel = try container.decodeIfPresent(Bool.self, forKey: .supportsThinkingLevel) ?? false
+        supportsSteer = try container.decodeIfPresent(Bool.self, forKey: .supportsSteer) ?? false
+        supportsCompact = try container.decodeIfPresent(Bool.self, forKey: .supportsCompact) ?? false
+        models = try container.decodeIfPresent([DaemonProviderModelDescriptor].self, forKey: .models) ?? []
+        statusDetail = try container.decodeIfPresent(String.self, forKey: .statusDetail)
     }
 }
 

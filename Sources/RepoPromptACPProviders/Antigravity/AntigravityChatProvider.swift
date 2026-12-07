@@ -1,30 +1,59 @@
 import Foundation
-import RepoPromptACPProviders
 import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 
-/// Runs Oracle and built-in chat in disposable ACP sessions with no workspace or MCP access.
-final class AntigravityChatProvider: AIProvider {
+/// Runs Oracle and built-in chat in disposable Antigravity ACP sessions with no workspace or MCP access.
+package final class AntigravityChatProvider: AIProvider {
+    package typealias HostFactory = @Sendable () -> any ACPAgentSessionHost
+    package typealias ModelNameResolver = @Sendable (AIModel) -> String
+    package typealias ProviderFactory = @Sendable (AntigravityIsolatedProfile) -> AntigravityACPAgentProvider
+
+    private let hostFactory: HostFactory
+    private let modelNameResolver: ModelNameResolver
+    private let providerFactory: ProviderFactory
     private let runsLock = NSLock()
     private var runs: [UUID: Task<Void, Never>] = [:]
     private var disposed = false
 
-    func streamMessage(
+    package init(
+        hostFactory: @escaping HostFactory,
+        modelNameResolver: @escaping ModelNameResolver = { model in
+            if case let .antigravityCustom(name) = model {
+                return name
+            }
+            return String(describing: model)
+        },
+        providerFactory: @escaping ProviderFactory = { $0.makeProvider(includeRepoPromptMCPServer: false) }
+    ) {
+        self.hostFactory = hostFactory
+        self.modelNameResolver = modelNameResolver
+        self.providerFactory = providerFactory
+    }
+
+    package func streamMessage(
         _ aiMessage: AIMessage,
         model: AIModel,
         maxTokens _: Int? = nil
     ) async throws -> AsyncThrowingStream<AIStreamResult, Error> {
         let message = Self.makeAgentMessage(from: aiMessage)
-        let modelName = model.modelName
+        let modelName = modelNameResolver(model)
         let runID = UUID()
+        let hostFactory = hostFactory
+        let providerFactory = providerFactory
         return AsyncThrowingStream { continuation in
             let task = runsLock.withLock { () -> Task<Void, Never>? in
                 guard !disposed else { return nil }
                 let task = Task {
                     defer { self.removeRun(runID) }
                     do {
-                        try await Self.run(message, modelName: modelName, continuation: continuation)
+                        try await Self.run(
+                            message,
+                            modelName: modelName,
+                            hostFactory: hostFactory,
+                            providerFactory: providerFactory,
+                            continuation: continuation
+                        )
                         continuation.finish()
                     } catch {
                         continuation.finish(throwing: error)
@@ -41,7 +70,7 @@ final class AntigravityChatProvider: AIProvider {
         }
     }
 
-    func completeMessage(
+    package func completeMessage(
         _ aiMessage: AIMessage,
         model: AIModel,
         maxTokens: Int? = nil
@@ -65,10 +94,15 @@ final class AntigravityChatProvider: AIProvider {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw AIProviderError.invalidResponse(detail: "Antigravity returned no completion.")
         }
-        return AICompletionResult(text: text, promptTokens: usage?.promptTokens, completionTokens: usage?.completionTokens, cost: usage?.cost)
+        return AICompletionResult(
+            text: text,
+            promptTokens: usage?.promptTokens,
+            completionTokens: usage?.completionTokens,
+            cost: usage?.cost
+        )
     }
 
-    func dispose() async {
+    package func dispose() async {
         let active = runsLock.withLock {
             disposed = true
             return Array(runs.values)
@@ -86,6 +120,8 @@ final class AntigravityChatProvider: AIProvider {
     private static func run(
         _ message: AgentMessage,
         modelName: String,
+        hostFactory: @escaping HostFactory,
+        providerFactory: @escaping ProviderFactory,
         continuation: AsyncThrowingStream<AIStreamResult, Error>.Continuation
     ) async throws {
         try Task.checkCancellation()
@@ -99,7 +135,7 @@ final class AntigravityChatProvider: AIProvider {
         let bridge = ACPHeadlessAgentProviderBridge(
             providerName: "Google Antigravity",
             makeProvider: {
-                profile.makeProvider(includeRepoPromptMCPServer: false)
+                providerFactory(profile)
             },
             makeRequest: { _, _ in
                 ACPRunRequest(
@@ -115,7 +151,7 @@ final class AntigravityChatProvider: AIProvider {
                 try ACPAgentSessionController(
                     provider: provider,
                     runRequest: request,
-                    host: ACPAgentSessionAppHost(allowsModelCatalogPublication: false),
+                    host: hostFactory(),
                     diagnosticSink: diagnosticSink
                 )
             },
@@ -137,14 +173,14 @@ final class AntigravityChatProvider: AIProvider {
 
     /// ACP session titles and tool events belong to Agent Mode. AIQueriesService
     /// treats any nonempty result.text as response content.
-    static func forwardsChatEvent(_ result: AIStreamResult) -> Bool {
+    package static func forwardsChatEvent(_ result: AIStreamResult) -> Bool {
         switch result.type {
         case "content", "final_content", "reasoning", "usage", "message_stop", "error": true
         default: false
         }
     }
 
-    static func makeAgentMessage(from message: AIMessage) -> AgentMessage {
+    package static func makeAgentMessage(from message: AIMessage) -> AgentMessage {
         let tail = message.buildTail(embedSystemPrompt: false)
         let lastUserIndex = message.conversationMessages.lastIndex { $0.role == .user }
         let turns = message.conversationMessages.enumerated().map { index, turn in

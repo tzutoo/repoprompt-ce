@@ -270,13 +270,34 @@ let package = Package(
         ),
         .target(
             name: "RepoPromptACPProviders",
-            dependencies: ["RepoPromptAgentProviderContracts", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptFoundation", "RepoPromptMCPCore", "RepoPromptPlatform", "RepoPromptProcess"],
+            dependencies: [
+                "RepoPromptAgentProviderContracts",
+                "RepoPromptAIContracts",
+                "RepoPromptDomainRuntime",
+                "RepoPromptFoundation",
+                "RepoPromptMCPCore",
+                "RepoPromptPlatform",
+                "RepoPromptProcess",
+                "RepoPromptSecureStorage",
+                "RepoPromptSettingsCore"
+            ],
             path: "Sources/RepoPromptACPProviders",
             swiftSettings: [.define("DEBUG", .when(configuration: .debug)), .enableUpcomingFeature("BareSlashRegexLiterals")]
         ),
         .testTarget(
             name: "RepoPromptACPProvidersTests",
-            dependencies: ["RepoPromptACPProviders", "RepoPromptAgentProviderContracts", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptFileSystem", "RepoPromptFoundation", "RepoPromptProcess"],
+            dependencies: [
+                "RepoPromptACPProviders",
+                "RepoPromptAgentProviderContracts",
+                "RepoPromptAIContracts",
+                "RepoPromptDomainRuntime",
+                "RepoPromptFileSystem",
+                "RepoPromptFoundation",
+                "RepoPromptPlatform",
+                "RepoPromptProcess",
+                "RepoPromptSecureStorage",
+                "RepoPromptSettingsCore"
+            ],
             path: "Tests/RepoPromptACPProvidersTests"
         ),
         .target(
@@ -530,10 +551,14 @@ let package = Package(
             name: "RepoPromptDaemonCore",
             dependencies: [
                 "RepoPromptACPProviders",
+                "RepoPromptAgentProviderContracts",
                 "RepoPromptAgentRuntime",
+                "RepoPromptAIContracts",
                 "RepoPromptClaudeProvider",
+                "RepoPromptCodeMapCore",
                 "RepoPromptCodexProvider",
                 "RepoPromptDomainRuntime",
+                "RepoPromptFileSystem",
                 "RepoPromptFoundation",
                 "RepoPromptHTTPProviders",
                 "RepoPromptMCPCore",
@@ -542,9 +567,11 @@ let package = Package(
                 "RepoPromptPiRuntime",
                 "RepoPromptPlatform",
                 "RepoPromptProcess",
+                "RepoPromptProviderQuota",
                 "RepoPromptSecureStorage",
                 "RepoPromptSettingsCore",
                 "RepoPromptShared",
+                "RepoPromptVCS",
                 "RepoPromptWorkspaceContext",
                 .product(name: "Logging", package: "swift-log"),
                 .product(name: "MCP", package: "swift-sdk")
@@ -557,8 +584,15 @@ let package = Package(
         .testTarget(
             name: "RepoPromptDaemonCoreTests",
             dependencies: [
+                "RepoPromptACPProviders",
+                "RepoPromptAIContracts",
                 "RepoPromptDaemonCore",
-                "RepoPromptPlatform"
+                "RepoPromptDomainRuntime",
+                "RepoPromptPiRuntime",
+                "RepoPromptPlatform",
+                "RepoPromptProcess",
+                "RepoPromptSecureStorage",
+                "RepoPromptSettingsCore"
             ],
             path: "Tests/RepoPromptDaemonCoreTests",
             swiftSettings: swift6LanguageMode + [
