@@ -1,9 +1,18 @@
 import Foundation
 
 public enum DaemonProtocolConstants {
-    public static let protocolVersion = 1
+    public static let protocolVersion = 2
     public static let minimumCompatibleProtocolVersion = 1
     public static let maxFrameBytes = 16 * 1024 * 1024
+    public static let defaultEventRingCapacity = 512
+    public static let defaultSubscriberQueueCapacity = 256
+    public static let defaultMaxInFlightOrdinaryRPCs = 32
+}
+
+public enum DaemonTimestamp {
+    public static func nowISO8601() -> String {
+        ISO8601DateFormatter().string(from: Date())
+    }
 }
 
 public struct DaemonRPCRequest: Codable, Sendable, Equatable {
@@ -54,6 +63,221 @@ public struct DaemonRPCResponse: Codable, Sendable, Equatable {
 
     public static func failure(id: String, code: String, message: String) -> DaemonRPCResponse {
         DaemonRPCResponse(id: id, ok: false, result: nil, error: DaemonRPCError(code: code, message: message))
+    }
+}
+
+public struct DaemonEventFrame: Codable, Sendable, Equatable {
+    public let seq: UInt64
+    public let topic: String
+    public let sessionId: String?
+    public let workspaceId: String?
+    public let timestampISO8601: String
+    public let payload: DaemonJSONValue
+
+    public init(
+        seq: UInt64,
+        topic: String,
+        sessionId: String? = nil,
+        workspaceId: String? = nil,
+        timestampISO8601: String = DaemonTimestamp.nowISO8601(),
+        payload: DaemonJSONValue
+    ) {
+        self.seq = seq
+        self.topic = topic
+        self.sessionId = sessionId
+        self.workspaceId = workspaceId
+        self.timestampISO8601 = timestampISO8601
+        self.payload = payload
+    }
+}
+
+public struct DaemonInteractionRequestFrame: Codable, Sendable, Equatable {
+    public let interactionId: String
+    public let seq: UInt64
+    public let kind: String
+    public let sessionId: String?
+    public let timeoutSeconds: Double?
+    public let payload: DaemonJSONValue
+
+    public init(
+        interactionId: String = UUID().uuidString,
+        seq: UInt64,
+        kind: String,
+        sessionId: String? = nil,
+        timeoutSeconds: Double? = nil,
+        payload: DaemonJSONValue
+    ) {
+        self.interactionId = interactionId
+        self.seq = seq
+        self.kind = kind
+        self.sessionId = sessionId
+        self.timeoutSeconds = timeoutSeconds
+        self.payload = payload
+    }
+}
+
+public struct DaemonInteractionResponseFrame: Codable, Sendable, Equatable {
+    public let interactionId: String
+    public let decision: DaemonJSONValue
+
+    public init(interactionId: String, decision: DaemonJSONValue) {
+        self.interactionId = interactionId
+        self.decision = decision
+    }
+}
+
+public struct DaemonInteractionResponseAck: Codable, Sendable, Equatable {
+    public let interactionId: String
+    public let accepted: Bool
+    public let reason: String?
+
+    public init(interactionId: String, accepted: Bool, reason: String? = nil) {
+        self.interactionId = interactionId
+        self.accepted = accepted
+        self.reason = reason
+    }
+}
+
+public struct DaemonEventsSubscribeParams: Codable, Sendable, Equatable {
+    public let lastSeenSeq: UInt64?
+    public let topics: [String]?
+    public let daemonInstanceId: String?
+
+    public init(
+        lastSeenSeq: UInt64? = nil,
+        topics: [String]? = nil,
+        daemonInstanceId: String? = nil
+    ) {
+        self.lastSeenSeq = lastSeenSeq
+        self.topics = topics
+        self.daemonInstanceId = daemonInstanceId
+    }
+}
+
+public struct DaemonEventsSubscribeResponse: Codable, Sendable, Equatable {
+    public let subscribed: Bool
+    public let currentSeq: UInt64
+    public let oldestBufferedSeq: UInt64?
+    public let replayedCount: Int
+    public let snapshotRequired: Bool
+    public let snapshotReason: String?
+    public let daemonInstanceId: String
+
+    public init(
+        subscribed: Bool = true,
+        currentSeq: UInt64,
+        oldestBufferedSeq: UInt64?,
+        replayedCount: Int,
+        snapshotRequired: Bool,
+        snapshotReason: String? = nil,
+        daemonInstanceId: String
+    ) {
+        self.subscribed = subscribed
+        self.currentSeq = currentSeq
+        self.oldestBufferedSeq = oldestBufferedSeq
+        self.replayedCount = replayedCount
+        self.snapshotRequired = snapshotRequired
+        self.snapshotReason = snapshotReason
+        self.daemonInstanceId = daemonInstanceId
+    }
+}
+
+/// Flat-tagged multiplexed duplex NDJSON v2 wire envelope.
+///
+/// Encodes and decodes a flat top-level `"type"` discriminator matching Rust `#[serde(tag = "type")]`.
+/// When decoding an inbound frame with no `"type"` key, defaults to `"request"` so stateless v1 CLI
+/// clients remain wire-compatible.
+public enum DaemonWireFrame: Codable, Sendable, Equatable {
+    case request(DaemonRPCRequest)
+    case response(DaemonRPCResponse)
+    case event(DaemonEventFrame)
+    case interactionRequest(DaemonInteractionRequestFrame)
+    case interactionResponse(DaemonInteractionResponseFrame)
+
+    private enum TypeCodingKey: String, CodingKey {
+        case type
+    }
+
+    private enum FrameCodingKeys: String, CodingKey {
+        case type
+        case id
+        case method
+        case token
+        case params
+        case ok
+        case result
+        case error
+        case seq
+        case topic
+        case sessionId
+        case workspaceId
+        case timestampISO8601
+        case payload
+        case interactionId
+        case kind
+        case timeoutSeconds
+        case decision
+    }
+
+    public init(from decoder: Decoder) throws {
+        let typeContainer = try decoder.container(keyedBy: TypeCodingKey.self)
+        let frameType = try typeContainer.decodeIfPresent(String.self, forKey: .type) ?? "request"
+        switch frameType {
+        case "request":
+            self = try .request(DaemonRPCRequest(from: decoder))
+        case "response":
+            self = try .response(DaemonRPCResponse(from: decoder))
+        case "event":
+            self = try .event(DaemonEventFrame(from: decoder))
+        case "interaction_request":
+            self = try .interactionRequest(DaemonInteractionRequestFrame(from: decoder))
+        case "interaction_response":
+            self = try .interactionResponse(DaemonInteractionResponseFrame(from: decoder))
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .type,
+                in: typeContainer,
+                debugDescription: "Unknown DaemonWireFrame type: \(frameType)"
+            )
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: FrameCodingKeys.self)
+        switch self {
+        case let .request(req):
+            try container.encode("request", forKey: .type)
+            try container.encode(req.id, forKey: .id)
+            try container.encode(req.method, forKey: .method)
+            try container.encodeIfPresent(req.token, forKey: .token)
+            try container.encodeIfPresent(req.params, forKey: .params)
+        case let .response(resp):
+            try container.encode("response", forKey: .type)
+            try container.encode(resp.id, forKey: .id)
+            try container.encode(resp.ok, forKey: .ok)
+            try container.encodeIfPresent(resp.result, forKey: .result)
+            try container.encodeIfPresent(resp.error, forKey: .error)
+        case let .event(event):
+            try container.encode("event", forKey: .type)
+            try container.encode(event.seq, forKey: .seq)
+            try container.encode(event.topic, forKey: .topic)
+            try container.encodeIfPresent(event.sessionId, forKey: .sessionId)
+            try container.encodeIfPresent(event.workspaceId, forKey: .workspaceId)
+            try container.encode(event.timestampISO8601, forKey: .timestampISO8601)
+            try container.encode(event.payload, forKey: .payload)
+        case let .interactionRequest(req):
+            try container.encode("interaction_request", forKey: .type)
+            try container.encode(req.interactionId, forKey: .interactionId)
+            try container.encode(req.seq, forKey: .seq)
+            try container.encode(req.kind, forKey: .kind)
+            try container.encodeIfPresent(req.sessionId, forKey: .sessionId)
+            try container.encodeIfPresent(req.timeoutSeconds, forKey: .timeoutSeconds)
+            try container.encode(req.payload, forKey: .payload)
+        case let .interactionResponse(resp):
+            try container.encode("interaction_response", forKey: .type)
+            try container.encode(resp.interactionId, forKey: .interactionId)
+            try container.encode(resp.decision, forKey: .decision)
+        }
     }
 }
 
@@ -268,6 +492,7 @@ public struct DaemonHelloResponse: Codable, Sendable, Equatable {
     public let activeRunCount: Int
     public let capabilities: [String]
     public let providers: [DaemonProviderDescriptor]
+    public let daemonInstanceId: String?
 
     public init(
         protocolVersion: Int,
@@ -277,7 +502,8 @@ public struct DaemonHelloResponse: Codable, Sendable, Equatable {
         platform: String,
         activeRunCount: Int,
         capabilities: [String],
-        providers: [DaemonProviderDescriptor]
+        providers: [DaemonProviderDescriptor],
+        daemonInstanceId: String? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.daemonBuildVersion = daemonBuildVersion
@@ -287,6 +513,32 @@ public struct DaemonHelloResponse: Codable, Sendable, Equatable {
         self.activeRunCount = activeRunCount
         self.capabilities = capabilities
         self.providers = providers
+        self.daemonInstanceId = daemonInstanceId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case protocolVersion
+        case daemonBuildVersion
+        case pid
+        case profile
+        case platform
+        case activeRunCount
+        case capabilities
+        case providers
+        case daemonInstanceId
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        protocolVersion = try container.decode(Int.self, forKey: .protocolVersion)
+        daemonBuildVersion = try container.decode(String.self, forKey: .daemonBuildVersion)
+        pid = try container.decode(Int32.self, forKey: .pid)
+        profile = try container.decode(String.self, forKey: .profile)
+        platform = try container.decode(String.self, forKey: .platform)
+        activeRunCount = try container.decode(Int.self, forKey: .activeRunCount)
+        capabilities = try container.decode([String].self, forKey: .capabilities)
+        providers = try container.decode([DaemonProviderDescriptor].self, forKey: .providers)
+        daemonInstanceId = try container.decodeIfPresent(String.self, forKey: .daemonInstanceId)
     }
 }
 

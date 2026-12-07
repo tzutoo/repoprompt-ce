@@ -302,6 +302,13 @@ int rpce_ipc_write_all(rpce_ipc_handle_t client, const void *buffer, size_t leng
     return 0;
 }
 
+void rpce_ipc_shutdown(rpce_ipc_handle_t handle) {
+    HANDLE h = (HANDLE)handle.raw;
+    if (h != NULL && h != INVALID_HANDLE_VALUE) {
+        (void)CancelIoEx(h, NULL);
+    }
+}
+
 void rpce_ipc_close(rpce_ipc_handle_t handle) {
     HANDLE h = (HANDLE)handle.raw;
     if (h != NULL && h != INVALID_HANDLE_VALUE) {
@@ -668,6 +675,13 @@ int rpce_ipc_write_all(rpce_ipc_handle_t client, const void *buffer, size_t leng
         offset += (size_t)n;
     }
     return 0;
+}
+
+void rpce_ipc_shutdown(rpce_ipc_handle_t handle) {
+    int fd = (int)handle.raw;
+    if (fd >= 0) {
+        (void)shutdown(fd, SHUT_RDWR);
+    }
 }
 
 void rpce_ipc_close(rpce_ipc_handle_t handle) {

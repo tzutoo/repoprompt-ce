@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 
-export const DAEMON_PROTOCOL_VERSION = 1;
+export const DAEMON_PROTOCOL_VERSION = 2;
 export const MIN_COMPATIBLE_PROTOCOL_VERSION = 1;
 
 export interface DaemonRPCError {
@@ -13,6 +13,47 @@ export interface DaemonRPCResponse<T = unknown> {
   ok: boolean;
   result?: T;
   error?: DaemonRPCError;
+}
+
+export interface DaemonEventFrame<T = unknown> {
+  seq: number;
+  topic: string;
+  sessionId?: string | null;
+  workspaceId?: string | null;
+  timestampISO8601: string;
+  payload: T;
+}
+
+export interface DaemonInteractionRequestFrame<T = unknown> {
+  interactionId: string;
+  seq: number;
+  kind: string;
+  sessionId?: string | null;
+  timeoutSeconds?: number | null;
+  payload: T;
+}
+
+export interface DaemonInteractionResponseFrame<T = unknown> {
+  interactionId: string;
+  decision: T;
+}
+
+export interface DaemonConnectionInfo {
+  connected: boolean;
+  endpoint: string | null;
+  buildVersion: string;
+  pid: number | null;
+  platform: string;
+  lastSeenSeq: number;
+}
+
+export interface WindowChromeInfo {
+  os: string;
+  titlebarHeight: number;
+  leadingInset: number;
+  trailingInset: number;
+  isFullscreen: boolean;
+  usesOverlayTitlebar: boolean;
 }
 
 export interface DaemonProviderDescriptor {
@@ -31,6 +72,7 @@ export interface DaemonHelloResponse {
   activeRunCount: number;
   capabilities: string[];
   providers: DaemonProviderDescriptor[];
+  daemonInstanceId?: string | null;
 }
 
 export interface DaemonWorkspaceSummary {
@@ -165,7 +207,24 @@ export class DaemonClient {
   constructor(private readonly transport: DaemonTransport = new TauriDaemonTransport()) {}
 
   hello(): Promise<DaemonHelloResponse> {
-    return this.transport.call<DaemonHelloResponse>('daemon.hello');
+    return this.transport.call<DaemonHelloResponse>('daemon.hello', {
+      clientProtocolVersion: DAEMON_PROTOCOL_VERSION,
+    });
+  }
+
+  respondInteraction(interactionId: string, decision: unknown): Promise<void> {
+    return invoke<void>('daemon_respond_interaction', {
+      interactionId,
+      decision,
+    });
+  }
+
+  connectionInfo(): Promise<DaemonConnectionInfo> {
+    return invoke<DaemonConnectionInfo>('daemon_connection_info');
+  }
+
+  windowPlatformChromeInfo(): Promise<WindowChromeInfo> {
+    return invoke<WindowChromeInfo>('window_platform_chrome_info');
   }
 
   openWorkspace(path: string): Promise<DaemonWorkspaceSummary> {

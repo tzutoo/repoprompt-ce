@@ -1,11 +1,20 @@
 pub mod daemon_ipc;
 
-use daemon_ipc::{resolve_daemon_binary, DaemonRPCResponse, ManagedDaemon};
+use daemon_ipc::{
+    current_platform_name, DaemonBridge, DaemonConnectionInfo, DaemonEventFrame, DaemonEventSink,
+    DaemonInteractionRequestFrame, DaemonLaunchConfig, DaemonRPCResponse,
+};
 use serde::Serialize;
 use serde_json::Value;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::ipc::Channel;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
-use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Emitter, Manager, RunEvent, Runtime, State, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 
 const MAIN_WINDOW_LABEL: &str = "main";
 const SETTINGS_WINDOW_LABEL: &str = "settings";
@@ -14,17 +23,38 @@ const MENU_NEW_SESSION_ID: &str = "new_session";
 const EVENT_SETTINGS_SELECT_TAB: &str = "settings://select-tab";
 const EVENT_UI_SYNC: &str = "rpce://ui-sync";
 const EVENT_MENU_NEW_SESSION: &str = "rpce://menu-new-session";
+const EVENT_DAEMON_EVENT: &str = "daemon://event";
+const EVENT_DAEMON_INTERACTION: &str = "daemon://interaction";
+const OWNED_DAEMON_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct DaemonState {
-    inner: Mutex<Option<ManagedDaemon>>,
+    bridge: Arc<DaemonBridge>,
+    exit_shutdown_started: AtomicBool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct DaemonConnectionInfo {
-    pub connected: bool,
-    pub endpoint: Option<String>,
-    pub build_version: String,
+pub struct WindowChromeInfo {
+    pub os: String,
+    pub titlebar_height: f64,
+    pub leading_inset: f64,
+    pub trailing_inset: f64,
+    pub is_fullscreen: bool,
+    pub uses_overlay_titlebar: bool,
+}
+
+struct TauriEventSink<R: Runtime> {
+    app: AppHandle<R>,
+}
+
+impl<R: Runtime> DaemonEventSink for TauriEventSink<R> {
+    fn emit_event(&self, frame: &DaemonEventFrame) {
+        let _ = self.app.emit(EVENT_DAEMON_EVENT, frame);
+    }
+
+    fn emit_interaction(&self, frame: &DaemonInteractionRequestFrame) {
+        let _ = self.app.emit(EVENT_DAEMON_INTERACTION, frame);
+    }
 }
 
 fn sanitize_settings_tab(tab: Option<&str>) -> Option<String> {
@@ -52,6 +82,31 @@ fn build_settings_url(tab: Option<&str>) -> String {
 
 fn should_shutdown_daemon_on_window_destroy(label: &str) -> bool {
     label == MAIN_WINDOW_LABEL
+}
+
+fn should_gracefully_shutdown_on_exit(is_owned_daemon: bool, background_daemon_mode: bool) -> bool {
+    is_owned_daemon && !background_daemon_mode
+}
+
+fn compute_window_chrome_info(os: &str, is_fullscreen: bool) -> WindowChromeInfo {
+    let uses_overlay = os == "macos";
+    let leading_inset = if uses_overlay {
+        if is_fullscreen {
+            12.0
+        } else {
+            76.0
+        }
+    } else {
+        12.0
+    };
+    WindowChromeInfo {
+        os: os.to_string(),
+        titlebar_height: 38.0,
+        leading_inset,
+        trailing_inset: 12.0,
+        is_fullscreen,
+        uses_overlay_titlebar: uses_overlay,
+    }
 }
 
 fn open_or_focus_settings_window<R: Runtime>(
@@ -163,77 +218,58 @@ fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     }
 }
 
-fn ensure_daemon(state: &State<'_, DaemonState>) -> Result<(), String> {
-    let mut guard = state
-        .inner
-        .lock()
-        .map_err(|_| "Daemon state lock poisoned".to_string())?;
-    if guard.is_some() {
-        return Ok(());
-    }
-    let build_version = env!("CARGO_PKG_VERSION").to_string();
-
-    if let (Ok(endpoint), Ok(token)) = (
-        std::env::var("RPCE_DAEMON_ENDPOINT"),
-        std::env::var("RPCE_DAEMON_TOKEN"),
-    ) {
-        *guard = Some(ManagedDaemon::connect_external(
-            endpoint,
-            token,
-            build_version,
-        ));
-        return Ok(());
-    }
-
-    let binary = resolve_daemon_binary().ok_or_else(|| {
-        "repoprompt-mcp daemon binary not found. Set RPCE_DAEMON_BIN or build repoprompt-mcp."
-            .to_string()
-    })?;
-    let runtime_dir = std::env::temp_dir().join(format!("rpce-desktop-{}", std::process::id()));
-    std::fs::create_dir_all(&runtime_dir)
-        .map_err(|e| format!("Failed creating desktop daemon runtime dir: {e}"))?;
-    let endpoint = if cfg!(windows) {
-        format!(r"\\.\pipe\repoprompt-ce-desktop-{}", std::process::id())
-    } else {
-        runtime_dir
-            .join("daemon.sock")
-            .to_string_lossy()
-            .to_string()
-    };
-    let token_file = runtime_dir.join("daemon.token");
-    let daemon = ManagedDaemon::spawn(&binary, &endpoint, &token_file, &build_version)?;
-    *guard = Some(daemon);
-    Ok(())
-}
-
 #[tauri::command]
 fn daemon_connection_info(state: State<'_, DaemonState>) -> Result<DaemonConnectionInfo, String> {
-    let guard = state
-        .inner
-        .lock()
-        .map_err(|_| "Daemon state lock poisoned".to_string())?;
-    Ok(DaemonConnectionInfo {
-        connected: guard.is_some(),
-        endpoint: guard.as_ref().map(|d| d.endpoint.clone()),
-        build_version: env!("CARGO_PKG_VERSION").to_string(),
-    })
+    Ok(state.bridge.connection_info())
 }
 
 #[tauri::command]
-fn daemon_rpc(
+async fn daemon_rpc(
     state: State<'_, DaemonState>,
     method: String,
     params: Option<Value>,
 ) -> Result<DaemonRPCResponse, String> {
-    ensure_daemon(&state)?;
-    let guard = state
-        .inner
-        .lock()
-        .map_err(|_| "Daemon state lock poisoned".to_string())?;
-    let daemon = guard
-        .as_ref()
-        .ok_or_else(|| "Daemon not connected".to_string())?;
-    daemon.call(&method, params)
+    state.bridge.call(&method, params).await
+}
+
+#[tauri::command]
+async fn daemon_respond_interaction(
+    state: State<'_, DaemonState>,
+    interaction_id: String,
+    decision: Value,
+) -> Result<(), String> {
+    state
+        .bridge
+        .respond_interaction(interaction_id, decision)
+        .await
+}
+
+#[tauri::command]
+async fn daemon_subscribe_events(
+    state: State<'_, DaemonState>,
+    channel: Channel<Value>,
+    last_seen_seq: Option<u64>,
+) -> Result<(), String> {
+    let mut rx = state.bridge.subscribe_channel(last_seen_seq).await?;
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            if let Ok(value) = serde_json::to_value(&event) {
+                if channel.send(value).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn window_platform_chrome_info(window: WebviewWindow) -> Result<WindowChromeInfo, String> {
+    let is_fullscreen = window.is_fullscreen().unwrap_or(false);
+    Ok(compute_window_chrome_info(
+        current_platform_name(),
+        is_fullscreen,
+    ))
 }
 
 #[tauri::command]
@@ -249,15 +285,26 @@ fn broadcast_ui_sync(app: AppHandle, payload: Value) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .manage(DaemonState {
-            inner: Mutex::new(None),
-        })
         .setup(|app| {
             let menu = build_app_menu(app.handle())?;
             app.set_menu(menu)?;
+
+            let sink = Arc::new(TauriEventSink {
+                app: app.handle().clone(),
+            });
+            let bridge = DaemonBridge::new(
+                DaemonLaunchConfig::Auto {
+                    build_version: env!("CARGO_PKG_VERSION").to_string(),
+                },
+                sink,
+            );
+            app.manage(DaemonState {
+                bridge,
+                exit_shutdown_started: AtomicBool::new(false),
+            });
             Ok(())
         })
         .on_menu_event(|app, event| {
@@ -270,35 +317,58 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             daemon_connection_info,
             daemon_rpc,
+            daemon_respond_interaction,
+            daemon_subscribe_events,
+            window_platform_chrome_info,
             open_settings_window,
             broadcast_ui_sync
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
+                // Closing the dedicated Settings window must NEVER close the main window or shut down the daemon.
+                // Closing the main window closes the Settings window; owned-daemon graceful shutdown runs cleanly in RunEvent::ExitRequested.
                 if should_shutdown_daemon_on_window_destroy(window.label()) {
                     if let Some(settings_win) =
                         window.app_handle().get_webview_window(SETTINGS_WINDOW_LABEL)
                     {
                         let _ = settings_win.close();
                     }
-                    if let Some(state) = window.try_state::<DaemonState>() {
-                        if let Ok(mut guard) = state.inner.lock() {
-                            if let Some(mut daemon) = guard.take() {
-                                daemon.shutdown();
-                            }
-                        }
-                    }
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running RepoPrompt CE Desktop");
+        .build(tauri::generate_context!())
+        .expect("error while building RepoPrompt CE Desktop");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::ExitRequested { api, .. } = event {
+            if let Some(state) = app_handle.try_state::<DaemonState>() {
+                let should_shutdown = should_gracefully_shutdown_on_exit(
+                    state.bridge.is_owned(),
+                    state.bridge.background_daemon_mode(),
+                );
+                if should_shutdown
+                    && !state
+                        .exit_shutdown_started
+                        .swap(true, Ordering::AcqRel)
+                {
+                    api.prevent_exit();
+                    let bridge = state.bridge.clone();
+                    let handle = app_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        bridge.shutdown(OWNED_DAEMON_SHUTDOWN_TIMEOUT).await;
+                        handle.exit(0);
+                    });
+                }
+            }
+        }
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        build_settings_url, sanitize_settings_tab, should_shutdown_daemon_on_window_destroy,
+        build_settings_url, compute_window_chrome_info, sanitize_settings_tab,
+        should_gracefully_shutdown_on_exit, should_shutdown_daemon_on_window_destroy,
     };
 
     #[test]
@@ -325,5 +395,29 @@ mod tests {
         assert!(should_shutdown_daemon_on_window_destroy("main"));
         assert!(!should_shutdown_daemon_on_window_destroy("settings"));
         assert!(!should_shutdown_daemon_on_window_destroy("other"));
+    }
+
+    #[test]
+    fn exit_shutdown_policy_only_stops_owned_non_background_daemon() {
+        assert!(should_gracefully_shutdown_on_exit(true, false));
+        assert!(!should_gracefully_shutdown_on_exit(true, true));
+        assert!(!should_gracefully_shutdown_on_exit(false, false));
+        assert!(!should_gracefully_shutdown_on_exit(false, true));
+    }
+
+    #[test]
+    fn computes_platform_chrome_insets_for_windowed_and_fullscreen() {
+        let mac_windowed = compute_window_chrome_info("macos", false);
+        assert_eq!(mac_windowed.titlebar_height, 38.0);
+        assert_eq!(mac_windowed.leading_inset, 76.0);
+        assert!(mac_windowed.uses_overlay_titlebar);
+
+        let mac_fs = compute_window_chrome_info("macos", true);
+        assert_eq!(mac_fs.leading_inset, 12.0);
+        assert!(mac_fs.is_fullscreen);
+
+        let linux = compute_window_chrome_info("linux", false);
+        assert_eq!(linux.leading_inset, 12.0);
+        assert!(!linux.uses_overlay_titlebar);
     }
 }

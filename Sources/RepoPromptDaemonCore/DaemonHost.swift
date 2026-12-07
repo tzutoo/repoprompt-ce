@@ -16,6 +16,10 @@ public struct DaemonHostConfiguration: Sendable {
     public let buildVersion: String
     public let drainTimeout: Duration
     public let walCheckpointHandler: (@Sendable () async -> Bool)?
+    public let maxInFlightOrdinaryRPCs: Int
+    public let eventRingCapacity: Int
+    public let subscriberQueueCapacity: Int
+    package let rpcInterceptor: (@Sendable (DaemonRPCRequest) async -> Void)?
 
     public init(
         endpoint: PlatformIPCEndpoint,
@@ -24,7 +28,10 @@ public struct DaemonHostConfiguration: Sendable {
         profile: String = "default",
         buildVersion: String = "0.0.0-dev",
         drainTimeout: Duration = .seconds(5),
-        walCheckpointHandler: (@Sendable () async -> Bool)? = nil
+        walCheckpointHandler: (@Sendable () async -> Bool)? = nil,
+        maxInFlightOrdinaryRPCs: Int = DaemonProtocolConstants.defaultMaxInFlightOrdinaryRPCs,
+        eventRingCapacity: Int = DaemonProtocolConstants.defaultEventRingCapacity,
+        subscriberQueueCapacity: Int = DaemonProtocolConstants.defaultSubscriberQueueCapacity
     ) {
         self.endpoint = endpoint
         self.tokenFileURL = tokenFileURL
@@ -33,6 +40,81 @@ public struct DaemonHostConfiguration: Sendable {
         self.buildVersion = buildVersion
         self.drainTimeout = drainTimeout
         self.walCheckpointHandler = walCheckpointHandler
+        self.maxInFlightOrdinaryRPCs = max(1, maxInFlightOrdinaryRPCs)
+        self.eventRingCapacity = max(1, eventRingCapacity)
+        self.subscriberQueueCapacity = max(1, subscriberQueueCapacity)
+        rpcInterceptor = nil
+    }
+
+    package init(
+        endpoint: PlatformIPCEndpoint,
+        tokenFileURL: URL,
+        token: DaemonLaunchToken,
+        profile: String = "default",
+        buildVersion: String = "0.0.0-dev",
+        drainTimeout: Duration = .seconds(5),
+        walCheckpointHandler: (@Sendable () async -> Bool)? = nil,
+        maxInFlightOrdinaryRPCs: Int = DaemonProtocolConstants.defaultMaxInFlightOrdinaryRPCs,
+        eventRingCapacity: Int = DaemonProtocolConstants.defaultEventRingCapacity,
+        subscriberQueueCapacity: Int = DaemonProtocolConstants.defaultSubscriberQueueCapacity,
+        rpcInterceptor: (@Sendable (DaemonRPCRequest) async -> Void)?
+    ) {
+        self.endpoint = endpoint
+        self.tokenFileURL = tokenFileURL
+        self.token = token
+        self.profile = profile
+        self.buildVersion = buildVersion
+        self.drainTimeout = drainTimeout
+        self.walCheckpointHandler = walCheckpointHandler
+        self.maxInFlightOrdinaryRPCs = max(1, maxInFlightOrdinaryRPCs)
+        self.eventRingCapacity = max(1, eventRingCapacity)
+        self.subscriberQueueCapacity = max(1, subscriberQueueCapacity)
+        self.rpcInterceptor = rpcInterceptor
+    }
+}
+
+private actor DaemonConnectionState {
+    let connectionID: UUID
+    private(set) var authenticatedConnectionID: UUID?
+    private(set) var effectiveProtocolVersion: Int = 1
+    private(set) var clientId: String?
+    private(set) var inFlightOrdinaryRPCs: Int = 0
+    private var activeTasks: [UUID: Task<Void, Never>] = [:]
+
+    init(connectionID: UUID) {
+        self.connectionID = connectionID
+    }
+
+    func markAuthenticated(protocolVersion: Int, clientId: String?) {
+        authenticatedConnectionID = connectionID
+        effectiveProtocolVersion = protocolVersion
+        self.clientId = clientId
+    }
+
+    func tryAcquireOrdinaryRPCSlot(limit: Int) -> Bool {
+        guard inFlightOrdinaryRPCs < limit else { return false }
+        inFlightOrdinaryRPCs += 1
+        return true
+    }
+
+    func releaseOrdinaryRPCSlot() {
+        inFlightOrdinaryRPCs = max(0, inFlightOrdinaryRPCs - 1)
+    }
+
+    func trackTask(id: UUID, task: Task<Void, Never>) {
+        activeTasks[id] = task
+    }
+
+    func finishTask(id: UUID) {
+        activeTasks.removeValue(forKey: id)
+    }
+
+    func cancelAllTasks() {
+        let tasks = Array(activeTasks.values)
+        activeTasks.removeAll()
+        for task in tasks {
+            task.cancel()
+        }
     }
 }
 
@@ -60,6 +142,8 @@ public actor RepoPromptDaemonHost {
     }
 
     public let configuration: DaemonHostConfiguration
+    public let eventHub: DaemonEventHub
+    public let interactionCoordinator: DaemonInteractionCoordinator
     private let logger: Logger
     private let server: NativePlatformIPCServer
     private let tokenStore: DaemonTokenFileStore
@@ -85,10 +169,60 @@ public actor RepoPromptDaemonHost {
         self.configuration = configuration
         self.providerCatalog = providerCatalog
         self.logger = logger
+        eventHub = DaemonEventHub(
+            ringCapacity: configuration.eventRingCapacity,
+            subscriberQueueCapacity: configuration.subscriberQueueCapacity
+        )
+        interactionCoordinator = DaemonInteractionCoordinator()
         server = NativePlatformIPCServer(endpoint: configuration.endpoint)
         tokenStore = DaemonTokenFileStore(
             tokenFileURL: configuration.tokenFileURL,
             token: configuration.token
+        )
+    }
+
+    @discardableResult
+    public func publishEvent(
+        topic: String,
+        sessionId: String? = nil,
+        workspaceId: String? = nil,
+        payload: DaemonJSONValue
+    ) async -> DaemonEventFrame {
+        await eventHub.publish(
+            topic: topic,
+            sessionId: sessionId,
+            workspaceId: workspaceId,
+            payload: payload
+        )
+    }
+
+    public func emitInteractionRequest(
+        interactionId: String = UUID().uuidString,
+        kind: String,
+        sessionId: String? = nil,
+        timeoutSeconds: Double = 60,
+        payload: DaemonJSONValue
+    ) async -> DaemonInteractionResolution {
+        await interactionCoordinator.requestInteraction(
+            interactionId: interactionId,
+            kind: kind,
+            sessionId: sessionId,
+            timeoutSeconds: timeoutSeconds,
+            payload: payload,
+            eventHub: eventHub
+        )
+    }
+
+    public func resolveInteractionResponse(
+        interactionId: String,
+        decision: DaemonJSONValue,
+        responderConnectionID: UUID
+    ) async -> DaemonInteractionResponseAck {
+        await interactionCoordinator.resolve(
+            interactionId: interactionId,
+            decision: decision,
+            responderConnectionID: responderConnectionID,
+            eventHub: eventHub
         )
     }
 
@@ -109,7 +243,7 @@ public actor RepoPromptDaemonHost {
         try tokenStore.write()
         do {
             try server.start { [weak self] stream in
-                await self?.handleConnection(stream)
+                await self?.runConnectionLoop(stream)
             }
             isStarted = true
             isStopping = false
@@ -144,6 +278,9 @@ public actor RepoPromptDaemonHost {
             true
         }
 
+        await interactionCoordinator.cancelAll(reason: "daemon_shutdown", eventHub: eventHub)
+        await eventHub.unsubscribeAll()
+
         for stream in activeStreams.values {
             stream.shutdownAndClose()
         }
@@ -163,17 +300,90 @@ public actor RepoPromptDaemonHost {
         return walOK
     }
 
-    private func handleConnection(_ stream: any PlatformIPCStream) async {
-        let connectionID = UUID()
+    private func registerConnection(connectionID: UUID, stream: any PlatformIPCStream) {
         activeStreams[connectionID] = stream
+    }
+
+    private func handleConnectionClosed(connectionID: UUID) async {
+        activeStreams.removeValue(forKey: connectionID)
+        await eventHub.unsubscribe(subscriberID: connectionID)
+        let remaining = await eventHub.subscriberCount
+        await interactionCoordinator.handleSubscriberCountChanged(
+            activeSubscribers: remaining,
+            eventHub: eventHub
+        )
+    }
+
+    private func isHostStopping() -> Bool {
+        isStopping
+    }
+
+    private func buildHelloResponse(negotiatedProtocolVersion: Int) -> DaemonHelloResponse {
+        DaemonHelloResponse(
+            protocolVersion: negotiatedProtocolVersion,
+            daemonBuildVersion: configuration.buildVersion,
+            pid: ProcessInfo.processInfo.processIdentifier,
+            profile: configuration.profile,
+            platform: Self.currentPlatformIdentifier(),
+            activeRunCount: activeRunIDs.count,
+            capabilities: [
+                "daemon.hello",
+                "daemon.ping",
+                "daemon.status",
+                "daemon.restart_for_upgrade",
+                "events.subscribe",
+                "interaction_response",
+                "providers.status",
+                "workspace.list",
+                "workspace.open",
+                "workspace.tree",
+                "workspace.search",
+                "workspace.read_file",
+                "selection.get",
+                "selection.set",
+                "prompt.get",
+                "prompt.set",
+                "prompt.export",
+                "vcs.status",
+                "agent.list_sessions",
+                "agent.create_session",
+                "agent.get_session",
+                "agent.send_message",
+                "agent.stop_session",
+                "overseer.list_links",
+                "overseer.create_link",
+                "overseer.revoke_link",
+                "settings.get",
+                "settings.update",
+                "credentials.status",
+                "credentials.set",
+                "credentials.delete"
+            ],
+            providers: providerCatalog.currentSnapshot(),
+            daemonInstanceId: eventHub.daemonInstanceId
+        )
+    }
+
+    private nonisolated func runConnectionLoop(_ stream: any PlatformIPCStream) async {
+        let connectionID = UUID()
+        let connState = DaemonConnectionState(connectionID: connectionID)
+        await registerConnection(connectionID: connectionID, stream: stream)
         defer {
-            activeStreams.removeValue(forKey: connectionID)
             stream.shutdownAndClose()
+            Task {
+                await connState.cancelAllTasks()
+                await self.handleConnectionClosed(connectionID: connectionID)
+            }
         }
 
         var buffer = Data()
         let newline: UInt8 = 0x0A
-        while !Task.isCancelled, !isStopping {
+        var shouldCloseConnection = false
+
+        while !Task.isCancelled, !shouldCloseConnection {
+            if await isHostStopping() {
+                break
+            }
             let chunk: Data
             do {
                 chunk = try await stream.readChunk(maxBytes: 65536)
@@ -190,7 +400,7 @@ public actor RepoPromptDaemonHost {
                     code: "frame_too_large",
                     message: "Request exceeded maximum frame size."
                 )
-                try? await writeResponse(resp, to: stream)
+                try? await Self.writeWireFrame(.response(resp), to: stream)
                 break
             }
 
@@ -199,96 +409,294 @@ public actor RepoPromptDaemonHost {
                 buffer.removeSubrange(...newlineIndex)
                 if lineData.isEmpty { continue }
 
-                let (response, shouldShutdownAfterReply) = await processLine(lineData)
-                try? await writeResponse(response, to: stream)
-                if shouldShutdownAfterReply {
-                    Task { await self.shutdown(checkpointWAL: true) }
-                    return
+                shouldCloseConnection = await processInboundLine(
+                    lineData,
+                    stream: stream,
+                    connState: connState
+                )
+                if shouldCloseConnection {
+                    break
                 }
             }
         }
     }
 
-    private func writeResponse(_ response: DaemonRPCResponse, to stream: any PlatformIPCStream) async throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        var data = try encoder.encode(response)
-        data.append(0x0A)
-        try await stream.writeAll(data)
-    }
-
-    private func processLine(_ lineData: Data) async -> (DaemonRPCResponse, Bool) {
-        let request: DaemonRPCRequest
+    private nonisolated func processInboundLine(
+        _ lineData: Data,
+        stream: any PlatformIPCStream,
+        connState: DaemonConnectionState
+    ) async -> Bool {
+        let frame: DaemonWireFrame
         do {
-            request = try JSONDecoder().decode(DaemonRPCRequest.self, from: lineData)
+            frame = try JSONDecoder().decode(DaemonWireFrame.self, from: lineData)
         } catch {
-            return (
-                DaemonRPCResponse.failure(
-                    id: "decode",
-                    code: "invalid_json",
-                    message: "Malformed JSON-RPC request: \(error.localizedDescription)"
-                ),
-                false
+            let resp = DaemonRPCResponse.failure(
+                id: "decode",
+                code: "invalid_json",
+                message: "Malformed JSON-RPC frame: \(error.localizedDescription)"
             )
+            try? await Self.writeWireFrame(.response(resp), to: stream)
+            return false
         }
 
-        guard configuration.token.matches(request.token) else {
-            return (
-                DaemonRPCResponse.failure(
+        switch frame {
+        case let .interactionResponse(interactionResp):
+            // Fast path: never blocked by ordinary RPC concurrency cap; strictly fail-closed on auth.
+            guard let authID = await connState.authenticatedConnectionID else {
+                let resp = DaemonRPCResponse.failure(
+                    id: interactionResp.interactionId,
+                    code: "unauthorized",
+                    message: "Connection must authenticate via daemon.hello before sending interaction_response."
+                )
+                try? await Self.writeWireFrame(.response(resp), to: stream)
+                return true
+            }
+            let taskID = UUID()
+            let task = Task {
+                defer {
+                    Task { await connState.finishTask(id: taskID) }
+                }
+                _ = await self.interactionCoordinator.resolve(
+                    interactionId: interactionResp.interactionId,
+                    decision: interactionResp.decision,
+                    responderConnectionID: authID,
+                    eventHub: self.eventHub
+                )
+            }
+            await connState.trackTask(id: taskID, task: task)
+            return false
+
+        case let .request(request):
+            return await handleRequestFrame(request, stream: stream, connState: connState)
+
+        case .response, .event, .interactionRequest:
+            let resp = DaemonRPCResponse.failure(
+                id: "frame",
+                code: "invalid_frame",
+                message: "Unexpected client frame type."
+            )
+            try? await Self.writeWireFrame(.response(resp), to: stream)
+            return false
+        }
+    }
+
+    private nonisolated func handleRequestFrame(
+        _ request: DaemonRPCRequest,
+        stream: any PlatformIPCStream,
+        connState: DaemonConnectionState
+    ) async -> Bool {
+        // 1. daemon.hello negotiates protocol version and establishes authenticatedConnectionID.
+        if request.method == "daemon.hello" {
+            guard configuration.token.matches(request.token) else {
+                let resp = DaemonRPCResponse.failure(
                     id: request.id,
                     code: "unauthorized",
                     message: "Missing or invalid daemon session bearer token."
-                ),
-                false
-            )
+                )
+                try? await Self.writeWireFrame(.response(resp), to: stream)
+                return true
+            }
+
+            let requestedVersion = request.params?["clientProtocolVersion"]?.intValue ?? 1
+            guard requestedVersion >= DaemonProtocolConstants.minimumCompatibleProtocolVersion else {
+                let resp = DaemonRPCResponse.failure(
+                    id: request.id,
+                    code: "incompatible_protocol",
+                    message: "Unsupported client protocol version \(requestedVersion)."
+                )
+                try? await Self.writeWireFrame(.response(resp), to: stream)
+                return true
+            }
+            let negotiatedVersion = min(requestedVersion, DaemonProtocolConstants.protocolVersion)
+            let clientId = request.params?["clientId"]?.stringValue
+            await connState.markAuthenticated(protocolVersion: negotiatedVersion, clientId: clientId)
+
+            let hello = await buildHelloResponse(negotiatedProtocolVersion: negotiatedVersion)
+            do {
+                let value = try DaemonJSONValue.fromEncodable(hello)
+                try? await Self.writeWireFrame(.response(.success(id: request.id, result: value)), to: stream)
+            } catch {
+                let resp = DaemonRPCResponse.failure(id: request.id, code: "encode_failed", message: error.localizedDescription)
+                try? await Self.writeWireFrame(.response(resp), to: stream)
+            }
+            return false
         }
 
-        return await dispatch(request)
+        // 2. events.subscribe strictly requires an authenticated connection (fail-closed).
+        if request.method == "events.subscribe" {
+            guard let authID = await connState.authenticatedConnectionID else {
+                let resp = DaemonRPCResponse.failure(
+                    id: request.id,
+                    code: "unauthorized",
+                    message: "Connection must authenticate via daemon.hello before subscribing to events."
+                )
+                try? await Self.writeWireFrame(.response(resp), to: stream)
+                return false
+            }
+
+            let lastSeenSeq: UInt64? = if let rawSeq = request.params?["lastSeenSeq"]?.intValue, rawSeq >= 0 {
+                UInt64(rawSeq)
+            } else {
+                nil
+            }
+            let topics = request.params?["topics"]?.arrayValue?.compactMap(\.stringValue)
+            let expectedInstanceId = request.params?["daemonInstanceId"]?.stringValue
+
+            let subscribeResponse = await eventHub.subscribe(
+                subscriberID: authID,
+                lastSeenSeq: lastSeenSeq,
+                expectedDaemonInstanceId: expectedInstanceId,
+                topics: topics,
+                startImmediately: false,
+                sendFrame: { frame in
+                    try await Self.writeWireFrame(frame, to: stream)
+                },
+                onDisconnect: { [weak self] disconnectedID in
+                    guard let self else { return }
+                    let remaining = await eventHub.subscriberCount
+                    await interactionCoordinator.handleSubscriberCountChanged(
+                        activeSubscribers: remaining,
+                        eventHub: eventHub
+                    )
+                    _ = disconnectedID
+                }
+            )
+            do {
+                let value = try DaemonJSONValue.fromEncodable(subscribeResponse)
+                try? await Self.writeWireFrame(.response(.success(id: request.id, result: value)), to: stream)
+            } catch {
+                let resp = DaemonRPCResponse.failure(id: request.id, code: "encode_failed", message: error.localizedDescription)
+                try? await Self.writeWireFrame(.response(resp), to: stream)
+            }
+            await eventHub.beginDrain(subscriberID: authID)
+            return false
+        }
+
+        // 3. interaction_response RPC (fast path, bypasses 32 ordinary RPC cap, strictly fail-closed on auth).
+        if request.method == "interaction_response" {
+            guard let authID = await connState.authenticatedConnectionID else {
+                let resp = DaemonRPCResponse.failure(
+                    id: request.id,
+                    code: "unauthorized",
+                    message: "Connection must authenticate via daemon.hello before sending interaction_response."
+                )
+                try? await Self.writeWireFrame(.response(resp), to: stream)
+                return false
+            }
+            guard let interactionId = request.params?["interactionId"]?.stringValue, !interactionId.isEmpty else {
+                let resp = DaemonRPCResponse.failure(
+                    id: request.id,
+                    code: "invalid_params",
+                    message: "Missing 'interactionId' parameter."
+                )
+                try? await Self.writeWireFrame(.response(resp), to: stream)
+                return false
+            }
+            let decision = request.params?["decision"] ?? .null
+            let taskID = UUID()
+            let task = Task {
+                defer {
+                    Task { await connState.finishTask(id: taskID) }
+                }
+                let ack = await self.interactionCoordinator.resolve(
+                    interactionId: interactionId,
+                    decision: decision,
+                    responderConnectionID: authID,
+                    eventHub: self.eventHub
+                )
+                let encoded = (try? DaemonJSONValue.fromEncodable(ack)) ?? .null
+                try? await Self.writeWireFrame(.response(.success(id: request.id, result: encoded)), to: stream)
+            }
+            await connState.trackTask(id: taskID, task: task)
+            return false
+        }
+
+        // 4. Verify authentication: authenticatedConnectionID OR valid per-request token (v1 CLI compatibility).
+        let isAuthenticated = await connState.authenticatedConnectionID != nil
+        guard isAuthenticated || configuration.token.matches(request.token) else {
+            let resp = DaemonRPCResponse.failure(
+                id: request.id,
+                code: "unauthorized",
+                message: "Missing or invalid daemon session bearer token."
+            )
+            try? await Self.writeWireFrame(.response(resp), to: stream)
+            return false
+        }
+
+        // 5. agent.stop_session fast path (never starved by 32 ordinary RPC cap).
+        if request.method == "agent.stop_session" {
+            let taskID = UUID()
+            let task = Task {
+                defer {
+                    Task { await connState.finishTask(id: taskID) }
+                }
+                if let sessionId = request.params?["sessionId"]?.stringValue {
+                    await self.interactionCoordinator.cancelInteractions(
+                        forSessionID: sessionId,
+                        reason: "session_stopped",
+                        eventHub: self.eventHub
+                    )
+                }
+                let (response, _) = await self.dispatch(request)
+                try? await Self.writeWireFrame(.response(response), to: stream)
+            }
+            await connState.trackTask(id: taskID, task: task)
+            return false
+        }
+
+        // 6. Ordinary RPCs: bounded per-connection concurrency (default 32).
+        guard await connState.tryAcquireOrdinaryRPCSlot(limit: configuration.maxInFlightOrdinaryRPCs) else {
+            let resp = DaemonRPCResponse.failure(
+                id: request.id,
+                code: "rate_limited",
+                message: "Too many concurrent in-flight RPC requests (limit: \(configuration.maxInFlightOrdinaryRPCs))."
+            )
+            try? await Self.writeWireFrame(.response(resp), to: stream)
+            return false
+        }
+
+        let taskID = UUID()
+        let interceptor = configuration.rpcInterceptor
+        let task = Task {
+            defer {
+                Task {
+                    await connState.releaseOrdinaryRPCSlot()
+                    await connState.finishTask(id: taskID)
+                }
+            }
+            if let interceptor {
+                await interceptor(request)
+            }
+            let (response, shouldShutdownAfterReply) = await self.dispatch(request)
+            try? await Self.writeWireFrame(.response(response), to: stream)
+            if shouldShutdownAfterReply {
+                Task { await self.shutdown(checkpointWAL: true) }
+            }
+        }
+        await connState.trackTask(id: taskID, task: task)
+        return false
+    }
+
+    private nonisolated static func writeWireFrame(
+        _ frame: DaemonWireFrame,
+        to stream: any PlatformIPCStream
+    ) async throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var data = try encoder.encode(frame)
+        data.append(0x0A)
+        try await stream.writeAll(data)
     }
 
     private func dispatch(_ request: DaemonRPCRequest) async -> (DaemonRPCResponse, Bool) {
         switch request.method {
         case "daemon.hello":
-            let hello = DaemonHelloResponse(
-                protocolVersion: DaemonProtocolConstants.protocolVersion,
-                daemonBuildVersion: configuration.buildVersion,
-                pid: ProcessInfo.processInfo.processIdentifier,
-                profile: configuration.profile,
-                platform: Self.currentPlatformIdentifier(),
-                activeRunCount: activeRunIDs.count,
-                capabilities: [
-                    "daemon.hello",
-                    "daemon.ping",
-                    "daemon.status",
-                    "daemon.restart_for_upgrade",
-                    "providers.status",
-                    "workspace.list",
-                    "workspace.open",
-                    "workspace.tree",
-                    "workspace.search",
-                    "workspace.read_file",
-                    "selection.get",
-                    "selection.set",
-                    "prompt.get",
-                    "prompt.set",
-                    "prompt.export",
-                    "vcs.status",
-                    "agent.list_sessions",
-                    "agent.create_session",
-                    "agent.get_session",
-                    "agent.send_message",
-                    "agent.stop_session",
-                    "overseer.list_links",
-                    "overseer.create_link",
-                    "overseer.revoke_link",
-                    "settings.get",
-                    "settings.update",
-                    "credentials.status",
-                    "credentials.set",
-                    "credentials.delete"
-                ],
-                providers: providerCatalog.currentSnapshot()
+            let requestedVersion = request.params?["clientProtocolVersion"]?.intValue ?? 1
+            let negotiatedVersion = min(
+                max(requestedVersion, DaemonProtocolConstants.minimumCompatibleProtocolVersion),
+                DaemonProtocolConstants.protocolVersion
             )
+            let hello = buildHelloResponse(negotiatedProtocolVersion: negotiatedVersion)
             do {
                 let value = try DaemonJSONValue.fromEncodable(hello)
                 return (.success(id: request.id, result: value), false)
@@ -392,6 +800,7 @@ public actor RepoPromptDaemonHost {
                 promptLength: state.promptText.count
             )
             let encoded = (try? DaemonJSONValue.fromEncodable(summary)) ?? .null
+            _ = await eventHub.publish(topic: "workspace.fs", workspaceId: state.id, payload: encoded)
             return (.success(id: request.id, result: encoded), false)
 
         case "workspace.list":
@@ -475,7 +884,9 @@ public actor RepoPromptDaemonHost {
             let paths = request.params?["paths"]?.arrayValue?.compactMap(\.stringValue) ?? []
             ws.selectedPaths = paths
             workspaces[id] = ws
-            return (.success(id: request.id, result: .object(["paths": .array(paths.map(DaemonJSONValue.string))])), false)
+            let result = DaemonJSONValue.object(["paths": .array(paths.map(DaemonJSONValue.string))])
+            _ = await eventHub.publish(topic: "workspace.selection", workspaceId: id, payload: result)
+            return (.success(id: request.id, result: result), false)
 
         case "prompt.get":
             guard let id = resolvedWorkspaceID(from: request.params), let ws = workspaces[id] else {
@@ -489,7 +900,13 @@ public actor RepoPromptDaemonHost {
             }
             ws.promptText = request.params?["text"]?.stringValue ?? ""
             workspaces[id] = ws
-            return (.success(id: request.id, result: .object(["text": .string(ws.promptText)])), false)
+            let result = DaemonJSONValue.object(["text": .string(ws.promptText)])
+            _ = await eventHub.publish(
+                topic: "workspace.selection",
+                workspaceId: id,
+                payload: .object(["promptLength": .int(ws.promptText.count)])
+            )
+            return (.success(id: request.id, result: result), false)
 
         case "prompt.export":
             guard let id = resolvedWorkspaceID(from: request.params), let ws = workspaces[id] else {
@@ -534,6 +951,12 @@ public actor RepoPromptDaemonHost {
             let detail = DaemonAgentSessionDetail(summary: summary, messages: [])
             agentSessions[id] = detail
             let encoded = (try? DaemonJSONValue.fromEncodable(detail)) ?? .null
+            _ = await eventHub.publish(
+                topic: "agent.state",
+                sessionId: id,
+                workspaceId: workspaceId,
+                payload: encoded
+            )
             return (.success(id: request.id, result: encoded), false)
 
         case "agent.get_session":
@@ -590,6 +1013,21 @@ public actor RepoPromptDaemonHost {
             let updated = DaemonAgentSessionDetail(summary: updatedSummary, messages: messages)
             agentSessions[sessionId] = updated
             let encoded = (try? DaemonJSONValue.fromEncodable(updated)) ?? .null
+            _ = await eventHub.publish(
+                topic: "agent.delta",
+                sessionId: sessionId,
+                workspaceId: existing.summary.workspaceId,
+                payload: .object([
+                    "role": .string("assistant"),
+                    "text": .string(replyText)
+                ])
+            )
+            _ = await eventHub.publish(
+                topic: "agent.state",
+                sessionId: sessionId,
+                workspaceId: existing.summary.workspaceId,
+                payload: encoded
+            )
             return (.success(id: request.id, result: encoded), false)
 
         case "agent.stop_session":
@@ -610,6 +1048,12 @@ public actor RepoPromptDaemonHost {
             let updated = DaemonAgentSessionDetail(summary: updatedSummary, messages: existing.messages)
             agentSessions[sessionId] = updated
             let encoded = (try? DaemonJSONValue.fromEncodable(updated)) ?? .null
+            _ = await eventHub.publish(
+                topic: "agent.state",
+                sessionId: sessionId,
+                workspaceId: existing.summary.workspaceId,
+                payload: encoded
+            )
             return (.success(id: request.id, result: encoded), false)
 
         case "overseer.list_links":
@@ -635,6 +1079,7 @@ public actor RepoPromptDaemonHost {
             )
             overseerLinks[id] = link
             let encoded = (try? DaemonJSONValue.fromEncodable(link)) ?? .null
+            _ = await eventHub.publish(topic: "overseer.event", sessionId: overseerId, payload: encoded)
             return (.success(id: request.id, result: encoded), false)
 
         case "overseer.revoke_link":
@@ -651,10 +1096,12 @@ public actor RepoPromptDaemonHost {
             )
             overseerLinks[linkId] = revoked
             let encoded = (try? DaemonJSONValue.fromEncodable(revoked)) ?? .null
+            _ = await eventHub.publish(topic: "overseer.event", sessionId: revoked.overseerSessionId, payload: encoded)
             return (.success(id: request.id, result: encoded), false)
 
         case "settings.get":
             let encoded = (try? DaemonJSONValue.fromEncodable(settings)) ?? .null
+            _ = await eventHub.publish(topic: "settings.updated", payload: encoded)
             return (.success(id: request.id, result: encoded), false)
 
         case "settings.update":
@@ -667,6 +1114,7 @@ public actor RepoPromptDaemonHost {
                 backgroundDaemonMode: bgMode
             )
             let encoded = (try? DaemonJSONValue.fromEncodable(settings)) ?? .null
+            _ = await eventHub.publish(topic: "settings.updated", payload: encoded)
             return (.success(id: request.id, result: encoded), false)
 
         case "credentials.status":
@@ -685,6 +1133,7 @@ public actor RepoPromptDaemonHost {
             runtimeCredentialOverrides[credId] = secret
             let statuses = currentCredentialStatuses()
             let encoded = (try? DaemonJSONValue.fromEncodable(statuses)) ?? .array([])
+            _ = await eventHub.publish(topic: "providers.updated", payload: .object(["credentials": encoded]))
             return (.success(id: request.id, result: .object(["credentials": encoded])), false)
 
         case "credentials.delete":
@@ -696,6 +1145,7 @@ public actor RepoPromptDaemonHost {
             runtimeCredentialOverrides.removeValue(forKey: credId)
             let statuses = currentCredentialStatuses()
             let encoded = (try? DaemonJSONValue.fromEncodable(statuses)) ?? .array([])
+            _ = await eventHub.publish(topic: "providers.updated", payload: .object(["credentials": encoded]))
             return (.success(id: request.id, result: .object(["credentials": encoded])), false)
 
         default:
@@ -758,13 +1208,13 @@ public actor RepoPromptDaemonHost {
 
     private static func currentPlatformIdentifier() -> String {
         #if os(macOS)
-            return "macos"
+            "macos"
         #elseif os(Linux)
-            return "linux"
+            "linux"
         #elseif os(Windows)
-            return "windows"
+            "windows"
         #else
-            return "unknown"
+            "unknown"
         #endif
     }
 
@@ -824,11 +1274,9 @@ public actor RepoPromptDaemonHost {
 
         for entry in tree where !entry.isDirectory {
             if results.count >= maxResults { break }
-            if mode == "path" || mode == "both" {
-                if entry.relativePath.lowercased().contains(lowerQuery) {
-                    results.append(DaemonSearchMatch(relativePath: entry.relativePath, lineNumber: nil, preview: entry.relativePath))
-                    if mode == "path" || results.count >= maxResults { continue }
-                }
+            if mode == "path" || mode == "both", entry.relativePath.lowercased().contains(lowerQuery) {
+                results.append(DaemonSearchMatch(relativePath: entry.relativePath, lineNumber: nil, preview: entry.relativePath))
+                if mode == "path" || results.count >= maxResults { continue }
             }
             if mode == "content" || mode == "both", entry.sizeBytes <= 512 * 1024 {
                 let fileURL = rootURL.appendingPathComponent(entry.relativePath)
@@ -871,8 +1319,7 @@ public actor RepoPromptDaemonHost {
                 ? URL(fileURLWithPath: rawPath).resolvingSymlinksInPath().standardizedFileURL
                 : rootURL.appendingPathComponent(rawPath).resolvingSymlinksInPath().standardizedFileURL
             let rootPrefix = rootURL.path.hasSuffix("/") ? rootURL.path : rootURL.path + "/"
-            guard targetURL.path.hasPrefix(rootPrefix) else { continue }
-            guard let content = try? String(contentsOf: targetURL, encoding: .utf8) else { continue }
+            guard targetURL.path.hasPrefix(rootPrefix), let content = try? String(contentsOf: targetURL, encoding: .utf8) else { continue }
             let rel = String(targetURL.path.dropFirst(rootPrefix.count))
             fileCount += 1
             if format == "markdown" {
@@ -973,10 +1420,15 @@ public enum RepoPromptDaemonClient {
 
     public static func hello(
         endpoint: PlatformIPCEndpoint,
-        token: DaemonLaunchToken
+        token: DaemonLaunchToken,
+        clientProtocolVersion: Int = DaemonProtocolConstants.protocolVersion
     ) async throws -> DaemonHelloResponse {
         let response = try await send(
-            DaemonRPCRequest(method: "daemon.hello", token: token.rawValue),
+            DaemonRPCRequest(
+                method: "daemon.hello",
+                token: token.rawValue,
+                params: ["clientProtocolVersion": .int(clientProtocolVersion)]
+            ),
             to: endpoint
         )
         guard response.ok, let result = response.result else {

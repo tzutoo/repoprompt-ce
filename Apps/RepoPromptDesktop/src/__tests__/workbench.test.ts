@@ -166,7 +166,7 @@ describe('RepoPromptDesktop Context Workbench', () => {
     ).toEqual({ kind: 'deferUpgradeActiveRuns', activeRunCount: 2 });
     expect(evaluateUpgradeDecision({ ...base, protocolVersion: 99 }, '0.1.0')).toEqual({
       kind: 'incompatibleProtocol',
-      clientVersion: 1,
+      clientVersion: 2,
       daemonVersion: 99,
     });
   });

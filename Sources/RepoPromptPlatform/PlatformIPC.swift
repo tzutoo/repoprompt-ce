@@ -61,7 +61,9 @@ public final class NativePlatformIPCStream: PlatformIPCStream, @unchecked Sendab
     private let lock = NSLock()
     private var handle: rpce_ipc_handle_t
     private var isClosed = false
-    private let ioQueue = DispatchQueue(label: "com.repoprompt.ce.platform.ipc.stream", qos: .userInitiated, attributes: .concurrent)
+    private var inFlightIO = 0
+    private let readQueue = DispatchQueue(label: "com.repoprompt.ce.platform.ipc.stream.read", qos: .userInitiated)
+    private let writeQueue = DispatchQueue(label: "com.repoprompt.ce.platform.ipc.stream.write", qos: .userInitiated)
 
     init(handle: rpce_ipc_handle_t, peerCredentials: PlatformPeerCredentials) {
         self.handle = handle
@@ -72,18 +74,47 @@ public final class NativePlatformIPCStream: PlatformIPCStream, @unchecked Sendab
         shutdownAndClose()
     }
 
-    private func currentHandle() throws -> rpce_ipc_handle_t {
+    private func isStreamClosed() -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard !isClosed else { throw PlatformIPCError.closed }
+        return isClosed
+    }
+
+    private func acquireHandleForIO() -> rpce_ipc_handle_t? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isClosed, handle.raw != -1 else { return nil }
+        inFlightIO += 1
         return handle
     }
 
+    private func releaseHandleAfterIO() {
+        var handleToClose = rpce_ipc_handle_t(raw: -1)
+        lock.lock()
+        inFlightIO -= 1
+        if isClosed, inFlightIO == 0, handle.raw != -1 {
+            handleToClose = handle
+            handle = rpce_ipc_handle_t(raw: -1)
+        }
+        lock.unlock()
+        if handleToClose.raw != -1 {
+            rpce_ipc_close(handleToClose)
+        }
+    }
+
     public func readChunk(maxBytes: Int = 65536) async throws -> Data {
-        let rawHandle = try currentHandle()
+        if isStreamClosed() {
+            throw PlatformIPCError.closed
+        }
         let count = max(1, maxBytes)
         return try await withCheckedThrowingContinuation { continuation in
-            ioQueue.async {
+            readQueue.async {
+                guard let rawHandle = self.acquireHandleForIO() else {
+                    continuation.resume(throwing: PlatformIPCError.closed)
+                    return
+                }
+                defer { self.releaseHandleAfterIO() }
+
                 var buffer = [UInt8](repeating: 0, count: count)
                 var err: Int32 = 0
                 let readCount = buffer.withUnsafeMutableBytes { rawBuf in
@@ -93,6 +124,8 @@ public final class NativePlatformIPCStream: PlatformIPCStream, @unchecked Sendab
                     continuation.resume(returning: Data(buffer.prefix(Int(readCount))))
                 } else if readCount == 0 {
                     continuation.resume(returning: Data())
+                } else if self.isStreamClosed() {
+                    continuation.resume(throwing: PlatformIPCError.closed)
                 } else {
                     continuation.resume(throwing: PlatformIPCError.readFailed(code: err))
                 }
@@ -102,14 +135,24 @@ public final class NativePlatformIPCStream: PlatformIPCStream, @unchecked Sendab
 
     public func writeAll(_ data: Data) async throws {
         guard !data.isEmpty else { return }
-        let rawHandle = try currentHandle()
+        if isStreamClosed() {
+            throw PlatformIPCError.closed
+        }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            ioQueue.async {
+            writeQueue.async {
+                guard let rawHandle = self.acquireHandleForIO() else {
+                    continuation.resume(throwing: PlatformIPCError.closed)
+                    return
+                }
+                defer { self.releaseHandleAfterIO() }
+
                 let rc: Int32 = data.withUnsafeBytes { rawBuf in
                     rpce_ipc_write_all(rawHandle, rawBuf.baseAddress, rawBuf.count)
                 }
                 if rc == 0 {
                     continuation.resume()
+                } else if self.isStreamClosed() {
+                    continuation.resume(throwing: PlatformIPCError.closed)
                 } else {
                     continuation.resume(throwing: PlatformIPCError.writeFailed(code: rc))
                 }
@@ -118,16 +161,33 @@ public final class NativePlatformIPCStream: PlatformIPCStream, @unchecked Sendab
     }
 
     public func shutdownAndClose() {
+        var handleToShutdown = rpce_ipc_handle_t(raw: -1)
+        var handleToClose = rpce_ipc_handle_t(raw: -1)
         lock.lock()
         if isClosed {
             lock.unlock()
             return
         }
         isClosed = true
-        let handleToClose = handle
-        handle = rpce_ipc_handle_t(raw: -1)
+        if handle.raw != -1 {
+            handleToShutdown = handle
+            if inFlightIO == 0 {
+                handleToClose = handle
+                handle = rpce_ipc_handle_t(raw: -1)
+            } else {
+                // Pin descriptor so rpce_ipc_shutdown cannot race with an in-flight worker releasing the last ref.
+                inFlightIO += 1
+            }
+        }
         lock.unlock()
-        rpce_ipc_close(handleToClose)
+
+        if handleToClose.raw != -1 {
+            rpce_ipc_shutdown(handleToShutdown)
+            rpce_ipc_close(handleToClose)
+        } else if handleToShutdown.raw != -1 {
+            rpce_ipc_shutdown(handleToShutdown)
+            releaseHandleAfterIO()
+        }
     }
 }
 

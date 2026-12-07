@@ -131,7 +131,7 @@ final class RepoPromptDaemonCoreTests: XCTestCase {
         )
         XCTAssertEqual(
             DaemonUpgradePolicy.evaluate(hello: makeHello(proto: 99, build: "1.2.0", runs: 0), expectedBuildVersion: "1.2.0"),
-            .incompatibleProtocol(clientVersion: 1, daemonVersion: 99)
+            .incompatibleProtocol(clientVersion: DaemonProtocolConstants.protocolVersion, daemonVersion: 99)
         )
     }
 

@@ -53,6 +53,11 @@ intptr_t rpce_ipc_read(rpce_ipc_handle_t client, void *buffer, size_t max_bytes,
 // Write all `length` bytes to an IPC stream without raising SIGPIPE. Returns 0 on success, or error code.
 int rpce_ipc_write_all(rpce_ipc_handle_t client, const void *buffer, size_t length);
 
+// Unblock active read/write syscalls on an IPC stream without releasing the OS descriptor.
+// - POSIX: shutdown(fd, SHUT_RDWR)
+// - Windows: CancelIoEx(h, NULL)
+void rpce_ipc_shutdown(rpce_ipc_handle_t handle);
+
 // Shutdown and close an IPC stream or server handle.
 void rpce_ipc_close(rpce_ipc_handle_t handle);
 
