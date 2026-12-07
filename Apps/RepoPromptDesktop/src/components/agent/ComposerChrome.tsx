@@ -183,6 +183,7 @@ function filesToComposerAttachments(files: FileList | File[]): ComposerAttachmen
         previewUrl = undefined;
       }
     }
+    const maybePath = (file as File & { path?: unknown }).path;
     return {
       id: `att-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
       name: file.name || (isImage ? `pasted-image-${idx + 1}.png` : `attachment-${idx + 1}`),
@@ -190,19 +191,25 @@ function filesToComposerAttachments(files: FileList | File[]): ComposerAttachmen
       sizeBytes: file.size,
       kind: isImage ? 'image' : 'file',
       previewUrl,
+      localPath: typeof maybePath === 'string' && maybePath.length > 0 ? maybePath : undefined,
     };
   });
 }
 
 export function ComposerChrome() {
+  const client = useWorkbenchStore((s) => s.client);
+  const connected = useWorkbenchStore((s) => s.connected);
   const activeAgentSession = useWorkbenchStore((s) => s.activeAgentSession);
   const activeProviderId = useWorkbenchStore((s) => s.activeProviderId);
+  const activeModelId = useWorkbenchStore((s) => s.activeModelId);
   const tree = useWorkbenchStore((s) => s.tree);
   const composerFocusNonce = useWorkbenchStore((s) => s.composerFocusNonce);
   const createAgentSession = useWorkbenchStore((s) => s.createAgentSession);
   const sendAgentMessage = useWorkbenchStore((s) => s.sendAgentMessage);
+  const compactActiveAgentSession = useWorkbenchStore((s) => s.compactActiveAgentSession);
   const stopActiveAgentSession = useWorkbenchStore((s) => s.stopActiveAgentSession);
   const handoffSession = useWorkbenchStore((s) => s.handoffSession);
+  const refreshProviders = useWorkbenchStore((s) => s.refreshProviders);
   const getMergedProviders = useWorkbenchStore((s) => s.getMergedProviders);
 
   const draft = useAgentPaneStore((s) => s.draft);
@@ -210,6 +217,9 @@ export function ComposerChrome() {
   const attachmentNotice = useAgentPaneStore((s) => s.attachmentNotice);
   const fileTags = useAgentPaneStore((s) => s.fileTags);
   const stagedSlashCommand = useAgentPaneStore((s) => s.stagedSlashCommand);
+  const daemonSlashCommands = useAgentPaneStore((s) => s.daemonSlashCommands);
+  const activeModelByProvider = useAgentPaneStore((s) => s.activeModelByProvider);
+  const thinkingLevelByProvider = useAgentPaneStore((s) => s.thinkingLevelByProvider);
   const selectedWorkflowId = useAgentPaneStore((s) => s.selectedWorkflowId);
   const setDraft = useAgentPaneStore((s) => s.setDraft);
   const addAttachments = useAgentPaneStore((s) => s.addAttachments);
@@ -218,6 +228,7 @@ export function ComposerChrome() {
   const addFileTag = useAgentPaneStore((s) => s.addFileTag);
   const removeFileTag = useAgentPaneStore((s) => s.removeFileTag);
   const setStagedSlashCommand = useAgentPaneStore((s) => s.setStagedSlashCommand);
+  const setDaemonSlashCommands = useAgentPaneStore((s) => s.setDaemonSlashCommands);
   const clearComposer = useAgentPaneStore((s) => s.clearComposer);
   const recordUserMessageOverlay = useAgentPaneStore((s) => s.recordUserMessageOverlay);
 
@@ -262,15 +273,57 @@ export function ComposerChrome() {
     : null;
   const showAutocomplete = Boolean(activeTrigger && triggerKey !== dismissedTriggerKey);
 
+  // Hydrate live Pi / daemon slash commands from agent.commands.list
+  const activeSessionId = activeAgentSession?.summary.id;
+  useEffect(() => {
+    if (!connected) return;
+    let cancelled = false;
+    void client
+      .agentCommandsList({ sessionId: activeSessionId, providerId: currentProviderId })
+      .then((res) => {
+        if (cancelled || !Array.isArray(res?.commands)) return;
+        const mapped: SlashCommandItem[] = res.commands
+          .filter((c) => c && typeof c.name === 'string' && c.name.trim().length > 0)
+          .map((c) => {
+            const cleanName = c.name.replace(/^\/+/, '');
+            const source: 'builtin' | 'pi' = c.source === 'builtin' ? 'builtin' : 'pi';
+            return {
+              id: `daemon-${cleanName}`,
+              command: `/${cleanName}`,
+              label: cleanName,
+              description: c.description?.trim() || `Run /${cleanName}`,
+              source,
+              stageable: true,
+            };
+          });
+        setDaemonSlashCommands(mapped);
+      })
+      .catch(() => {
+        // Gracefully ignore when connected to a v1 daemon without agent.commands.list.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [connected, client, activeSessionId, currentProviderId, setDaemonSlashCommands]);
+
   const atMatches = useMemo(
     () => (atTrigger ? fuzzyMatchFiles(tree, atTrigger.query, 10) : []),
     [atTrigger, tree],
   );
   const slashMatches = useMemo(() => {
     if (!slashTrigger) return [];
-    const available = getSlashCommandsForProvider(currentProviderId);
-    return filterSlashCommands(available, slashTrigger.query);
-  }, [slashTrigger, currentProviderId]);
+    const base = getSlashCommandsForProvider(currentProviderId);
+    const seen = new Set(base.map((c) => c.command.toLowerCase()));
+    const merged = [...base];
+    for (const cmd of daemonSlashCommands) {
+      if (cmd.source === 'pi' && currentProviderId.toLowerCase() !== 'pi') continue;
+      if (!seen.has(cmd.command.toLowerCase())) {
+        seen.add(cmd.command.toLowerCase());
+        merged.push(cmd);
+      }
+    }
+    return filterSlashCommands(merged, slashTrigger.query);
+  }, [slashTrigger, currentProviderId, daemonSlashCommands]);
 
   useEffect(() => {
     setHighlightedIdx(0);
@@ -306,6 +359,19 @@ export function ComposerChrome() {
       void handoffSession(activeAgentSession.summary.id);
       return;
     }
+    if ((cmd.id === 'compact' || cmd.id === 'pi-compact' || cmd.command === '/compact') && activeAgentSession) {
+      const remaining = draft.slice(slashTrigger.endIndex).trim();
+      clearComposer();
+      setCursorPos(0);
+      void compactActiveAgentSession(remaining || undefined);
+      return;
+    }
+    if (cmd.id === 'pi-models') {
+      clearComposer();
+      setCursorPos(0);
+      void refreshProviders();
+      return;
+    }
     if (cmd.stageable) {
       setStagedSlashCommand(cmd);
       const remaining = draft.slice(slashTrigger.endIndex).trimStart();
@@ -323,6 +389,21 @@ export function ComposerChrome() {
     const trimmed = draft.trim();
     const hasPayload = Boolean(trimmed || stagedSlashCommand || attachments.length > 0);
     if (!hasPayload) return;
+
+    // Intercept explicit /compact or /pi-compact commands for active sessions
+    const isStagedCompact =
+      stagedSlashCommand &&
+      (stagedSlashCommand.command === '/compact' || stagedSlashCommand.command === '/pi-compact');
+    const inlineCompactMatch = !stagedSlashCommand
+      ? trimmed.match(/^\/(?:compact|pi-compact)(?:\s+([\s\S]*))?$/i)
+      : null;
+    if ((isStagedCompact || inlineCompactMatch) && activeAgentSession) {
+      const instructions = (isStagedCompact ? trimmed : inlineCompactMatch?.[1] ?? '').trim();
+      clearComposer();
+      setCursorPos(0);
+      await compactActiveAgentSession(instructions || undefined);
+      return;
+    }
 
     const workflow = WORKFLOW_PRESETS.find((w) => w.id === selectedWorkflowId) ?? null;
 
@@ -344,12 +425,25 @@ export function ComposerChrome() {
     }
 
     const sessionBefore = useWorkbenchStore.getState().activeAgentSession;
+    const resolvedProviderId = sessionBefore?.summary.providerId ?? currentProviderId;
     const nextMsgIndex = sessionBefore?.messages.length ?? 0;
+
+    const selectedModel = activeModelByProvider[resolvedProviderId] ?? activeModelId;
+    const selectedThinking = thinkingLevelByProvider[resolvedProviderId];
+    const attachmentPaths = snapshotAttachments
+      .map((a) => a.localPath)
+      .filter((p): p is string => Boolean(p));
+    const shouldSteer = Boolean(isRunning && supportsSteer);
 
     clearComposer();
     setCursorPos(0);
 
-    await sendAgentMessage(finalText);
+    await sendAgentMessage(finalText, {
+      ...(selectedModel ? { model: selectedModel } : {}),
+      ...(selectedThinking ? { thinkingLevel: selectedThinking } : {}),
+      ...(attachmentPaths.length > 0 ? { attachments: attachmentPaths } : {}),
+      ...(shouldSteer ? { steer: true } : {}),
+    });
 
     const sessionAfter = useWorkbenchStore.getState().activeAgentSession;
     const sentMsg =

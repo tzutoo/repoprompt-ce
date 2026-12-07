@@ -1,6 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
 import { create } from 'zustand';
+import type {
+  AgentInteractionDecision,
+  AgentInteractionRequest,
+} from '../components/agent/agentModels';
+import { useAgentPaneStore } from '../components/agent/agentPaneStore';
 import {
+  DaemonAgentSendMessageOptions,
   DaemonAgentSessionDetail,
   DaemonAgentSessionSummary,
   DaemonClient,
@@ -8,12 +14,23 @@ import {
   DaemonHelloResponse,
   DaemonOverseerLink,
   DaemonPromptExportResponse,
+  DaemonProviderDescriptor,
   DaemonSearchMatch,
   DaemonSettingsSnapshot,
   DaemonTreeEntry,
   DaemonVCSStatusResponse,
   DaemonWorkspaceSummary,
 } from '../protocol/daemonClient';
+import {
+  buildDaemonInteractionDecisionPayload,
+  daemonDeltaCoalescer,
+  fromDaemonPermissionLevel,
+  mapCodeMapRootsToState,
+  mapDaemonMcpStatusToState,
+  mapDaemonWorktreesToOptions,
+  normalizeDaemonPermissionsMap,
+  toDaemonPermissionLevel,
+} from '../protocol/daemonStream';
 import { FontScalePreset } from '../theme/layoutSizing';
 import { WorkspaceColorId, normalizeWorkspaceColorId } from '../theme/workspaceColors';
 
@@ -63,6 +80,10 @@ export interface ProviderModelOption {
   id: string;
   displayName: string;
   thoughtLevel?: string;
+  description?: string | null;
+  isDefault?: boolean;
+  thinkingLevels?: string[];
+  contextWindow?: number | null;
 }
 
 export interface ProviderCatalogEntry {
@@ -71,6 +92,8 @@ export interface ProviderCatalogEntry {
   shortBadge: string;
   kind: 'rpc' | 'acp' | 'cli' | 'http';
   available: boolean;
+  executablePath?: string | null;
+  permissionLevel?: string | null;
   statusDetail: string;
   defaultPermission: string;
   permissionOptions: ProviderPermissionOption[];
@@ -476,8 +499,18 @@ export interface WorkbenchState {
   refreshAgentAndSettings: () => Promise<void>;
   createAgentSession: (providerId: string, title?: string) => Promise<void>;
   selectAgentSession: (sessionId: string) => Promise<void>;
-  sendAgentMessage: (text: string) => Promise<void>;
+  sendAgentMessage: (text: string, options?: DaemonAgentSendMessageOptions) => Promise<void>;
+  compactActiveAgentSession: (instructions?: string) => Promise<void>;
   stopActiveAgentSession: () => Promise<void>;
+  respondToAgentInteraction: (
+    sessionId: string,
+    request: AgentInteractionRequest,
+    decision: AgentInteractionDecision,
+  ) => Promise<void>;
+  refreshProviders: () => Promise<void>;
+  applyLiveProvidersSnapshot: (providers: DaemonProviderDescriptor[]) => void;
+  applyDaemonPermissions: (rawPermissions: Record<string, string>) => void;
+  rehydrateFromDaemonSnapshot: () => Promise<void>;
   createOverseerLink: (overseerSessionId: string, targetSessionId: string) => Promise<void>;
   revokeOverseerLink: (linkId: string) => Promise<void>;
   updateSettings: (patch: Partial<DaemonSettingsSnapshot>) => Promise<void>;
@@ -688,31 +721,49 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   connect: async () => {
     try {
       const hello = await get().client.hello();
-      const firstAvailable = hello.providers.find((p) => p.available);
-      set((state) => ({
-        connected: true,
-        hello,
-        error: null,
-        activeProviderId:
-          firstAvailable && !hello.providers.some((p) => p.id === state.activeProviderId && p.available)
-            ? firstAvailable.id
-            : state.activeProviderId,
-        mcpState: {
-          ...state.mcpState,
-          running: true,
-          endpoint: `repoprompt-mcp (${hello.platform} • PID ${hello.pid})`,
-        },
-        mcpEvents: [
-          {
-            id: `mcp-evt-${Date.now()}`,
-            timestampISO: new Date().toISOString(),
-            kind: 'server' as const,
-            source: 'daemon',
-            message: `Connected to repoprompt-mcp v${hello.daemonBuildVersion} (PID ${hello.pid})`,
+      const firstAvailable = hello.providers.find((p) => p.available && p.kind !== 'http')
+        ?? hello.providers.find((p) => p.available);
+      const hydratedPermissions: Record<string, string> = {};
+      for (const prov of hello.providers) {
+        if (prov.permissionLevel) {
+          const lowerId = prov.id.toLowerCase();
+          hydratedPermissions[lowerId] = fromDaemonPermissionLevel(lowerId, prov.permissionLevel);
+        }
+      }
+      set((state) => {
+        const nextPermissions =
+          Object.keys(hydratedPermissions).length > 0
+            ? { ...state.providerPermissions, ...hydratedPermissions }
+            : state.providerPermissions;
+        if (Object.keys(hydratedPermissions).length > 0) {
+          writeStorageJSON(STORAGE_KEYS.providerPermissions, nextPermissions);
+        }
+        return {
+          connected: true,
+          hello,
+          error: null,
+          providerPermissions: nextPermissions,
+          activeProviderId:
+            firstAvailable && !hello.providers.some((p) => p.id === state.activeProviderId && p.available)
+              ? firstAvailable.id
+              : state.activeProviderId,
+          mcpState: {
+            ...state.mcpState,
+            running: true,
+            endpoint: `repoprompt-mcp (${hello.platform} • PID ${hello.pid})`,
           },
-          ...state.mcpEvents,
-        ].slice(0, 50),
-      }));
+          mcpEvents: [
+            {
+              id: `mcp-evt-${Date.now()}`,
+              timestampISO: new Date().toISOString(),
+              kind: 'server' as const,
+              source: 'daemon',
+              message: `Connected to repoprompt-mcp v${hello.daemonBuildVersion} (PID ${hello.pid})`,
+            },
+            ...state.mcpEvents,
+          ].slice(0, 50),
+        };
+      });
       await get().refreshAgentAndSettings();
     } catch (err) {
       set({ connected: false, error: err instanceof Error ? err.message : String(err) });
@@ -723,9 +774,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const client = get().client;
     try {
       const workspace = await client.openWorkspace(path);
-      const [{ entries }, vcsStatus] = await Promise.all([
+      const [{ entries }, vcsStatus, codemapRes, worktreesRes] = await Promise.all([
         client.getTree(),
         client.vcsStatus(),
+        client.codemapStatus().catch(() => null),
+        client.vcsWorktreesList().catch(() => null),
       ]);
 
       const primaryPath = workspace.rootPaths[0] ?? path;
@@ -745,6 +798,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       ].slice(0, 12);
       writeStorageJSON(STORAGE_KEYS.recentWorkspaces, nextRecents);
 
+      const resolvedCodeMapState: CodeMapIndexState = codemapRes?.roots
+        ? mapCodeMapRootsToState(codemapRes.roots)
+        : {
+            status: fileCount > 0 ? 'ready' : 'idle',
+            progress: fileCount > 0 ? 1 : 0,
+            indexedFiles: fileCount,
+            totalFiles: fileCount,
+            errorMessage: null,
+          };
+
+      if (worktreesRes?.worktrees) {
+        useAgentPaneStore
+          .getState()
+          .setAvailableWorktrees(mapDaemonWorktreesToOptions(worktreesRes.worktrees));
+      }
+
       set({
         workspace,
         tree: entries,
@@ -757,13 +826,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         workspaceColorId: storedColor,
         extraRootPaths: [],
         recentWorkspaces: nextRecents,
-        codeMapState: {
-          status: fileCount > 0 ? 'ready' : 'idle',
-          progress: fileCount > 0 ? 1 : 0,
-          indexedFiles: fileCount,
-          totalFiles: fileCount,
-          errorMessage: null,
-        },
+        codeMapState: resolvedCodeMapState,
         error: null,
       });
       await get().refreshExport();
@@ -851,12 +914,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   refreshAgentAndSettings: async () => {
     const client = get().client;
     try {
-      const [{ sessions }, { links }, settings, { credentials }] = await Promise.all([
-        client.listAgentSessions(),
-        client.listOverseerLinks(),
-        client.getSettings(),
-        client.credentialsStatus(),
-      ]);
+      const [{ sessions }, { links }, settings, { credentials }, permsRes, mcpRes] =
+        await Promise.all([
+          client.listAgentSessions(),
+          client.listOverseerLinks(),
+          client.getSettings(),
+          client.credentialsStatus(),
+          client.permissionsGetAll().catch(() => null),
+          client.mcpStatus().catch(() => null),
+        ]);
       const now = new Date().toISOString();
       const prevMeta = get().sessionMeta;
       const nextMeta: Record<string, SessionMetaOverlay> = { ...prevMeta };
@@ -865,14 +931,38 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           nextMeta[s.id] = { createdAtISO: now, updatedAtISO: now };
         }
       }
-      set({
+
+      const patch: Partial<WorkbenchState> = {
         agentSessions: sessions,
         sessionMeta: nextMeta,
         overseerLinks: links,
         settings,
         exportFormat: settings.defaultExportFormat,
         credentials,
-      });
+      };
+
+      if (permsRes?.permissions) {
+        const normalized = normalizeDaemonPermissionsMap(permsRes.permissions);
+        const mergedPermissions = {
+          ...get().providerPermissions,
+          ...normalized.providerPermissions,
+        };
+        writeStorageJSON(STORAGE_KEYS.providerPermissions, mergedPermissions);
+        patch.providerPermissions = mergedPermissions;
+        if (normalized.subagentPolicy) {
+          writeStorageString(STORAGE_KEYS.subagentPermissionPolicy, normalized.subagentPolicy);
+          patch.subagentPermissionPolicy = normalized.subagentPolicy;
+        }
+      }
+
+      if (mcpRes) {
+        patch.mcpState = mapDaemonMcpStatusToState(mcpRes);
+        if (typeof mcpRes.toolCount === 'number') {
+          patch.mcpEnabledToolsCount = mcpRes.toolCount;
+        }
+      }
+
+      set(patch);
     } catch {
       // Keep workbench usable if older daemon lacks Wave 2-3 namespaces.
     }
@@ -921,11 +1011,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  sendAgentMessage: async (text) => {
+  sendAgentMessage: async (text, options) => {
     const active = get().activeAgentSession;
     if (!active || !text.trim()) return;
     try {
-      const detail = await get().client.sendAgentMessage(active.summary.id, text);
+      const detail = await get().client.agentSendMessage(active.summary.id, text, options);
+      daemonDeltaCoalescer.discardAgentSession(active.summary.id);
+      useAgentPaneStore.getState().setStreamingOverlay(active.summary.id, null);
       const { sessions } = await get().client.listAgentSessions();
       const now = new Date().toISOString();
       set((state) => ({
@@ -941,6 +1033,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         error: null,
       }));
     } catch (err) {
+      daemonDeltaCoalescer.discardAgentSession(active.summary.id);
+      useAgentPaneStore.getState().setStreamingOverlay(active.summary.id, null);
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  compactActiveAgentSession: async (instructions) => {
+    const active = get().activeAgentSession;
+    if (!active) return;
+    try {
+      const detail = await get().client.agentCompactSession(active.summary.id, instructions);
+      const { sessions } = await get().client.listAgentSessions().catch(() => ({
+        sessions: get().agentSessions,
+      }));
+      set({ activeAgentSession: detail, agentSessions: sessions, error: null });
+    } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
     }
   },
@@ -950,11 +1058,202 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!active) return;
     try {
       const detail = await get().client.stopAgentSession(active.summary.id);
+      daemonDeltaCoalescer.discardAgentSession(active.summary.id);
+      useAgentPaneStore.getState().setStreamingOverlay(active.summary.id, null);
       const { sessions } = await get().client.listAgentSessions();
       set({ activeAgentSession: detail, agentSessions: sessions, error: null });
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
     }
+  },
+
+  respondToAgentInteraction: async (sessionId, request, decision) => {
+    const wireDecision = buildDaemonInteractionDecisionPayload(request, decision);
+    useAgentPaneStore.getState().resolveInteraction(sessionId, request.id, decision);
+    const remaining =
+      useAgentPaneStore.getState().pendingInteractionsBySession[sessionId]?.length ?? 0;
+    set((state) => ({
+      sessionMeta: {
+        ...state.sessionMeta,
+        [sessionId]: {
+          ...state.sessionMeta[sessionId],
+          awaitingApproval: remaining > 0,
+        },
+      },
+    }));
+
+    try {
+      await get().client.respondInteraction(request.id, wireDecision);
+    } catch {
+      // Fail safely when offline or running in unit tests without Tauri runtime.
+    }
+  },
+
+  refreshProviders: async () => {
+    const client = get().client;
+    try {
+      const { providers } = await client.providersRefresh();
+      get().applyLiveProvidersSnapshot(providers);
+    } catch {
+      try {
+        const { providers } = await client.providersStatus();
+        get().applyLiveProvidersSnapshot(providers);
+      } catch {
+        await get().connect();
+      }
+    }
+  },
+
+  applyLiveProvidersSnapshot: (providers) => {
+    const hydratedPermissions: Record<string, string> = {};
+    for (const prov of providers) {
+      if (prov.permissionLevel) {
+        const lowerId = prov.id.toLowerCase();
+        hydratedPermissions[lowerId] = fromDaemonPermissionLevel(lowerId, prov.permissionLevel);
+      }
+    }
+    set((state) => {
+      const nextPermissions =
+        Object.keys(hydratedPermissions).length > 0
+          ? { ...state.providerPermissions, ...hydratedPermissions }
+          : state.providerPermissions;
+      if (Object.keys(hydratedPermissions).length > 0) {
+        writeStorageJSON(STORAGE_KEYS.providerPermissions, nextPermissions);
+      }
+      return {
+        hello: state.hello
+          ? {
+              ...state.hello,
+              providers,
+            }
+          : state.hello,
+        providerPermissions: nextPermissions,
+      };
+    });
+  },
+
+  applyDaemonPermissions: (rawPermissions) => {
+    const normalized = normalizeDaemonPermissionsMap(rawPermissions);
+    set((state) => {
+      const merged = {
+        ...state.providerPermissions,
+        ...normalized.providerPermissions,
+      };
+      writeStorageJSON(STORAGE_KEYS.providerPermissions, merged);
+      if (normalized.subagentPolicy) {
+        writeStorageString(STORAGE_KEYS.subagentPermissionPolicy, normalized.subagentPolicy);
+      }
+      return {
+        providerPermissions: merged,
+        ...(normalized.subagentPolicy
+          ? { subagentPermissionPolicy: normalized.subagentPolicy }
+          : {}),
+      };
+    });
+  },
+
+  rehydrateFromDaemonSnapshot: async () => {
+    const stateBefore = get();
+    const client = stateBefore.client;
+    const hasWorkspace = Boolean(stateBefore.workspace);
+    const activeSessionId = stateBefore.activeAgentSession?.summary.id ?? null;
+
+    const [
+      helloRes,
+      providersRes,
+      permsRes,
+      mcpRes,
+      sessionsRes,
+      linksRes,
+      settingsRes,
+      credsRes,
+      treeRes,
+      vcsRes,
+      codemapRes,
+      activeDetailRes,
+    ] = await Promise.all([
+      client.hello().catch(() => null),
+      client.providersStatus().catch(() => null),
+      client.permissionsGetAll().catch(() => null),
+      client.mcpStatus().catch(() => null),
+      client.listAgentSessions().catch(() => null),
+      client.listOverseerLinks().catch(() => null),
+      client.getSettings().catch(() => null),
+      client.credentialsStatus().catch(() => null),
+      hasWorkspace ? client.getTree().catch(() => null) : Promise.resolve(null),
+      hasWorkspace ? client.vcsStatus().catch(() => null) : Promise.resolve(null),
+      hasWorkspace ? client.codemapStatus().catch(() => null) : Promise.resolve(null),
+      activeSessionId ? client.getAgentSession(activeSessionId).catch(() => null) : Promise.resolve(null),
+    ]);
+
+    set((state) => {
+      const next: Partial<WorkbenchState> = {};
+
+      let resolvedHello = helloRes ?? state.hello;
+      if (resolvedHello && providersRes?.providers) {
+        resolvedHello = {
+          ...resolvedHello,
+          providers: providersRes.providers,
+        };
+      }
+      if (resolvedHello) {
+        next.hello = resolvedHello;
+        next.connected = true;
+      }
+
+      let nextPerms = { ...state.providerPermissions };
+      const providersForPerms = providersRes?.providers ?? helloRes?.providers ?? [];
+      for (const prov of providersForPerms) {
+        if (prov.permissionLevel) {
+          const lowerId = prov.id.toLowerCase();
+          nextPerms[lowerId] = fromDaemonPermissionLevel(lowerId, prov.permissionLevel);
+        }
+      }
+      if (permsRes?.permissions) {
+        const normalized = normalizeDaemonPermissionsMap(permsRes.permissions);
+        nextPerms = { ...nextPerms, ...normalized.providerPermissions };
+        if (normalized.subagentPolicy) {
+          next.subagentPermissionPolicy = normalized.subagentPolicy;
+          writeStorageString(STORAGE_KEYS.subagentPermissionPolicy, normalized.subagentPolicy);
+        }
+      }
+      next.providerPermissions = nextPerms;
+      writeStorageJSON(STORAGE_KEYS.providerPermissions, nextPerms);
+
+      if (mcpRes) {
+        next.mcpState = mapDaemonMcpStatusToState(mcpRes);
+        if (typeof mcpRes.toolCount === 'number') {
+          next.mcpEnabledToolsCount = mcpRes.toolCount;
+        }
+      }
+      if (sessionsRes) {
+        next.agentSessions = sessionsRes.sessions;
+      }
+      if (linksRes) {
+        next.overseerLinks = linksRes.links;
+      }
+      if (settingsRes) {
+        next.settings = settingsRes;
+        next.exportFormat = settingsRes.defaultExportFormat;
+      }
+      if (credsRes) {
+        next.credentials = credsRes.credentials;
+      }
+      if (treeRes) {
+        next.tree = treeRes.entries;
+      }
+      if (vcsRes) {
+        next.vcsStatus = vcsRes;
+      }
+      if (codemapRes?.roots) {
+        next.codeMapState = mapCodeMapRootsToState(codemapRes.roots);
+      }
+      if (activeDetailRes) {
+        next.activeAgentSession = activeDetailRes;
+      }
+
+      return next;
+    });
   },
 
   createOverseerLink: async (overseerSessionId, targetSessionId) => {
@@ -1348,12 +1647,38 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     writeStorageJSON(STORAGE_KEYS.providerPermissions, next);
     set({ providerPermissions: next });
     broadcastUiSync({ providerPermissions: next });
+
+    if (get().connected) {
+      const wireLevel = toDaemonPermissionLevel(providerId, level);
+      void get()
+        .client.permissionsSetProvider(providerId, wireLevel)
+        .then((res) => {
+          if (res?.permissions) {
+            get().applyDaemonPermissions(res.permissions);
+          }
+        })
+        .catch(() => {
+          // Graceful local fallback when offline or connected to v1 daemon.
+        });
+    }
   },
 
   setSubagentPermissionPolicy: (policy) => {
     writeStorageString(STORAGE_KEYS.subagentPermissionPolicy, policy);
     set({ subagentPermissionPolicy: policy });
     broadcastUiSync({ subagentPermissionPolicy: policy });
+
+    if (get().connected) {
+      const wireLevel = toDaemonPermissionLevel('subagent', policy);
+      void get()
+        .client.permissionsSetProvider('subagent', wireLevel)
+        .then((res) => {
+          if (res?.permissions) {
+            get().applyDaemonPermissions(res.permissions);
+          }
+        })
+        .catch(() => {});
+    }
   },
 
   resetAllPermissions: () => {
@@ -1368,12 +1693,26 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       providerPermissions: defaults,
       subagentPermissionPolicy: 'mcpOnly',
     });
+
+    if (get().connected) {
+      void get()
+        .client.permissionsResetAll()
+        .then((res) => {
+          if (res?.permissions) {
+            get().applyDaemonPermissions(res.permissions);
+          }
+        })
+        .catch(() => {
+          // Graceful local fallback when offline or connected to v1 daemon.
+        });
+    }
   },
 
   toggleCodeMapPause: () => {
+    const willPause = get().codeMapState.status !== 'paused';
     set((state) => {
       const cur = state.codeMapState;
-      if (cur.status === 'paused') {
+      if (!willPause) {
         return {
           codeMapState: {
             ...cur,
@@ -1388,6 +1727,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         },
       };
     });
+
+    if (get().connected && get().workspace) {
+      const rpc = willPause ? get().client.codemapPause() : get().client.codemapResume();
+      void rpc
+        .then((res) => {
+          if (res?.roots) {
+            set({ codeMapState: mapCodeMapRootsToState(res.roots) });
+          }
+        })
+        .catch(() => {});
+    }
   },
 
   retryCodeMapIndex: () => {
@@ -1401,6 +1751,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         errorMessage: null,
       },
     });
+
+    if (get().connected && get().workspace) {
+      void get()
+        .client.codemapRetry()
+        .then((res) => {
+          if (res?.roots) {
+            set({ codeMapState: mapCodeMapRootsToState(res.roots) });
+          }
+        })
+        .catch(() => {});
+    }
   },
 
   toggleMcpRunning: () => {
@@ -1425,6 +1786,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       ].slice(0, 50),
     }));
     broadcastUiSync({ mcpRunning: running });
+
+    if (get().connected) {
+      const rpc = running ? get().client.mcpStart() : get().client.mcpStop();
+      void rpc
+        .then((status) => {
+          set((state) => ({
+            mcpState: mapDaemonMcpStatusToState(status),
+            mcpEnabledToolsCount:
+              typeof status.toolCount === 'number' ? status.toolCount : state.mcpEnabledToolsCount,
+          }));
+        })
+        .catch(() => {});
+    }
   },
 
   setMcpAutoStart: (enabled) => {
@@ -1584,22 +1958,71 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const daemonProviders = get().hello?.providers ?? [];
     const daemonMap = new Map(daemonProviders.map((p) => [p.id.toLowerCase(), p]));
 
+    const mapDaemonModels = (
+      live: DaemonProviderDescriptor,
+      fallback: ProviderModelOption[],
+    ): ProviderModelOption[] => {
+      if (!live.models || live.models.length === 0) return fallback;
+      return live.models.map((m) => ({
+        id: m.id,
+        displayName: m.displayName || m.id,
+        thoughtLevel: m.thinkingLevels?.[0],
+        description: m.description ?? null,
+        isDefault: m.isDefault,
+        thinkingLevels: m.thinkingLevels,
+        contextWindow: m.contextWindow ?? null,
+      }));
+    };
+
+    const resolveStatusDetail = (live: DaemonProviderDescriptor): string => {
+      if (live.statusDetail && live.statusDetail.trim().length > 0) {
+        return live.statusDetail;
+      }
+      if (live.available && live.executablePath) {
+        return `Ready · ${live.executablePath}`;
+      }
+      if (live.available) {
+        return `Connected via daemon (${live.kind.toUpperCase()})`;
+      }
+      return `Not detected on PATH (${live.kind.toUpperCase()})`;
+    };
+
     const merged: ProviderCatalogEntry[] = CANONICAL_AGENT_PROVIDERS.map((entry) => {
       const live = daemonMap.get(entry.id);
       if (!live) return entry;
+      const displayName =
+        entry.id === 'pi' && live.displayName.toLowerCase() === 'pi'
+          ? entry.displayName
+          : live.displayName || entry.displayName;
+      const permissionLevel = live.permissionLevel
+        ? fromDaemonPermissionLevel(entry.id, live.permissionLevel)
+        : null;
       return {
         ...entry,
-        displayName: live.displayName || entry.displayName,
+        displayName,
         available: live.available,
-        statusDetail: live.available
-          ? `Connected via daemon (${live.kind.toUpperCase()})`
-          : `Not detected on PATH (${live.kind.toUpperCase()})`,
+        executablePath: live.executablePath ?? null,
+        permissionLevel,
+        statusDetail: resolveStatusDetail(live),
+        models: mapDaemonModels(live, entry.models),
+        supportsThinkingLevel:
+          live.supportsThinkingLevel !== undefined
+            ? live.supportsThinkingLevel
+            : entry.supportsThinkingLevel,
+        supportsSteer:
+          live.supportsSteer !== undefined ? live.supportsSteer : entry.supportsSteer,
+        supportsCompact:
+          live.supportsCompact !== undefined ? live.supportsCompact : entry.supportsCompact,
       };
     });
 
     // Include any extra daemon-reported providers not in canonical list
     for (const live of daemonProviders) {
       if (!merged.some((m) => m.id === live.id.toLowerCase())) {
+        const lowerId = live.id.toLowerCase();
+        const permissionLevel = live.permissionLevel
+          ? fromDaemonPermissionLevel(lowerId, live.permissionLevel)
+          : null;
         merged.push({
           id: live.id,
           displayName: live.displayName,
@@ -1608,12 +2031,24 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             ? live.kind
             : 'cli'),
           available: live.available,
-          statusDetail: live.available ? 'Available via daemon' : 'Not configured',
-          defaultPermission: 'default',
+          executablePath: live.executablePath ?? null,
+          permissionLevel,
+          statusDetail:
+            live.statusDetail && live.statusDetail.trim().length > 0
+              ? live.statusDetail
+              : live.available
+                ? 'Available via daemon'
+                : 'Not configured',
+          defaultPermission: permissionLevel ?? 'default',
           permissionOptions: [
             { id: 'default', label: 'Default', description: 'Standard permission prompting' },
           ],
-          models: [{ id: `${live.id}/default`, displayName: `${live.displayName} Default` }],
+          models: mapDaemonModels(live, [
+            { id: `${live.id}/default`, displayName: `${live.displayName} Default` },
+          ]),
+          supportsThinkingLevel: live.supportsThinkingLevel,
+          supportsSteer: live.supportsSteer,
+          supportsCompact: live.supportsCompact,
         });
       }
     }

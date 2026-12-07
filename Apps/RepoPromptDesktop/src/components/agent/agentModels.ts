@@ -258,6 +258,7 @@ export interface ComposerAttachment {
   sizeBytes: number;
   kind: 'image' | 'file';
   previewUrl?: string;
+  localPath?: string;
 }
 
 export type TranscriptTimelineNode =

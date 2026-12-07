@@ -1,5 +1,6 @@
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { daemonDeltaCoalescer } from '../../protocol/daemonStream';
 import { useWorkbenchStore } from '../../store/workbenchStore';
 import { useContextDrawerStore } from '../context/contextDrawerStore';
 import {
@@ -14,6 +15,7 @@ import {
 } from '../icons';
 import { BrainIcon, FileTextIcon } from './agentIcons';
 import { formatTokensCompact } from './agentModels';
+import { useAgentPaneStore } from './agentPaneStore';
 import { MessageBubble } from './MessageBubble';
 
 /**
@@ -300,10 +302,13 @@ export function buildOracleLocalPreviewResponse(params: {
 }
 
 export function OracleChatPopover() {
+  const client = useWorkbenchStore((s) => s.client);
+  const connected = useWorkbenchStore((s) => s.connected);
   const oraclePopoverOpen = useWorkbenchStore((s) => s.oraclePopoverOpen);
   const setOraclePopoverOpen = useWorkbenchStore((s) => s.setOraclePopoverOpen);
   const workspace = useWorkbenchStore((s) => s.workspace);
   const selectedPaths = useWorkbenchStore((s) => s.selectedPaths);
+  const lastExport = useWorkbenchStore((s) => s.lastExport);
   const selectedEstimatedTokens = useWorkbenchStore((s) => s.selectedEstimatedTokens);
   const credentials = useWorkbenchStore((s) => s.credentials);
   const toggleContextDrawer = useWorkbenchStore((s) => s.toggleContextDrawer);
@@ -315,9 +320,12 @@ export function OracleChatPopover() {
   const openModal = useWorkbenchStore((s) => s.openModal);
 
   const generatedPlan = useContextDrawerStore((s) => s.builder.generatedPlan);
+  const oracleStreamingByLane = useAgentPaneStore((s) => s.oracleStreamingByLane);
+  const clearOracleStreaming = useAgentPaneStore((s) => s.clearOracleStreaming);
 
   const [lanes, setLanes] = useState<OracleLane[]>(() => [createOracleLane(1, 'anthropic', 'plan')]);
   const [activeLaneId, setActiveLaneId] = useState<string>(() => lanes[0].id);
+  const [streamingLaneIds, setStreamingLaneIds] = useState<Record<string, boolean>>({});
   const [wideMode, setWideMode] = useState(false);
   const [draft, setDraft] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -358,11 +366,14 @@ export function OracleChatPopover() {
     }
   }, [oraclePopoverOpen, activeLaneId]);
 
+  const activeStreamingText = oracleStreamingByLane[activeLane.id] ?? '';
+  const isLaneStreaming = Boolean(streamingLaneIds[activeLane.id]);
+
   useEffect(() => {
     if (transcriptRef.current) {
       transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight;
     }
-  }, [activeLane.messages.length, activeLaneId]);
+  }, [activeLane.messages.length, activeLaneId, activeStreamingText.length]);
 
   if (!oraclePopoverOpen) return null;
 
@@ -398,38 +409,129 @@ export function OracleChatPopover() {
     }));
   };
 
-  const handleSend = () => {
+  const handleSend = async () => {
     const trimmed = draft.trim();
-    if (!trimmed) return;
+    if (!trimmed || isLaneStreaming) return;
+    const laneId = activeLane.id;
+    const laneMode = activeLane.mode;
+    const laneModelId = activeLane.modelId;
+    const providerSpec = activeProvider;
+    const modelSpec = activeModel;
+    const badge = `${providerSpec.shortBadge} · ${modelSpec.label}`;
     const now = new Date().toISOString();
+
     const userMsg: OracleMessage = {
       id: `oracle-u-${Date.now()}`,
       role: 'user',
       text: trimmed,
       timestampISO: now,
     };
-    const replyText = buildOracleLocalPreviewResponse({
-      mode: activeLane.mode,
-      provider: activeProvider,
-      modelLabel: activeModel.label,
-      prompt: trimmed,
-      selectedPaths,
-      estimatedTokens,
-      workspaceName: workspace?.name ?? null,
-    });
-    const assistantMsg: OracleMessage = {
-      id: `oracle-a-${Date.now() + 1}`,
-      role: 'assistant',
-      text: replyText,
-      timestampISO: new Date().toISOString(),
-      providerBadge: `${activeProvider.shortBadge} · ${activeModel.label}`,
-    };
 
-    updateActiveLane((lane) => ({
-      ...lane,
-      messages: [...lane.messages, userMsg, assistantMsg],
-    }));
+    setLanes((prev) =>
+      prev.map((l) => (l.id === laneId ? { ...l, messages: [...l.messages, userMsg] } : l)),
+    );
     setDraft('');
+
+    const daemonProviderId =
+      providerSpec.credentialId === 'custom_provider' ? 'custom-openai' : providerSpec.credentialId;
+    const canLiveSend =
+      connected &&
+      (!providerSpec.requiresApiKey ||
+        configuredCredIds.has(providerSpec.credentialId) ||
+        configuredCredIds.has(daemonProviderId));
+
+    if (!canLiveSend) {
+      const replyText = buildOracleLocalPreviewResponse({
+        mode: laneMode,
+        provider: providerSpec,
+        modelLabel: modelSpec.label,
+        prompt: trimmed,
+        selectedPaths,
+        estimatedTokens,
+        workspaceName: workspace?.name ?? null,
+      });
+      const assistantMsg: OracleMessage = {
+        id: `oracle-a-${Date.now() + 1}`,
+        role: 'assistant',
+        text: replyText,
+        timestampISO: new Date().toISOString(),
+        providerBadge: badge,
+      };
+      setLanes((prev) =>
+        prev.map((l) => (l.id === laneId ? { ...l, messages: [...l.messages, assistantMsg] } : l)),
+      );
+      return;
+    }
+
+    const modeSystemPrompt =
+      laneMode === 'plan'
+        ? 'You are RepoPrompt Oracle in Plan mode. Produce a concise, concrete architectural implementation plan with invariants and verification steps.'
+        : laneMode === 'review'
+          ? 'You are RepoPrompt Oracle in Review mode. Audit the provided code and request for bugs, edge cases, concurrency hazards, and missing tests.'
+          : 'You are RepoPrompt Oracle, an expert software engineering assistant grounded in the user workspace context.';
+
+    const composedPrompt =
+      lastExport?.renderedText && selectedPaths.length > 0
+        ? `${lastExport.renderedText}\n\n---\n\n${trimmed}`
+        : trimmed;
+
+    daemonDeltaCoalescer.discardOracleLane(laneId);
+    clearOracleStreaming(laneId);
+    setStreamingLaneIds((prev) => ({ ...prev, [laneId]: true }));
+
+    try {
+      const response = await client.oracleSend({
+        providerId: daemonProviderId,
+        model: laneModelId,
+        prompt: composedPrompt,
+        systemPrompt: modeSystemPrompt,
+        laneId,
+      });
+      daemonDeltaCoalescer.flushNow();
+      const streamedFallback = useAgentPaneStore.getState().oracleStreamingByLane[laneId] ?? '';
+      const finalText = response.text?.trim().length ? response.text : streamedFallback;
+      daemonDeltaCoalescer.discardOracleLane(laneId);
+      clearOracleStreaming(laneId);
+      const assistantMsg: OracleMessage = {
+        id: `oracle-a-${Date.now() + 1}`,
+        role: 'assistant',
+        text: finalText || '(Empty response)',
+        timestampISO: new Date().toISOString(),
+        providerBadge: badge,
+      };
+      setLanes((prev) =>
+        prev.map((l) => (l.id === laneId ? { ...l, messages: [...l.messages, assistantMsg] } : l)),
+      );
+    } catch (err) {
+      daemonDeltaCoalescer.discardOracleLane(laneId);
+      clearOracleStreaming(laneId);
+      const errMessage = err instanceof Error ? err.message : String(err);
+      const fallbackPreview = buildOracleLocalPreviewResponse({
+        mode: laneMode,
+        provider: providerSpec,
+        modelLabel: modelSpec.label,
+        prompt: trimmed,
+        selectedPaths,
+        estimatedTokens,
+        workspaceName: workspace?.name ?? null,
+      });
+      const assistantMsg: OracleMessage = {
+        id: `oracle-a-${Date.now() + 1}`,
+        role: 'assistant',
+        text: `> **Live Oracle error:** ${errMessage}\n\n${fallbackPreview}`,
+        timestampISO: new Date().toISOString(),
+        providerBadge: badge,
+      };
+      setLanes((prev) =>
+        prev.map((l) => (l.id === laneId ? { ...l, messages: [...l.messages, assistantMsg] } : l)),
+      );
+    } finally {
+      setStreamingLaneIds((prev) => {
+        const next = { ...prev };
+        delete next[laneId];
+        return next;
+      });
+    }
   };
 
   const handleImportBuilderPlan = () => {
@@ -473,7 +575,9 @@ export function OracleChatPopover() {
   };
 
   const providerConfigured =
-    !activeProvider.requiresApiKey || configuredCredIds.has(activeProvider.credentialId);
+    !activeProvider.requiresApiKey ||
+    configuredCredIds.has(activeProvider.credentialId) ||
+    (activeProvider.credentialId === 'custom_provider' && configuredCredIds.has('custom-openai'));
 
   return (
     <div
@@ -637,7 +741,9 @@ export function OracleChatPopover() {
         <div className="rp-oracle-status-strip">
           <span className="rp-oracle-status-text">
             {providerConfigured
-              ? `${activeProvider.displayName} ready (${activeModel.label}) · Daemon v2 oracle.send enables live HTTP streaming; local preview & plan handoff active.`
+              ? connected
+                ? `${activeProvider.displayName} ready (${activeModel.label}) · Live HTTP streaming active via daemon oracle.send.`
+                : `${activeProvider.displayName} ready (${activeModel.label}) · Offline preview & plan handoff active.`
               : `${activeProvider.displayName} API key not configured yet — preview mode active.`}
           </span>
           {!providerConfigured && (
@@ -701,7 +807,7 @@ export function OracleChatPopover() {
                     text={msg.text}
                     providerBadge={msg.providerBadge}
                     timestampISO={msg.timestampISO}
-                    isLatestAssistant={idx === activeLane.messages.length - 1}
+                    isLatestAssistant={idx === activeLane.messages.length - 1 && !activeStreamingText}
                   />
                   {msg.role === 'assistant' && (
                     <div className="rp-oracle-msg-actions">
@@ -732,6 +838,18 @@ export function OracleChatPopover() {
                   )}
                 </div>
               ))}
+              {(isLaneStreaming || activeStreamingText) && (
+                <div className="rp-oracle-msg-wrap">
+                  <MessageBubble
+                    id={`oracle-streaming-${activeLane.id}`}
+                    role="assistant"
+                    text={activeStreamingText || 'Thinking…'}
+                    providerBadge={`${activeProvider.shortBadge} · ${activeModel.label}`}
+                    isLatestAssistant
+                    isStreaming
+                  />
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -754,7 +872,7 @@ export function OracleChatPopover() {
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                handleSend();
+                void handleSend();
               }
             }}
           />
@@ -776,11 +894,11 @@ export function OracleChatPopover() {
               <button
                 type="button"
                 className="rp-btn rp-btn-primary rp-btn-sm"
-                onClick={handleSend}
-                disabled={!draft.trim()}
+                onClick={() => void handleSend()}
+                disabled={!draft.trim() || isLaneStreaming}
               >
                 <SendIcon size={12} />
-                <span>Send</span>
+                <span>{isLaneStreaming ? 'Streaming…' : 'Send'}</span>
               </button>
             </div>
           </div>

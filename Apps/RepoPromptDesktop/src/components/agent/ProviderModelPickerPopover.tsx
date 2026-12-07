@@ -14,7 +14,7 @@ export function ProviderModelPickerPopover() {
   const activeModelId = useWorkbenchStore((s) => s.activeModelId);
   const setActiveProvider = useWorkbenchStore((s) => s.setActiveProvider);
   const getMergedProviders = useWorkbenchStore((s) => s.getMergedProviders);
-  const connect = useWorkbenchStore((s) => s.connect);
+  const refreshProviders = useWorkbenchStore((s) => s.refreshProviders);
 
   const activeModelByProvider = useAgentPaneStore((s) => s.activeModelByProvider);
   const setActiveModelForProvider = useAgentPaneStore((s) => s.setActiveModelForProvider);
@@ -59,7 +59,7 @@ export function ProviderModelPickerPopover() {
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      await connect();
+      await refreshProviders();
     } finally {
       setRefreshing(false);
     }

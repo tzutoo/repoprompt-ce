@@ -49,6 +49,7 @@ export function AgentChatDetailView() {
   const createAgentSession = useWorkbenchStore((s) => s.createAgentSession);
   const selectAgentSession = useWorkbenchStore((s) => s.selectAgentSession);
   const sendAgentMessage = useWorkbenchStore((s) => s.sendAgentMessage);
+  const respondToAgentInteraction = useWorkbenchStore((s) => s.respondToAgentInteraction);
   const openFile = useWorkbenchStore((s) => s.openFile);
   const setContextDrawerOpen = useWorkbenchStore((s) => s.setContextDrawerOpen);
   const openModal = useWorkbenchStore((s) => s.openModal);
@@ -59,7 +60,6 @@ export function AgentChatDetailView() {
   const toolItemsBySession = useAgentPaneStore((s) => s.toolItemsBySession);
   const pendingInteractionsBySession = useAgentPaneStore((s) => s.pendingInteractionsBySession);
   const streamingBySession = useAgentPaneStore((s) => s.streamingBySession);
-  const resolveInteraction = useAgentPaneStore((s) => s.resolveInteraction);
   const setDraft = useAgentPaneStore((s) => s.setDraft);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -277,7 +277,7 @@ export function AgentChatDetailView() {
                         key={interaction.id}
                         request={interaction}
                         onResolve={(decision) =>
-                          resolveInteraction(sessionId, interaction.id, decision)
+                          void respondToAgentInteraction(sessionId, interaction, decision)
                         }
                       />
                     ))}

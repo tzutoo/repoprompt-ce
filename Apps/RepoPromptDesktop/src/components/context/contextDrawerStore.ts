@@ -1112,7 +1112,7 @@ export const useContextDrawerStore = create<ContextDrawerState>((set, get) => ({
   setBrowseCodemapMode: (enabled) => set({ browseCodemapMode: enabled }),
   setBrowseScopeRoot: (rootLabel) => set({ browseScopeRoot: rootLabel }),
 
-  setFileMode: (relativePath, mode) =>
+  setFileMode: (relativePath, mode) => {
     set((state) => {
       const nextModes = { ...state.fileModes, [relativePath]: mode };
       const nextSlices = { ...state.fileSlices };
@@ -1122,7 +1122,13 @@ export const useContextDrawerStore = create<ContextDrawerState>((set, get) => ({
         }
       }
       return { fileModes: nextModes, fileSlices: nextSlices };
-    }),
+    });
+    const wb = useWorkbenchStore.getState();
+    if (wb.connected && wb.workspace) {
+      const wireMode = mode === 'autoMap' ? 'auto_map' : mode;
+      void wb.client.selectionSetMode(relativePath, wireMode).catch(() => {});
+    }
+  },
 
   addFileSlice: (relativePath, startLine, endLine, maxLine) => {
     const result = validateSliceRange(startLine, endLine, maxLine);
@@ -1152,10 +1158,18 @@ export const useContextDrawerStore = create<ContextDrawerState>((set, get) => ({
         },
       };
     });
+    const wb = useWorkbenchStore.getState();
+    if (wb.connected && wb.workspace) {
+      const slices = (get().fileSlices[relativePath] ?? []).map((sl) => ({
+        startLine: sl.startLine,
+        endLine: sl.endLine,
+      }));
+      void wb.client.selectionSetSlices(relativePath, slices).catch(() => {});
+    }
     return result;
   },
 
-  removeFileSlice: (relativePath, sliceId) =>
+  removeFileSlice: (relativePath, sliceId) => {
     set((state) => {
       const existing = state.fileSlices[relativePath] ?? [];
       const remaining = existing.filter((s) => s.id !== sliceId);
@@ -1170,9 +1184,18 @@ export const useContextDrawerStore = create<ContextDrawerState>((set, get) => ({
         nextSlices[relativePath] = remaining;
       }
       return { fileSlices: nextSlices, fileModes: nextModes };
-    }),
+    });
+    const wb = useWorkbenchStore.getState();
+    if (wb.connected && wb.workspace) {
+      const slices = (get().fileSlices[relativePath] ?? []).map((sl) => ({
+        startLine: sl.startLine,
+        endLine: sl.endLine,
+      }));
+      void wb.client.selectionSetSlices(relativePath, slices).catch(() => {});
+    }
+  },
 
-  clearFileSlices: (relativePath) =>
+  clearFileSlices: (relativePath) => {
     set((state) => {
       const nextSlices = { ...state.fileSlices };
       delete nextSlices[relativePath];
@@ -1181,7 +1204,12 @@ export const useContextDrawerStore = create<ContextDrawerState>((set, get) => ({
         nextModes[relativePath] = 'full';
       }
       return { fileSlices: nextSlices, fileModes: nextModes };
-    }),
+    });
+    const wb = useWorkbenchStore.getState();
+    if (wb.connected && wb.workspace) {
+      void wb.client.selectionSetSlices(relativePath, []).catch(() => {});
+    }
+  },
 
   clearAllSelectionOverrides: () =>
     set({

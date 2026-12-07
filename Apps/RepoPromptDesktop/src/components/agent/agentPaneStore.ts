@@ -34,6 +34,7 @@ export interface StreamingTurnOverlay {
   text: string;
   thinkingText?: string;
   thinkingElapsedMs?: number;
+  thinkingStartedAtMs?: number;
 }
 
 export interface AgentPaneState {
@@ -43,6 +44,7 @@ export interface AgentPaneState {
   attachmentNotice: string | null;
   fileTags: string[];
   stagedSlashCommand: SlashCommandItem | null;
+  daemonSlashCommands: SlashCommandItem[];
 
   // Per-provider model & thinking selections
   activeModelByProvider: Record<string, string>;
@@ -73,6 +75,7 @@ export interface AgentPaneState {
   pendingInteractionsBySession: Record<string, AgentInteractionRequest[]>;
   resolvedInteractions: Record<string, AgentInteractionDecision>;
   streamingBySession: Record<string, StreamingTurnOverlay | null>;
+  oracleStreamingByLane: Record<string, string>;
 
   // Actions
   setDraft: (draft: string) => void;
@@ -82,6 +85,7 @@ export interface AgentPaneState {
   addFileTag: (relativePath: string) => void;
   removeFileTag: (relativePath: string) => void;
   setStagedSlashCommand: (cmd: SlashCommandItem | null) => void;
+  setDaemonSlashCommands: (commands: SlashCommandItem[]) => void;
   clearComposer: () => void;
 
   setActiveModelForProvider: (providerId: string, modelId: string) => void;
@@ -89,6 +93,7 @@ export interface AgentPaneState {
   getThinkingLevelForProvider: (providerId: string) => string;
 
   setExecutionLocation: (location: ExecutionLocationState) => void;
+  setAvailableWorktrees: (worktrees: WorktreeOption[]) => void;
   createWorktreeOption: (branch: string, label?: string) => void;
   setSelectedWorkflowId: (id: string | null) => void;
   toggleInterview: () => void;
@@ -116,7 +121,17 @@ export interface AgentPaneState {
     interactionId: string,
     decision: AgentInteractionDecision,
   ) => void;
+  removeInteractionEverywhere: (
+    interactionId: string,
+    decision?: AgentInteractionDecision,
+  ) => string[];
   setStreamingOverlay: (sessionId: string, overlay: StreamingTurnOverlay | null) => void;
+  appendStreamingDeltasBatch: (
+    updates: Record<string, { text?: string; reasoning?: string }>,
+  ) => void;
+  appendOracleStreamingBatch: (updates: Record<string, string>) => void;
+  clearOracleStreaming: (laneId: string) => void;
+  clearAllStreamingOverlays: () => void;
 }
 
 export const useAgentPaneStore = create<AgentPaneState>((set, get) => ({
@@ -125,6 +140,7 @@ export const useAgentPaneStore = create<AgentPaneState>((set, get) => ({
   attachmentNotice: null,
   fileTags: [],
   stagedSlashCommand: null,
+  daemonSlashCommands: [],
 
   activeModelByProvider: {
     pi: 'pi/auto',
@@ -165,6 +181,7 @@ export const useAgentPaneStore = create<AgentPaneState>((set, get) => ({
   pendingInteractionsBySession: {},
   resolvedInteractions: {},
   streamingBySession: {},
+  oracleStreamingByLane: {},
 
   setDraft: (draft) => set({ draft }),
 
@@ -198,6 +215,8 @@ export const useAgentPaneStore = create<AgentPaneState>((set, get) => ({
 
   setStagedSlashCommand: (cmd) => set({ stagedSlashCommand: cmd }),
 
+  setDaemonSlashCommands: (daemonSlashCommands) => set({ daemonSlashCommands }),
+
   clearComposer: () =>
     set({
       draft: '',
@@ -205,6 +224,7 @@ export const useAgentPaneStore = create<AgentPaneState>((set, get) => ({
       attachmentNotice: null,
       fileTags: [],
       stagedSlashCommand: null,
+  daemonSlashCommands: [],
     }),
 
   setActiveModelForProvider: (providerId, modelId) =>
@@ -229,6 +249,8 @@ export const useAgentPaneStore = create<AgentPaneState>((set, get) => ({
   },
 
   setExecutionLocation: (executionLocation) => set({ executionLocation }),
+
+  setAvailableWorktrees: (availableWorktrees) => set({ availableWorktrees }),
 
   createWorktreeOption: (branch, label) => {
     const cleanBranch = branch.trim();
@@ -356,6 +378,30 @@ export const useAgentPaneStore = create<AgentPaneState>((set, get) => ({
       };
     }),
 
+  removeInteractionEverywhere: (interactionId, decision) => {
+    const state = get();
+    const affectedSessions: string[] = [];
+    let changed = false;
+    const nextPending: Record<string, AgentInteractionRequest[]> = {};
+    for (const [sid, list] of Object.entries(state.pendingInteractionsBySession)) {
+      const filtered = list.filter((item) => item.id !== interactionId);
+      if (filtered.length !== list.length) {
+        changed = true;
+        affectedSessions.push(sid);
+      }
+      nextPending[sid] = filtered;
+    }
+    if (changed || decision) {
+      set({
+        pendingInteractionsBySession: changed ? nextPending : state.pendingInteractionsBySession,
+        resolvedInteractions: decision
+          ? { ...state.resolvedInteractions, [interactionId]: decision }
+          : state.resolvedInteractions,
+      });
+    }
+    return affectedSessions;
+  },
+
   setStreamingOverlay: (sessionId, overlay) =>
     set((state) => ({
       streamingBySession: {
@@ -363,4 +409,59 @@ export const useAgentPaneStore = create<AgentPaneState>((set, get) => ({
         [sessionId]: overlay,
       },
     })),
+
+  appendStreamingDeltasBatch: (updates) =>
+    set((state) => {
+      const entries = Object.entries(updates);
+      if (entries.length === 0) return state;
+      const now = Date.now();
+      const nextStreaming = { ...state.streamingBySession };
+      for (const [sessionId, delta] of entries) {
+        const prev = nextStreaming[sessionId] ?? { text: '' };
+        const nextText = delta.text ? `${prev.text}${delta.text}` : prev.text;
+        let nextThinkingText = prev.thinkingText;
+        let thinkingStartedAtMs = prev.thinkingStartedAtMs;
+        let thinkingElapsedMs = prev.thinkingElapsedMs;
+        if (delta.reasoning) {
+          if (!thinkingStartedAtMs) {
+            thinkingStartedAtMs = now;
+          }
+          nextThinkingText = `${prev.thinkingText ?? ''}${delta.reasoning}`;
+          thinkingElapsedMs = Math.max(0, now - thinkingStartedAtMs);
+        }
+        nextStreaming[sessionId] = {
+          text: nextText,
+          thinkingText: nextThinkingText,
+          thinkingStartedAtMs,
+          thinkingElapsedMs,
+        };
+      }
+      return { streamingBySession: nextStreaming };
+    }),
+
+  appendOracleStreamingBatch: (updates) =>
+    set((state) => {
+      const entries = Object.entries(updates);
+      if (entries.length === 0) return state;
+      const nextOracle = { ...state.oracleStreamingByLane };
+      for (const [laneId, chunk] of entries) {
+        if (!chunk) continue;
+        nextOracle[laneId] = `${nextOracle[laneId] ?? ''}${chunk}`;
+      }
+      return { oracleStreamingByLane: nextOracle };
+    }),
+
+  clearOracleStreaming: (laneId) =>
+    set((state) => {
+      if (!(laneId in state.oracleStreamingByLane)) return state;
+      const next = { ...state.oracleStreamingByLane };
+      delete next[laneId];
+      return { oracleStreamingByLane: next };
+    }),
+
+  clearAllStreamingOverlays: () =>
+    set({
+      streamingBySession: {},
+      oracleStreamingByLane: {},
+    }),
 }));

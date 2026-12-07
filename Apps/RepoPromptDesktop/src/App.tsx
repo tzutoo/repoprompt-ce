@@ -11,6 +11,7 @@ import {
   parseSettingsWindowParams,
 } from './components/modals/SettingsModal';
 import { SessionsSidebar } from './components/sidebar/SessionsSidebar';
+import { attachDaemonStreamListeners } from './protocol/daemonStream';
 import {
   type UiSyncMessage,
   isTauriRuntime,
@@ -28,9 +29,13 @@ function useSharedWindowBootstrap() {
   const fontScale = useWorkbenchStore((s) => s.fontScale);
   const connect = useWorkbenchStore((s) => s.connect);
 
-  // Initial daemon handshake
+  // Initial daemon handshake & persistent duplex v2 stream subscription
   useEffect(() => {
+    const detachStreams = attachDaemonStreamListeners();
     void connect();
+    return () => {
+      detachStreams();
+    };
   }, [connect]);
 
   // Apply theme & font scale attributes to root element
