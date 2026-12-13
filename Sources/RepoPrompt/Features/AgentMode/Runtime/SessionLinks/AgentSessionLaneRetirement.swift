@@ -1,12 +1,6 @@
 import Foundation
+import RepoPromptAgentRuntime
 import RepoPromptDomainRuntime
-
-/// Exact carrier identity used by the archive transaction and its presentation subscribers.
-struct AgentSessionLaneArchiveTarget: Hashable {
-    let workspaceID: UUID
-    let tabID: UUID
-    let sessionID: UUID
-}
 
 /// A managed lane can be retired while its workspace has no presenter. A command owns the
 /// live incarnation. The workspace authority owns the active-to-archived carrier transition.
@@ -64,14 +58,7 @@ struct AgentSessionLaneRetirement {
     }
 
     static func liveChildRecords(in scope: AgentSessionRuntimeStore.Scope) -> [AgentSessionLaneChildRetirementRecord] {
-        scope.sessions.values.compactMap { session in
-            guard let id = session.activeAgentSessionID else { return nil }
-            return .init(
-                sessionID: id, parentSessionID: session.parentSessionID,
-                blocksRetirement: !isQuiescent(session, in: scope),
-                source: session.hasLoadedPersistedState ? .hydratedSession : .unhydratedSession
-            )
-        }
+        scope.liveLaneChildRetirementRecords()
     }
 
     func hasBlockingPersistedDescendant(live: @MainActor () -> [AgentSessionLaneChildRetirementRecord]) async -> Bool {

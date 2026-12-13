@@ -593,7 +593,7 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
         let resolved = CommandPathResolver.resolve(
             "pi",
             environment: environment,
-            additionalPaths: CLIPathHints.nativeDefaultsSupplemented(with: []),
+            additionalPaths: CLILaunchProfiles.nativeDefaultsSupplemented(with: []),
             preferredBasenames: ["pi"]
         )
         guard resolved.contains("/"), FileManager.default.isExecutableFile(atPath: resolved) else {

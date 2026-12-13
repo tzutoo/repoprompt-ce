@@ -84,8 +84,12 @@ extension AgentModeViewModel {
         let visibleProjection = session.transcriptProjection
         let workingProjection = session.workingTranscriptProjection
         let archivedHistoryState = session.archivedTranscriptSnapshot.historyState
-        let nextVisibleBlocks = visibleProjection.archivedBlocks + visibleProjection.workingBlocks
-        let nextVisibleRows = visibleProjection.archivedRows + visibleProjection.workingRows
+        let nextVisibleBlocks = visibleProjection.archivedBlocks.isEmpty
+            ? visibleProjection.workingBlocks
+            : visibleProjection.archivedBlocks + visibleProjection.workingBlocks
+        let nextVisibleRows = visibleProjection.archivedRows.isEmpty
+            ? visibleProjection.workingRows
+            : visibleProjection.archivedRows + visibleProjection.workingRows
         let isCapped = archivedHistoryState.hasArchivedHistory && !session.isCompressedHistoryRevealed
         return .init(
             tabID: session.tabID,
@@ -281,12 +285,34 @@ extension AgentModeViewModel {
             ? currentSnapshot.revision &+ 1
             : currentSnapshot.revision
         activeTranscriptPresentationScope = sessions[session.tabID] === session ? transcriptPresentationScope(for: session) : nil
-        activeTranscriptPresentation = transcriptPresentationSnapshot(
-            from: session,
-            revision: nextRevision
+        activeTranscriptPresentation = AgentTranscriptPresentationSnapshot(
+            tabID: candidateSnapshot.tabID,
+            revision: nextRevision,
+            visibleBlocks: candidateSnapshot.visibleBlocks,
+            workingBlocks: candidateSnapshot.workingBlocks,
+            visibleRows: candidateSnapshot.visibleRows,
+            workingRows: candidateSnapshot.workingRows,
+            rowAnchorIndex: candidateSnapshot.rowAnchorIndex,
+            anchorBlockIndex: candidateSnapshot.anchorBlockIndex,
+            archivedHistoryState: candidateSnapshot.archivedHistoryState,
+            isCompressedHistoryRevealed: candidateSnapshot.isCompressedHistoryRevealed,
+            isTranscriptWindowExpanded: candidateSnapshot.isTranscriptWindowExpanded,
+            isWindowCappedWhileActive: candidateSnapshot.isWindowCappedWhileActive,
+            bindingsHydrated: candidateSnapshot.bindingsHydrated,
+            hydratedPersistentBinding: candidateSnapshot.hydratedPersistentBinding,
+            hydratedBindingTransitionGeneration: candidateSnapshot.hydratedBindingTransitionGeneration,
+            performanceSnapshot: session.transcriptPerformanceSnapshot,
+            metadata: candidateSnapshot.metadata,
+            rawToolResultPayloadRenderRevisionByItemID: candidateSnapshot.rawToolResultPayloadRenderRevisionByItemID
         )
         if !isActiveUISyncSuppressed {
-            syncRuntimeMetricsUIState()
+            let isSameTabActiveStreamFlush = session.runState.isActive
+                && session.tabID == currentSnapshot.tabID
+                && !forceRevision
+            let now = ProcessInfo.processInfo.systemUptime
+            if !isSameTabActiveStreamFlush || (now - lastStreamingRuntimeMetricsSyncUptime) >= 0.25 {
+                syncRuntimeMetricsUIState()
+            }
             syncRunInteractionUIState()
         }
         return contentChanged
@@ -454,6 +480,10 @@ extension AgentModeViewModel {
             isRestoringState = true
             defer { isRestoringState = false }
 
+            // Native Codex owns its item-scoped buffer and does not use the background delay.
+            if session.selectedAgent != .codexExec, !session.pendingAssistantDelta.isEmpty {
+                streamRuntime.flushPendingAssistantDelta(session)
+            }
             catchUpDerivedTranscriptForActiveBindingIfNeeded(
                 for: session,
                 reason: .liveMutation,
@@ -1455,7 +1485,8 @@ extension AgentModeViewModel {
         let host = runtimeHost
         // Originating controllers or bootstrap rollback consume independent registrations. A late
         // presenter discard carries only a run ID and cannot clean an independent host or successor.
-        guard host.route.identity.kind == .legacyWindow,
+        guard canonicalWorkspaceHostPreparation == nil,
+              host.route.identity.kind == .legacyWindow,
               let runID = explicitRunID ?? liveSession?.runID else { return }
         await host.cleanupRunRouting(.legacyWindow(runID: runID), reason: reason)
     }

@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
@@ -44,6 +45,13 @@ struct AgentRepromptPillProps: Equatable {
     var modelSelectionRaw = ""
 }
 
+struct AgentKeepAlivePillProps: Equatable {
+    let endpoint: DomainAgentSessionLinkEndpointIdentity
+    let enabled: Bool
+    let requiresOversight: Bool
+    let intervalSeconds: Int
+}
+
 struct AgentStatusPillsSnapshot: Equatable {
     let currentTabID: UUID?
     let selectedWorkflow: AgentWorkflowDefinition?
@@ -63,6 +71,7 @@ struct AgentStatusPillsSnapshot: Equatable {
     /// It lives in this snapshot so the pill row never has to observe the full view model; the link
     /// bridge owns the values and republishes them from authority change events.
     let monitor: AgentMonitorPillProps
+    var keepAlive: AgentKeepAlivePillProps?
     var reprompt = AgentRepromptPillProps()
 
     static let empty = AgentStatusPillsSnapshot(

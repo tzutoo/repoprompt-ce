@@ -37,73 +37,98 @@ extension AgentModeViewModel {
     }
 
     /// Transitional app composition for the scope-owned link executor. Only the remaining
-    /// canonical admission/start/switch commands depend on this adapter; inventories, claims,
-    /// route proof, wake tasks, snoozes and physical settlement live in the runtime.
-    func installLegacyLinkExecution() {
-        _ = persistenceRuntime
-        _ = attachmentRuntime
-        _ = mcpRuntime
-        _ = draftRuntime
+    /// Inert bootstrap placeholder installed on canonical windows before their first workspace
+    /// activation replaces `workspaceHostBinding.host` with an independent canonical host.
+    /// Never wires VM-bound run execution, coordinators, or workspace mutations.
+    func installBootstrapPlaceholderLinkExecution() {
         let runtime = runtimeSessionStore.makeLinkExecution(routeID: windowID, commands: .init(
-            isAvailable: { [weak self] in self != nil },
+            isAvailable: { false },
             modelAvailability: { [weak apiSettings = promptManager?.apiSettingsViewModel] in apiSettings?.agentAvailability },
-            workspaceID: { [weak self] session in
-                guard let self, sessions[session.tabID] === session else { return nil }
-                return workspaceManager?.activeWorkspaceID
-            },
+            workspaceID: { _ in nil },
             input: providerInputRuntime,
-            workspacePaths: { [weak self] in self?.runtimeInputWorkspacePaths() ?? [] },
-            inputWorkspace: { [weak self] session, _ in self?.runtimeInputWorkspaceSource(session: session) },
-            initialThreadInput: { [weak self] session, _ in
-                guard let self else { return nil }
-                return captureInitialThreadInput(tabID: session.tabID, workspace: runtimeInputWorkspaceSource(session: session))
-            },
+            workspacePaths: { [] },
+            inputWorkspace: { _, _ in nil },
+            initialThreadInput: { _, _ in nil },
             modelDisplayName: { [weak self] session in
                 self?.inputBarModelDisplayName(rawModel: session.selectedModelRaw, agentKind: session.selectedAgent) ?? session.selectedModelRaw
             },
-            start: { [weak self] command, text, attachments, options, outcome, preparation in
-                let session = command.writer.session
-                guard let self, command.writer.scope === runtimeSessionStore,
-                      command.isCurrent, sessions[session.tabID] === session else { return nil }
-                return await startAgentRun(
-                    tabID: session.tabID,
-                    initialMessage: text,
-                    attachments: attachments,
-                    directStartOptions: options,
-                    startOutcome: outcome,
-                    providerSwitchPreparation: preparation
-                )
+            start: { _, _, _, _, outcome, _ in
+                outcome?.recordStartFailure(message: Self.staleComposerSubmitTargetMessage)
+                return .preDispatchRejected(message: Self.staleComposerSubmitTargetMessage)
             },
-            settleSelfCompact: { [weak scope = runtimeSessionStore] session in scope?.linkExecution?.agentSelfCompactSettleStaleParkedNote(session) },
-            selfCompactBlocksWake: { [weak scope = runtimeSessionStore] session in scope?.linkExecution?.agentSelfCompactBlocksNotificationWake(session) ?? true },
-            selfCompactHoldsWakeAcquisition: { [weak scope = runtimeSessionStore] session in scope?.linkExecution?.agentSelfCompactHoldsWakeAcquisition(session) ?? true },
-            managedInputEnvironment: { [weak self] _ in self?.runtimeInputEnvironmentSource() }
+            managedInputEnvironment: { _ in nil }
         ), diagnostics: catalogDiagnosticsSink)
-        runtime.codexCoordinator = codexCoordinator
-        runtime.activeMCPToolProbe = { [tools = runtimeHost.route.toolExecutionRuntime] runID in
-            tools.hasActiveToolExecutions(runID: runID)
+        runtimeSessionStore.worktrees.terminalContinuationLauncher = { _, _, _, outcome in
+            outcome.recordStartFailure(message: Self.staleComposerSubmitTargetMessage)
         }
-        runtimeSessionStore.worktrees.terminalContinuationLauncher = { [weak self] command, message, options, outcome in
-            guard let self, command.isCurrent, command.writer.scope === runtimeSessionStore else {
-                outcome.recordStartFailure(message: "The legacy execution host is unavailable.")
-                return
+        runtime.perfRecorder = perfRecorder
+    }
+
+    #if DEBUG
+        /// Legacy test-only fallback for fixtures constructed without `MCPDomainRuntime` / canonical
+        /// workspace host preparation. Production windows always use `installBootstrapPlaceholderLinkExecution()`
+        /// until workspace activation installs the canonical independent `AgentSessionRuntimeHost`.
+        func installLegacyLinkExecution() {
+            _ = persistenceRuntime
+            _ = attachmentRuntime
+            _ = mcpRuntime
+            _ = draftRuntime
+            let runtime = runtimeSessionStore.makeLinkExecution(routeID: windowID, commands: .init(
+                isAvailable: { [weak self] in self != nil },
+                modelAvailability: { [weak apiSettings = promptManager?.apiSettingsViewModel] in apiSettings?.agentAvailability },
+                workspaceID: { [weak self] session in
+                    guard let self, sessions[session.tabID] === session else { return nil }
+                    return workspaceManager?.activeWorkspaceID
+                },
+                input: providerInputRuntime,
+                workspacePaths: { [weak self] in self?.runtimeInputWorkspacePaths() ?? [] },
+                inputWorkspace: { [weak self] session, _ in self?.runtimeInputWorkspaceSource(session: session) },
+                initialThreadInput: { [weak self] session, _ in
+                    guard let self else { return nil }
+                    return captureInitialThreadInput(tabID: session.tabID, workspace: runtimeInputWorkspaceSource(session: session))
+                },
+                modelDisplayName: { [weak self] session in
+                    self?.inputBarModelDisplayName(rawModel: session.selectedModelRaw, agentKind: session.selectedAgent) ?? session.selectedModelRaw
+                },
+                start: { [weak self] command, text, attachments, options, outcome, preparation in
+                    let session = command.writer.session
+                    guard let self, command.writer.scope === runtimeSessionStore,
+                          command.isCurrent, sessions[session.tabID] === session else { return nil }
+                    return await startAgentRun(
+                        tabID: session.tabID,
+                        initialMessage: text,
+                        attachments: attachments,
+                        directStartOptions: options,
+                        startOutcome: outcome,
+                        providerSwitchPreparation: preparation
+                    )
+                },
+                managedInputEnvironment: { [weak self] _ in self?.runtimeInputEnvironmentSource() }
+            ), diagnostics: catalogDiagnosticsSink)
+            runtime.codexCoordinator = codexCoordinator
+            runtime.activeMCPToolProbe = { [tools = runtimeHost.route.toolExecutionRuntime] runID in
+                tools.hasActiveToolExecutions(runID: runID)
             }
-            let session = command.writer.session
-            #if DEBUG
+            runtimeSessionStore.worktrees.terminalContinuationLauncher = { [weak self] command, message, options, outcome in
+                guard let self, command.isCurrent, command.writer.scope === runtimeSessionStore else {
+                    outcome.recordStartFailure(message: "The legacy execution host is unavailable.")
+                    return
+                }
+                let session = command.writer.session
                 if let starter = test_selfWorktreeRelocationContinuationStarter {
                     await starter(session, message)
                     outcome.recordAccepted()
                     return
                 }
-            #endif
-            _ = await startAgentRun(
-                tabID: session.tabID, initialMessage: message,
-                directStartOptions: options,
-                startOutcome: outcome
-            )
+                _ = await startAgentRun(
+                    tabID: session.tabID, initialMessage: message,
+                    directStartOptions: options,
+                    startOutcome: outcome
+                )
+            }
+            runtime.perfRecorder = perfRecorder
         }
-        runtime.perfRecorder = perfRecorder
-    }
+    #endif
 
     var interactionRuntime: AgentSessionInteractionRuntime {
         let runtime = runtimeSessionStore.interactions(routeID: runtimeHost.routeID, approvalStore: applyEditsApprovalStore)
@@ -159,7 +184,6 @@ extension AgentModeViewModel {
             links: linkExecutionRuntime, mcpServerEnabler: mcpServerEnabler,
             modelRouterSettingsStore: modelRouterSettingsStore
         )
-        coordinator.attachPresentation(self)
     }
 
     /// Constructs the pi native controller for a managed Agent Mode run. The pi
@@ -520,8 +544,6 @@ extension AgentModeViewModel {
                     }
                 }
                 if activity == nil {
-                    // A deferral declined while the switch held the owner non-current settles now.
-                    settleDeclinedSystemDeferralJoin()
                     // Re-evaluate again after the manager finishes the switch operation (§3/§4.5).
                     Task { @MainActor [weak self] in
                         guard let self, !isActiveUISyncSuppressed else { return }
@@ -1248,76 +1270,6 @@ extension AgentModeViewModel {
         }
     }
 
-    func deferInitialSystemWorkspaceSessionListRefresh(reason: String) {
-        initialSystemWorkspaceSessionListRefreshDeferralReason = reason
-        initialSystemWorkspaceSessionListRefreshDeferralFallbackTask?.cancel()
-        initialSystemWorkspaceSessionListRefreshDeferralFallbackTask = Task { @MainActor [weak self] in
-            do {
-                try await Task.sleep(nanoseconds: 10_000_000_000)
-            } catch {
-                return
-            }
-            self?.finishInitialSystemWorkspaceSessionListRefreshDeferral(refreshIfStillSystem: true)
-        }
-        #if DEBUG
-            restorePerfRecorder.log(
-                "agentSessionIndex.initialSystemRefreshDeferral armed windowID=\(windowID) reason=\(reason) fallbackMS=10000"
-            )
-        #endif
-    }
-
-    func finishInitialSystemWorkspaceSessionListRefreshDeferral(refreshIfStillSystem: Bool = true) {
-        guard let reason = initialSystemWorkspaceSessionListRefreshDeferralReason else { return }
-        initialSystemWorkspaceSessionListRefreshDeferralFallbackTask?.cancel()
-        initialSystemWorkspaceSessionListRefreshDeferralFallbackTask = nil
-        initialSystemWorkspaceSessionListRefreshDeferralReason = nil
-        #if DEBUG
-            restorePerfRecorder.log(
-                "agentSessionIndex.initialSystemRefreshDeferral cleared windowID=\(windowID) reason=\(reason) refreshIfStillSystem=\(refreshIfStillSystem)"
-            )
-        #endif
-        guard refreshIfStillSystem,
-              isAgentModeActive,
-              workspaceManager?.isSwitchingWorkspace != true,
-              let workspace = workspaceManager?.activeWorkspace,
-              workspace.isSystemWorkspace
-        else {
-            settleDeclinedSystemDeferralJoin()
-            return
-        }
-        guard let owner = sessionIndexOwner,
-              sessionIndexStore.isOwnerCurrent(owner)
-        else {
-            return
-        }
-        sessionIndexStore.setSessionListCacheReady(false, for: owner)
-        refreshSessionListCache(for: workspace, owner: owner)
-    }
-
-    /// A cleared System deferral that starts no refresh must not leave a join pending on it (§5.5):
-    /// a scheduled switch/adoption replaces the owner, Agent Mode off retains deferred-inactive, and
-    /// otherwise the abandoned deferral settles with the existing skip policy (empty base, ready).
-    private func settleDeclinedSystemDeferralJoin() {
-        // An in-flight switch is not relied on to settle it: an aborted switch keeps this owner, and a
-        // completed one installs a successor that discards this join anyway.
-        guard initialSystemWorkspaceSessionListRefreshDeferralReason == nil,
-              let owner = currentPaneOwner,
-              let join = sessionIndexStore.ownerValidatedSidebarRestoreJoin,
-              join.index == .deferred(.initialSystemDeferral)
-        else { return }
-        if !isAgentModeActive {
-            sessionIndexStore.deferSidebarRestoreIndex(.agentModeInactive, owner: owner)
-            return
-        }
-        sessionIndexStore.recordSidebarRestoreIndexTerminal(
-            generation: nil,
-            owner: owner,
-            outcome: .skipped,
-            entries: [:],
-            ready: true
-        )
-    }
-
     func toggleContextComposerIfActive() {
         guard isAgentModeActive else { return }
         ui.contextDrawer.toggle()
@@ -1338,11 +1290,12 @@ extension AgentModeViewModel {
                     "agentActivation.inactive windowID=\(windowID) workspaceID=\(restorePerfRecorder.shortID(workspaceIDForLog))"
                 )
             #endif
-            if runtimeHost.workspaceActivation == nil {
+            if canonicalWorkspaceHostPreparation == nil, runtimeHost.workspaceActivation == nil {
                 codexCoordinator.stop()
                 claudeCoordinator.stop()
                 piCoordinator.stop()
             }
+            stopCodexModelsSubscription()
             stopOpenCodeModelsSubscription()
             stopCursorModelsSubscription()
             let cancelledOwner = activeSessionIndexRefreshToken?.owner
@@ -1356,6 +1309,7 @@ extension AgentModeViewModel {
             }
             return
         }
+        updateCodexModelPolling()
         let targetTabID = pendingTabIDForLoad ?? currentTabID
         #if DEBUG
             let targetTabIDForLog = targetTabID?.uuidString.prefix(8).description ?? "nil"
@@ -1412,6 +1366,7 @@ extension AgentModeViewModel {
               let host = preservableExecutionHost()
         else { return nil }
         host.scope.retainExecutableHost()
+        ui.sharedSession.detach()
         windowCloseState.hasDetachedPresentation = true
         withdrawUnpublishedComposerSubmissionsForPresentationLoss()
         detachRunPresentation()
@@ -1482,6 +1437,7 @@ extension AgentModeViewModel {
         workspaceAdoption?.refuse()
         queuedWorkspaceSwitchOwner = nil
         unregisterObserverRegistrations()
+        stopCodexModelsSubscription()
         stopOpenCodeModelsSubscription()
         stopCursorModelsSubscription()
         uiRefreshTask?.cancel()

@@ -1,12 +1,12 @@
 import Darwin
 import Foundation
 @testable import RepoPromptACPProviders
+import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptSettingsCore
 @_spi(TestSupport) @testable import RepoPromptApp
 import XCTest
-import RepoPromptAgentProviderContracts
 
 final class OpenCodeACPModelDiscoveryTests: XCTestCase {
     func testObservationKeySharesSettingsIdentityWithoutChangingWireModel() {

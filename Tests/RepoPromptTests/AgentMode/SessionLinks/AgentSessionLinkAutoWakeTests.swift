@@ -3,6 +3,7 @@ import Foundation
 import MCP
 import RepoPromptACPProviders
 import RepoPromptAgentProviderContracts
+import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 @testable import RepoPromptApp
 import RepoPromptDomainRuntime
@@ -10,6 +11,7 @@ import RepoPromptInstrumentation
 @testable import RepoPromptMCPServer
 import RepoPromptRemoteProtocol
 import RepoPromptSettingsCore
+import RepoPromptTestSupport
 @testable import RepoPromptWorkspaceContext
 import XCTest
 
@@ -1526,8 +1528,8 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
             return try await prepare(candidate, owner, activations)
         }
         try await activateVisibleLifetimeWorkspace(workspace, in: window, expectsHost: false)
-        let navigation = AgentModeNavigationController(isSystemWorkspaceMode: workspace.isSystemWorkspace)
-        navigation.onAppear(isSystem: workspace.isSystemWorkspace, windowState: window, agentModeVM: agent)
+        let navigation = AgentModeNavigationController()
+        navigation.onAppear(isEmptyWorkspace: false, windowState: window, agentModeVM: agent)
         let outgoing = agent.runtimeHost
         guard case let .workspaceActivationFailed(initialOwner) = agent.ui.transcript.snapshot.panePresentation else {
             return XCTFail("A refused workspace activation must finish restoring and offer Retry")
@@ -1679,8 +1681,8 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
         }
 
         try await activateVisibleLifetimeWorkspace(workspace, in: window, expectsHost: false)
-        let navigation = AgentModeNavigationController(isSystemWorkspaceMode: workspace.isSystemWorkspace)
-        navigation.onAppear(isSystem: workspace.isSystemWorkspace, windowState: window, agentModeVM: agent)
+        let navigation = AgentModeNavigationController()
+        navigation.onAppear(isEmptyWorkspace: false, windowState: window, agentModeVM: agent)
         let outgoing = agent.runtimeHost
         guard case let .workspaceActivationFailed(initialOwner) = agent.ui.transcript.snapshot.panePresentation else {
             return XCTFail("A refused workspace activation must settle and offer Retry")
@@ -1888,6 +1890,10 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
         try await runVisibleLifetimeWitness(switchWorkspace: false, submission: .oversightProjection)
     }
 
+    func testCanonicalWorkspaceSwitchParksAndRestoresSavedOversight() async throws {
+        try await runVisibleLifetimeWitness(switchWorkspace: true, submission: .oversightWorkspaceSwitch)
+    }
+
     func testCanonicalDelegationDecisionResumesIdleSessionAcrossSeparatedHostRoute() async throws {
         try await runVisibleLifetimeWitness(switchWorkspace: false, submission: .delegationDecisionResume)
     }
@@ -1992,7 +1998,7 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
 
     private enum VisibleSubmission: Equatable {
         case composer, composerWithHiddenRow, remoteFollowUp, composerWhileSwitchingTabs
-        case oversightProjection, oversightWhileSwitchingTabs, delegationDecisionResume
+        case oversightProjection, oversightWhileSwitchingTabs, oversightWorkspaceSwitch, delegationDecisionResume
         case firstMessage(FirstSaveAction)
 
         var createsSession: Bool {
@@ -2257,7 +2263,8 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
         tab.activeAgentSessionID = submission.createsSession ? nil : sessionID
         var workspace = WorkspaceModel(name: "Original", repoPaths: [root.path], customStoragePath: directory.appendingPathComponent("first"))
         var siblingTab = ComposeTabState()
-        let needsObserver = revokeLinkStartedRun || withOutboundLink || submission == .oversightProjection || submission == .oversightWhileSwitchingTabs
+        let needsObserver = revokeLinkStartedRun || withOutboundLink
+            || [.oversightProjection, .oversightWhileSwitchingTabs, .oversightWorkspaceSwitch].contains(submission)
         if needsObserver { siblingTab.activeAgentSessionID = UUID() }
         workspace.composeTabs = detachedShutdown == .sessionDeletion || needsObserver || submission.switchesDuringStartup || submission == .firstMessage(.switchTabs)
             ? [tab, siblingTab] : [tab]
@@ -2355,8 +2362,8 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
         } else {
             failedSaveDestination = nil
         }
-        let navigation = AgentModeNavigationController(isSystemWorkspaceMode: workspace.isSystemWorkspace)
-        navigation.onAppear(isSystem: workspace.isSystemWorkspace, windowState: window, agentModeVM: agent)
+        let navigation = AgentModeNavigationController()
+        navigation.onAppear(isEmptyWorkspace: false, windowState: window, agentModeVM: agent)
         var presentedTarget: AgentComposerSubmitTarget?
         try await AsyncTestWait.waitUntil("present the original composer") {
             guard agent.currentTabID == tab.id, agent.sessions[tab.id] === session else { return false }
@@ -2402,6 +2409,14 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
                 XCTFail("Closing physical window must not dispatch a delegation decision")
             }
             XCTAssertEqual(provider.promptedMessages.count, 1)
+            return
+        }
+        if submission == .oversightWorkspaceSwitch {
+            try await assertOversightRestoredAfterWorkspaceSwitch(
+                window: window, workspace: workspace, otherWorkspace: second,
+                observerTab: siblingTab, target: session, directory: directory
+            )
+            XCTAssertTrue(provider.promptedMessages.isEmpty)
             return
         }
         if submission == .oversightProjection {
@@ -2520,7 +2535,7 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
                         sessionID: sessionID, message: prompt
                     ), authorizeDispatch: {})
                 }
-            case .firstMessage, .oversightProjection, .oversightWhileSwitchingTabs, .delegationDecisionResume:
+            case .firstMessage, .oversightProjection, .oversightWhileSwitchingTabs, .oversightWorkspaceSwitch, .delegationDecisionResume:
                 return XCTFail("First messages must enter through the unlinked composer")
             }
         }
@@ -2677,6 +2692,10 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
                 XCTAssertEqual(visible.map(\.standardizedFullPath), [otherRoot.standardizedFileURL.path])
             }
             try await completeHeldTool?()
+            if otherRoot != nil {
+                let retained = await window.workspaceRuntimeRegistry?.runtime(for: workspace.id)
+                XCTAssertTrue(retained?.fileContextStore === rootLease.resources.files, "The running Agent still holds the original workspace runtime")
+            }
             try await activateVisibleLifetimeWorkspace(workspace, in: window)
             if otherRoot != nil {
                 let visible = await window.workspaceFilesViewModel.workspaceFileContextStore.rootRefs(scope: .visibleWorkspace)
@@ -3044,7 +3063,8 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
     }
 
     private func addVisibleLink(
-        agent: AgentModeViewModel, observerTab: ComposeTabState, workspace: WorkspaceModel, targetSessionID: UUID
+        agent: AgentModeViewModel, observerTab: ComposeTabState, workspace: WorkspaceModel, targetSessionID: UUID,
+        intentStore: AgentSessionOversightIntentStore? = nil
     ) async throws -> (AgentSessionLinkRuntimeBridge, DomainAgentSessionLinkEndpointIdentity) {
         let host = agent.runtimeHost
         let observer = host.scope.makeSession(tabID: observerTab.id)
@@ -3060,6 +3080,7 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
             runtimeID: UUID(), lifecycleGeneration: 1, processID: 1, mode: .app, createdAt: Date()
         ))
         let bridge = AgentSessionLinkRuntimeBridge(authority: authority, host: WindowStatesManager.shared, toolAdvertisementInvalidator: { _ in })
+        if let intentStore { await bridge.bootstrapIntentStore(intentStore) }
         let candidates = WindowStatesManager.shared.agentSessionLinkCandidates(forSessionIDs: [observerID, targetSessionID], includeLocation: false)
         XCTAssertEqual(candidates[observerID]?.map(\.domainEndpoint), [endpoint])
         XCTAssertEqual(candidates[targetSessionID]?.map(\.windowID), [host.routeID])
@@ -3069,6 +3090,57 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
             throw CancellationError()
         }
         return (bridge, endpoint)
+    }
+
+    private func assertOversightRestoredAfterWorkspaceSwitch(
+        window: WindowState, workspace: WorkspaceModel, otherWorkspace: WorkspaceModel,
+        observerTab: ComposeTabState, target: AgentTabSession, directory: URL
+    ) async throws {
+        let agent = window.agentModeViewModel
+        let host = agent.runtimeHost
+        let targetID = try XCTUnwrap(target.activeAgentSessionID)
+        let store = AgentSessionOversightIntentStore(
+            fileURL: directory.appendingPathComponent(AgentSessionOversightIntentStore.filename),
+            backupsDirectoryURL: directory.appendingPathComponent("Backups"), mode: .enabled
+        )
+        let (bridge, observer) = try await addVisibleLink(
+            agent: agent, observerTab: observerTab, workspace: workspace, targetSessionID: targetID, intentStore: store
+        )
+        let pair = AgentSessionOversightIntent(observerSessionID: observer.sessionID, targetSessionID: targetID)
+        let savedToken = await store.token(for: pair)
+        let originalToken = try XCTUnwrap(savedToken)
+        let originalInventory = await bridge.authority.links(forObserverEndpoint: observer)
+        XCTAssertEqual(originalInventory.items.map(\.targetSessionID), [targetID])
+        let originalLink = try XCTUnwrap(originalInventory.items.first)
+        let originalReference = DomainAgentSessionLinkReference(linkID: originalLink.linkID, generation: originalLink.generation)
+        XCTAssertEqual(observer.windowID, host.routeID)
+        XCTAssertNotEqual(observer.windowID, window.windowID)
+
+        agent.test_workspaceSwitchOversightBridge = bridge
+        defer { agent.test_workspaceSwitchOversightBridge = nil }
+        try await activateVisibleLifetimeWorkspace(otherWorkspace, in: window)
+        addVisibleLifetimeHostCleanup(agent.runtimeHost)
+        XCTAssertFalse(host.scope.presentation.hasPresenter(for: target))
+        XCTAssertTrue(host.scope.sessions[target.tabID] === target)
+        let parkedGrant = await bridge.authority.activeGrant(for: originalReference)
+        let parkedToken = await store.token(for: pair)
+        XCTAssertNil(parkedGrant)
+        XCTAssertEqual(parkedToken, originalToken)
+
+        try await activateVisibleLifetimeWorkspace(workspace, in: window)
+        XCTAssertTrue(agent.runtimeHost === host)
+        try await AsyncTestWait.waitUntil("present and publish discovery for the returned workspace") {
+            let discovery = agent.agentSessionLinkDiscoveryState
+            return discovery.isComplete && discovery.epoch.workspaceID == workspace.id && host.scope.presentation.hasPresenter(for: target)
+        }
+        // This isolated bridge has no app launch restore queue. Its discovery still comes from the real window.
+        bridge.noteTopologyMayHaveChanged()
+        bridge.launchCoordinatorIfNeeded().updateTopologyState(.completeAllEntriesConsumed)
+        await bridge.test_settleLaunchReconciliation()
+        let restored = await bridge.authority.links(forObserverEndpoint: observer)
+        XCTAssertEqual(restored.items.map(\.targetSessionID), [targetID])
+        let replacement = try XCTUnwrap(restored.items.first)
+        XCTAssertNotEqual(DomainAgentSessionLinkReference(linkID: replacement.linkID, generation: replacement.generation), originalReference)
     }
 
     private func assertExplicitDetachedShutdown(
@@ -3165,8 +3237,8 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
         action: FirstSaveAction
     ) async throws {
         let agent = window.agentModeViewModel
-        let navigation = AgentModeNavigationController(isSystemWorkspaceMode: workspace.isSystemWorkspace)
-        navigation.onAppear(isSystem: workspace.isSystemWorkspace, windowState: window, agentModeVM: agent)
+        let navigation = AgentModeNavigationController()
+        navigation.onAppear(isEmptyWorkspace: false, windowState: window, agentModeVM: agent)
         let openedNewChat = action == .repromptRefresh
         if openedNewChat { await agent.openNewAgentComposer() }
         let editorTabID = try XCTUnwrap(agent.currentTabID)
@@ -4071,7 +4143,7 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
             case "writer":
                 host.scope.replaceSessions([:])
                 host.scope.replaceSessions([session.tabID: session])
-            case "activation": activations.receiveWorkspaceSwitchNotification(host.scope.persistence.composition?.workspace())
+            case "activation": activations.receiveWorkspaceSwitchNotification(host.scope.persistence.composition?.workspace() as? WorkspaceModel)
             case "rebase":
                 var peer = originalAuthority
                 peer.commandWillExecuteForTesting = nil
@@ -4236,7 +4308,7 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
             }
             await gate.waitUntilEntered()
             switch change {
-            case "activation": activations.receiveWorkspaceSwitchNotification(f.scope.persistence.composition?.workspace())
+            case "activation": activations.receiveWorkspaceSwitchNotification(f.scope.persistence.composition?.workspace() as? WorkspaceModel)
             case "context": try await changeContext()
             case "writer":
                 host.scope.replaceSessions([:])
@@ -4494,12 +4566,6 @@ final class AgentSessionLinkExecutionRuntimeTests: XCTestCase {
                 if let start { await start(command.writer.session, text, outcome) }
                 else { XCTFail("This fixture must never launch a provider") }
                 return nil
-            },
-            settleSelfCompact: { session in XCTAssertNil(session.selfCompactState.active) },
-            selfCompactBlocksWake: { $0.selfCompactState.blocksAutomaticWake },
-            selfCompactHoldsWakeAcquisition: { session in
-                XCTAssertNil(session.selfCompactState.active)
-                return false
             }
         ), diagnostics: NoopAgentSessionLinkCatalogEventSink())
         runtime.test_endpointRead = onEndpointRead
@@ -5197,7 +5263,7 @@ final class AgentSessionLinkAutoWakeTests: XCTestCase {
             conversationID: "overfull"
         )
         let runtime = fixture.viewModel.linkExecutionRuntime
-        XCTAssertFalse(runtime.agentSessionLinkPeriodicWakeIsEligible(fixture.session, endpoint: endpoint, requiresReadyCatalog: false))
+        XCTAssertFalse(runtime.agentSessionLinkPeriodicWakeIsEligible(fixture.session, endpoint: endpoint))
         XCTAssertFalse(runtime.agentSessionLinkAcquireAutoWakePhysicalDispatch(for: fixture.session, dispatchID: dispatchID))
         XCTAssertEqual(fixture.session.oversight.pendingAutoWake?.wakeID, attempt.wakeID)
     }
@@ -10683,6 +10749,151 @@ final class AgentSessionLinkAutoWakeTests: XCTestCase {
 
     // MARK: - Periodic idle scheduling and shared dispatch ownership
 
+    func testUnlinkedKeepAliveReachesNativeProviderWithoutCatalog() async throws {
+        // Startup can reload connection flags. Use the test runner's isolated defaults, never
+        // a real CLI connection or the user's defaults, and restore the fixture flag on exit.
+        let defaults = UserDefaults.standard
+        let previousConnection = defaults.object(forKey: "ClaudeCodeConnected")
+        defaults.set(true, forKey: "ClaudeCodeConnected")
+        defer { defaults.set(previousConnection, forKey: "ClaudeCodeConnected") }
+        let tabID = UUID()
+        let controller = MonitorFakeNativeController()
+        await controller.setImmediateReplyDuringSend(true)
+        let manager = AgentSessionLinkEndpointTestSupport.makeWorkspace(tabID: tabID, name: "Unlinked Keep-alive")
+        let viewModel = AgentModeViewModel(
+            testWindowID: 41,
+            codexControllerFactory: { _, _, _, _, _, _ in fatalError("Unexpected Codex startup") },
+            claudeControllerFactory: { _, _, _, _ in controller },
+            connectionPolicyInstaller: { _, _, _, _, _, _, _, _, _, _, _, _, _ in },
+            mcpServerEnabler: { true },
+            testPromptManager: manager.promptViewModel,
+            testWorkspaceManager: manager
+        )
+        viewModel.test_initializeRunService(expectedPIDPolicyArmer: { _ in true })
+        retained.append(viewModel)
+        defer { withExtendedLifetime(manager) {} }
+        viewModel.test_setCurrentTabIDOverride(tabID)
+        let session = viewModel.session(for: tabID)
+        session.selectedAgent = .claudeCode
+        session.hasLoadedPersistedState = true
+        let sessionID = UUID()
+        _ = try XCTUnwrap(viewModel.test_installPersistentSessionBinding(sessionID: sessionID, on: session, updateWorkspaceMetadata: true))
+        session.recordRestorationAuthoritative(.persistedPayloadApplied)
+        let runtime = viewModel.linkExecutionRuntime
+        let endpoint = try AgentSessionLinkEndpointTestSupport.endpoint(viewModel, tabID: tabID)
+        viewModel.agentSessionLinkPeriodicObserverIsLive = { $0 == endpoint }
+        XCTAssertNotNil(runtime.admit(endpoint: endpoint))
+        XCTAssertTrue(AgentModelCatalog.isAgentAvailable(.claudeCode, availability: viewModel.agentAvailabilityContext))
+        XCTAssertTrue(AgentSessionLinkExecutionRuntime.agentSessionLinkPeriodicWakeSessionIsIdle(session))
+        let clock = installSnoozeClock(.init(viewModel: viewModel, session: session, sessionID: sessionID, tabID: tabID, workspaceManager: manager, nativeController: controller))
+        XCTAssertTrue(viewModel.agentSessionLinkSetPeriodicIdleWake(.intervalSeconds(600), for: endpoint))
+        XCTAssertTrue(viewModel.agentSessionLinkSetPeriodicIdleWake(.enabled(true), for: endpoint))
+        let deadline = try XCTUnwrap(session.oversight.periodicDeadline, "A restored chat does not need outbound links or a catalog to arm Keep-alive")
+        let token = try XCTUnwrap(session.oversight.periodicDeadlineToken)
+        clock.advanceWithoutFiring(seconds: 600)
+        runtime.agentSessionLinkPeriodicWakeDeadline(endpoint: endpoint, token: token, deadline: deadline)
+        let reservation = try XCTUnwrap(session.oversight.pendingAutoWake)
+        XCTAssertTrue(reservation.isPeriodic)
+        let task = try XCTUnwrap(reservation.task)
+        await task.value
+        let sends = await controller.sentMessages
+        XCTAssertEqual(sends, [AgentSessionLinkExecutionRuntime.periodicWakeMessage])
+        XCTAssertNil(session.oversight.lastOversightWakeDispatch)
+    }
+
+    func testKeepAliveProjectionDoesNotArmOrReplaceDeadlinesAcross300Chats() throws {
+        let clock = AgentSessionLinkAutoWakeSnoozeTestClock()
+        var total = 0
+        var armed = 0
+        var liveSessions: [AgentTabSession] = []
+        defer { liveSessions.forEach { $0.oversight.retirePeriodicScheduling() } }
+        for window in 0 ..< 35 {
+            let fixture = try makeFixture(catalogReady: false, windowID: window + 100)
+            let viewModel = fixture.viewModel
+            let runtime = viewModel.linkExecutionRuntime
+            let scope = try XCTUnwrap(runtime.scope)
+            let workspaceID = try XCTUnwrap(fixture.workspaceManager.activeWorkspaceID)
+            let count = window < 20 ? 9 : 8
+            let sessions = Dictionary(uniqueKeysWithValues: (0 ..< count).map { index in
+                let session = index == 0 ? fixture.session : AgentTabSession(tabID: UUID())
+                if index != 0 {
+                    session.installPersistentSessionBinding(.init(tabID: session.tabID, sessionID: UUID(), workspaceID: workspaceID))
+                }
+                session.hasLoadedPersistedState = true
+                session.recordRestorationAuthoritative(.persistedPayloadApplied)
+                session.oversight.snoozeClock = clock.clock
+                session.oversight.periodicIdleWakeEnabled = index.isMultiple(of: 2)
+                session.oversight.periodicIdleWakeAllowsStandalone = session.oversight.periodicIdleWakeEnabled
+                return (session.tabID, session)
+            })
+            scope.replaceSessions(sessions)
+            viewModel.agentSessionLinkPeriodicObserverIsLive = { $0.windowID == window + 100 }
+            if window.isMultiple(of: 7) { try publishInventory(fixture, revision: 1) }
+            for session in sessions.values {
+                liveSessions.append(session)
+                total += 1
+                let endpoint = try AgentSessionLinkEndpointTestSupport.endpoint(viewModel, tabID: session.tabID)
+                XCTAssertEqual(viewModel.makeStatusPillsSnapshot(subject: .tab(session.tabID)).keepAlive?.endpoint, endpoint)
+                XCTAssertNil(session.oversight.periodicDeadlineTask, "Projection is not an arming event")
+                runtime.agentSessionLinkReconcilePeriodicWake(for: endpoint)
+                let token = session.oversight.periodicDeadlineToken
+                if session.oversight.periodicIdleWakeEnabled {
+                    armed += 1
+                    XCTAssertNotNil(token)
+                    XCTAssertNotNil(session.oversight.periodicDeadlineTask)
+                } else {
+                    XCTAssertNil(token)
+                    XCTAssertNil(session.oversight.periodicDeadlineTask)
+                }
+                for _ in 0 ..< 3 {
+                    _ = viewModel.makeStatusPillsSnapshot(subject: .tab(session.tabID))
+                }
+                XCTAssertEqual(session.oversight.periodicDeadlineToken, token)
+                XCTAssertNil(session.oversight.pendingAutoWake)
+            }
+        }
+        XCTAssertEqual(total, 300)
+        XCTAssertEqual(armed, 160)
+    }
+
+    func testLegacyKeepAliveRequiresLiveOversightUntilExplicitlyEnabledForStandaloneUse() throws {
+        let fixture = try makeFixture(catalogReady: false)
+        let runtime = fixture.viewModel.linkExecutionRuntime
+        let clock = installSnoozeClock(fixture)
+        let endpoint = try AgentSessionLinkEndpointTestSupport.endpoint(fixture.viewModel, tabID: fixture.tabID)
+        fixture.viewModel.agentSessionLinkPeriodicObserverIsLive = { $0 == endpoint }
+        let session = fixture.session
+        session.oversight.periodicIdleWakeEnabled = true
+        session.oversight.periodicIdleWakeIntervalSeconds = 600
+        defer { session.oversight.retirePeriodicScheduling() }
+
+        runtime.agentSessionLinkReconcilePeriodicWake(for: endpoint)
+        XCTAssertTrue(session.oversight.periodicIdleWakeRequiresOversight)
+        XCTAssertNil(session.oversight.periodicDeadline, "An absent inventory cannot authorize a legacy wake")
+        try publishInventory(fixture, revision: 1)
+        let deadline = try XCTUnwrap(session.oversight.periodicDeadline)
+        let token = try XCTUnwrap(session.oversight.periodicDeadlineToken)
+        XCTAssertEqual(deadline, clock.instant.advanced(by: .seconds(600)))
+
+        let hold = runtime.agentSessionLinkWithholdPromptInventory(for: endpoint)
+        XCTAssertNil(session.oversight.periodicDeadline)
+        runtime.agentSessionLinkReleasePromptInventoryHold(
+            hold, for: endpoint, publishing: Self.inventory(observerSessionID: fixture.sessionID, revision: 2, targetCount: 0)
+        )
+        clock.advanceWithoutFiring(seconds: 600)
+        runtime.agentSessionLinkPeriodicWakeDeadline(endpoint: endpoint, token: token, deadline: deadline)
+        XCTAssertNil(session.oversight.periodicDeadline, "Removing the last link keeps the old setting dormant")
+        XCTAssertNil(session.oversight.pendingAutoWake)
+        XCTAssertTrue(runtime.setWakePolicy(.periodicIdle(.intervalSeconds(7200)), for: endpoint))
+        XCTAssertTrue(session.oversight.periodicIdleWakeRequiresOversight)
+        XCTAssertNil(session.oversight.periodicDeadline)
+
+        XCTAssertTrue(runtime.setWakePolicy(.periodicIdle(.enabled(true)), for: endpoint))
+        XCTAssertFalse(session.oversight.periodicIdleWakeRequiresOversight)
+        XCTAssertEqual(session.oversight.periodicDeadline, clock.instant.advanced(by: .seconds(7200)))
+        XCTAssertNil(session.oversight.pendingAutoWake)
+    }
+
     private func periodicFixture() throws -> (Fixture, AgentSessionLinkAutoWakeSnoozeTestClock, DomainAgentSessionLinkEndpointIdentity) {
         let fixture = try makeFixture()
         fixture.viewModel.agentSessionLinkPeriodicObserverIsLive = { _ in true }
@@ -10690,6 +10901,7 @@ final class AgentSessionLinkAutoWakeTests: XCTestCase {
         try publishInventory(fixture, revision: 1)
         let endpoint = try AgentSessionLinkEndpointTestSupport.endpoint(fixture.viewModel, tabID: fixture.tabID)
         fixture.session.oversight.periodicIdleWakeEnabled = true
+        fixture.session.oversight.periodicIdleWakeAllowsStandalone = true
         fixture.session.oversight.periodicIdleWakeIntervalSeconds = 600
         fixture.viewModel.linkExecutionRuntime.agentSessionLinkReconcilePeriodicWake(for: endpoint)
         return (fixture, clock, endpoint)
@@ -10720,7 +10932,7 @@ final class AgentSessionLinkAutoWakeTests: XCTestCase {
             targetIndices: [], laneIndices: [0], attentionRequests: [attention]
         )
         XCTAssertTrue(fixture.session.oversight.autoWakeReevaluationOwed)
-        XCTAssertTrue(fixture.viewModel.agentSessionLinkSetPeriodicIdleWake(enabled: false, seconds: 600, for: endpoint))
+        XCTAssertTrue(fixture.viewModel.agentSessionLinkSetPeriodicIdleWake(.enabled(false), for: endpoint))
         let successor = try XCTUnwrap(fixture.session.oversight.pendingAutoWake)
         XCTAssertFalse(successor.isPeriodic)
         XCTAssertNotNil(successor.requiredAttentionOccurrence)
@@ -11160,16 +11372,43 @@ final class AgentSessionLinkAutoWakeTests: XCTestCase {
         }
     }
 
-    func testPeriodicWithheldInventoryAndHostRetirementFailClosed() throws {
+    func testPeriodicCanCarrySuspensionNoticeWithoutLaneData() throws {
+        let (fixture, clock, endpoint) = try periodicFixture()
+        let runtime = fixture.viewModel.linkExecutionRuntime
+        let original = try XCTUnwrap(runtime.agentSessionLinkPromptClaim(
+            for: fixture.session, dispatchID: .headlessRun(runID: UUID())
+        ))
+        runtime.acceptAgentSessionLinkPromptClaim(original)
+        _ = try reservePeriodic(fixture, clock: clock, endpoint: endpoint)
+        fixture.session.oversight.pendingAutoWake?.phase = .preparingDispatch
+        fixture.session.isMCPOriginated = true
+        let raw = AgentSessionLinkPromptDispatchID.headlessRun(runID: UUID())
+        let closing = runtime.agentSessionLinkDecoratedProviderText("periodic", session: fixture.session, dispatchID: raw)
+        let claim = try XCTUnwrap(closing.claim)
+        XCTAssertEqual(claim.membership?.kind, .suspension)
+        XCTAssertFalse(claim.hasLinks)
+        XCTAssertNil(claim.passive)
+        XCTAssertTrue(runtime.agentSessionLinkAcquirePhysicalDispatch(for: fixture.session, dispatchID: raw))
+    }
+
+    func testPeriodicDoesNotRequireInventoryButRetirementFailsClosed() throws {
         let (fixture, clock, endpoint) = try periodicFixture()
         _ = try reservePeriodic(fixture, clock: clock, endpoint: endpoint)
         fixture.session.oversight.pendingAutoWake?.phase = .preparingDispatch
         let raw = AgentSessionLinkPromptDispatchID.codexFallback(queueID: UUID())
-        _ = fixture.viewModel.linkExecutionRuntime.agentSessionLinkDecoratedProviderText("periodic", session: fixture.session, dispatchID: raw)
-        _ = fixture.viewModel.linkExecutionRuntime.agentSessionLinkWithholdPromptInventory(for: endpoint)
-        XCTAssertEqual(fixture.session.oversight.pendingAutoWake?.phase, .cancelledBeforeDispatch)
-        XCTAssertFalse(fixture.viewModel.linkExecutionRuntime.agentSessionLinkAcquirePhysicalDispatch(for: fixture.session, dispatchID: raw))
+        let runtime = fixture.viewModel.linkExecutionRuntime
+        let reserved = runtime.agentSessionLinkDecoratedProviderText("periodic", session: fixture.session, dispatchID: raw)
+        XCTAssertNotNil(reserved.claim)
+        _ = runtime.agentSessionLinkWithholdPromptInventory(for: endpoint)
+        XCTAssertEqual(fixture.session.oversight.pendingAutoWake?.phase, .preparingDispatch)
+        XCTAssertTrue(runtime.agentSessionLinkPeriodicWakeIsEligible(fixture.session, endpoint: endpoint))
+        XCTAssertFalse(
+            runtime.agentSessionLinkAcquirePhysicalDispatch(for: fixture.session, dispatchID: raw),
+            "Withdrawn inventory must not release an already-reserved periodic supplement"
+        )
+        XCTAssertTrue(runtime.agentSessionLinkPromptClaimOutcome(for: fixture.session, dispatchID: raw).mustAbortDispatch)
         fixture.viewModel.agentSessionLinkPeriodicObserverIsLive = { _ in false }
+        XCTAssertFalse(runtime.agentSessionLinkAcquirePhysicalDispatch(for: fixture.session, dispatchID: raw))
         XCTAssertFalse(fixture.viewModel.linkExecutionRuntime.agentSessionLinkPeriodicWakeIsEligible(fixture.session, endpoint: endpoint))
     }
 
@@ -11648,7 +11887,7 @@ extension AgentSessionLinkAutoWakeTests {
             let claim = try reserveQuietWake(fixture)
             XCTAssertFalse(fixture.viewModel.linkExecutionRuntime.selfNoopHintIsCurrent(for: fixture.session), "A family-ready fixture without the returned definition is not quiet support")
             XCTAssertFalse(claim.routineQuietCheckIn)
-            XCTAssertFalse(claim.fragment.contains("Nothing needed? Call self_noop."))
+            XCTAssertFalse(claim.fragment.contains("Nothing needed? Call self_noop"))
             let owner = try beginAndAcquireQuietWake(fixture, claim: claim)
             XCTAssertNil(fixture.session.quietLedger.candidateStartKey(owner: owner))
             XCTAssertTrue(fixture.viewModel.linkExecutionRuntime.agentSessionLinkAcquirePhysicalDispatch(for: fixture.session, dispatchID: claim.dispatchID))
@@ -11924,7 +12163,7 @@ extension AgentSessionLinkAutoWakeTests {
         let gate = AutoWakeCatalogAuthorityGate()
         await fixture.nativeController.setSendSuspension { _ = await gate.requirement() }
         addTeardownBlock { await gate.open() }
-        let intent = try ClaudeAgentModeCoordinator.NativeSessionIntent.runAttempt(ownership: owner, runID: XCTUnwrap(fixture.session.runID))
+        let intent = try ClaudeNativeSessionIntent.runAttempt(ownership: owner, runID: XCTUnwrap(fixture.session.runID))
         let producer = Task { @MainActor in
             await fixture.viewModel.test_claudeCoordinator.test_sendClaudeNativeMessage(
                 session: fixture.session, text: "", attachments: [], intent: intent,
@@ -12038,7 +12277,7 @@ extension AgentSessionLinkAutoWakeTests {
                 for: fixture.session, dispatchID: .autoWake(wakeID: wakeID)
             ))
             XCTAssertFalse(claim.routineQuietCheckIn)
-            XCTAssertFalse(claim.fragment.contains("Nothing needed? Call self_noop."))
+            XCTAssertFalse(claim.fragment.contains("Nothing needed? Call self_noop"))
             XCTAssertFalse(
                 try XCTUnwrap(claim.passive).receipt.deliveredStatuses.isEmpty,
                 "negative control carries real pending content, not an absent claim"
@@ -12110,7 +12349,7 @@ extension AgentSessionLinkAutoWakeTests {
         addTeardownBlock { await firstGate.open()
             await secondGate.open()
         }
-        let firstIntent = try ClaudeAgentModeCoordinator.NativeSessionIntent.runAttempt(ownership: firstOwner, runID: XCTUnwrap(fixture.session.runID))
+        let firstIntent = try ClaudeNativeSessionIntent.runAttempt(ownership: firstOwner, runID: XCTUnwrap(fixture.session.runID))
         let w1 = Task { @MainActor in
             await fixture.viewModel.test_claudeCoordinator.test_sendClaudeNativeMessage(
                 session: fixture.session, text: "", attachments: [], intent: firstIntent, allowsCatalogRouteControllerRecovery: false
@@ -12125,7 +12364,7 @@ extension AgentSessionLinkAutoWakeTests {
         let second = try reserveQuietWake(fixture)
         XCTAssertNotEqual(first.dispatchID, second.dispatchID)
         let secondOwner = try beginAndAcquireQuietWake(fixture, claim: second)
-        let secondIntent = try ClaudeAgentModeCoordinator.NativeSessionIntent.runAttempt(ownership: secondOwner, runID: XCTUnwrap(fixture.session.runID))
+        let secondIntent = try ClaudeNativeSessionIntent.runAttempt(ownership: secondOwner, runID: XCTUnwrap(fixture.session.runID))
         let w2 = Task { @MainActor in
             await fixture.viewModel.test_claudeCoordinator.test_sendClaudeNativeMessage(
                 session: fixture.session, text: "", attachments: [], intent: secondIntent, allowsCatalogRouteControllerRecovery: false
@@ -12369,7 +12608,7 @@ extension AgentSessionLinkAutoWakeTests {
         observer.session.runState = .completed
         let claim = try reserveQuietWake(observer)
         let owner = try beginAndAcquireQuietWake(observer, claim: claim)
-        let intent = try ClaudeAgentModeCoordinator.NativeSessionIntent.runAttempt(ownership: owner, runID: XCTUnwrap(observer.session.runID))
+        let intent = try ClaudeNativeSessionIntent.runAttempt(ownership: owner, runID: XCTUnwrap(observer.session.runID))
         _ = await observer.viewModel.test_claudeCoordinator.test_sendClaudeNativeMessage(
             session: observer.session, text: "", attachments: [], intent: intent, allowsCatalogRouteControllerRecovery: false
         )
@@ -12613,7 +12852,7 @@ extension AgentSessionLinkAutoWakeTests {
                         if reminder {
                             let owner = fixture.session.beginRunAttempt(source: "test.copy.primer")
                             fixture.session.runState = .running
-                            let intent = try ClaudeAgentModeCoordinator.NativeSessionIntent.runAttempt(ownership: owner, runID: XCTUnwrap(fixture.session.runID))
+                            let intent = try ClaudeNativeSessionIntent.runAttempt(ownership: owner, runID: XCTUnwrap(fixture.session.runID))
                             _ = await fixture.viewModel.test_claudeCoordinator.test_sendClaudeNativeMessage(
                                 session: fixture.session, text: "primer", attachments: [], intent: intent, allowsCatalogRouteControllerRecovery: false
                             )
@@ -12631,13 +12870,13 @@ extension AgentSessionLinkAutoWakeTests {
                         XCTAssertFalse(fixture.viewModel.linkExecutionRuntime.selfNoopHintIsCurrent(for: fixture.session))
                         XCTAssertFalse(claim.routineQuietCheckIn, "Routine opportunity alone cannot substitute for current returned-definition evidence")
                         let owner = try beginAndAcquireQuietWake(fixture, claim: claim)
-                        let intent = try ClaudeAgentModeCoordinator.NativeSessionIntent.runAttempt(ownership: owner, runID: XCTUnwrap(fixture.session.runID))
+                        let intent = try ClaudeNativeSessionIntent.runAttempt(ownership: owner, runID: XCTUnwrap(fixture.session.runID))
                         _ = await fixture.viewModel.test_claudeCoordinator.test_sendClaudeNativeMessage(
                             session: fixture.session, text: "", attachments: [], intent: intent, allowsCatalogRouteControllerRecovery: false
                         )
                         let sent = await fixture.nativeController.sentMessages
                         let physical = try XCTUnwrap(sent.last)
-                        XCTAssertFalse(physical.contains("Nothing needed? Call self_noop."), "Missing proof preserves ordinary transport even for the routine basis")
+                        XCTAssertFalse(physical.contains("Nothing needed? Call self_noop"), "Missing proof preserves ordinary transport even for the routine basis")
                         XCTAssertTrue(physical.contains(claim.fragment), "measure the physical provider bytes, not only a render handed to the test")
                         texts.append(physical)
                         fragmentBytes.append(claim.fragment.utf8.count)
@@ -12787,7 +13026,7 @@ extension AgentSessionLinkAutoWakeTests {
                     fixture.session.runState = .running
                     try await AsyncTestWait.waitUntil("failing ring running frame accepted") { await bridge.test_pairedRunStatus(for: endpoint) == .running }
                     if fixture.session.selectedAgent == .claudeCode {
-                        let intent = try ClaudeAgentModeCoordinator.NativeSessionIntent.runAttempt(ownership: owner, runID: XCTUnwrap(fixture.session.runID))
+                        let intent = try ClaudeNativeSessionIntent.runAttempt(ownership: owner, runID: XCTUnwrap(fixture.session.runID))
                         let outcome = await fixture.viewModel.test_claudeCoordinator.test_sendClaudeNativeMessage(session: fixture.session, text: "", attachments: [], intent: intent, allowsCatalogRouteControllerRecovery: false)
                         guard case .failed = outcome else { return XCTFail("Expected physical Claude failure, got \(outcome)") }
                         _ = await AgentRunTerminalCommitBarrier().commit(.init(
@@ -12855,7 +13094,7 @@ extension AgentSessionLinkAutoWakeTests {
         let claim = try reserveQuietWake(fixture)
         let owner = try beginAndAcquireQuietWake(fixture, claim: claim)
         await fixture.nativeController.setFailSendAfterRecord(true)
-        let intent = try ClaudeAgentModeCoordinator.NativeSessionIntent.runAttempt(ownership: owner, runID: XCTUnwrap(fixture.session.runID))
+        let intent = try ClaudeNativeSessionIntent.runAttempt(ownership: owner, runID: XCTUnwrap(fixture.session.runID))
         _ = await fixture.viewModel.test_claudeCoordinator.test_sendClaudeNativeMessage(session: fixture.session, text: "", attachments: [], intent: intent, allowsCatalogRouteControllerRecovery: false)
         let sendsAfterFailure = await fixture.nativeController.sentMessages.count
         XCTAssertGreaterThan(sendsAfterFailure, 0)

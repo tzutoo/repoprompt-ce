@@ -30,7 +30,6 @@ extension AgentProviderKind {
     /// exact registered name.
     static let piMCPClientID = "pi"
 
-
     var displayName: String {
         switch self {
         case .claudeCode:
@@ -79,7 +78,6 @@ extension AgentProviderKind {
         }
     }
 
-
     /// Human-readable description for MCP discovery (list_agents).
     var agentDescription: String {
         switch self {
@@ -119,5 +117,4 @@ extension AgentProviderKind {
             }
         }
     }
-
 }

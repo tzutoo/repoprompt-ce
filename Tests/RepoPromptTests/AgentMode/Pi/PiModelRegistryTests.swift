@@ -1,7 +1,7 @@
 import Foundation
+import RepoPromptAIContracts
 @testable import RepoPromptApp
 import XCTest
-import RepoPromptAIContracts
 
 final class PiModelRegistryTests: XCTestCase {
     override func setUp() {

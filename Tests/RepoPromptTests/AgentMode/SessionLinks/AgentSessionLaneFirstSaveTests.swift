@@ -1,10 +1,12 @@
 import Foundation
 import MCP
 import RepoPromptACPProviders
+import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 @_spi(TestSupport) @testable import RepoPromptApp
 import RepoPromptDomainRuntime
 import RepoPromptSettingsCore
+import RepoPromptTestSupport
 import RepoPromptVCS
 @testable import RepoPromptWorkspaceContext
 import XCTest
@@ -784,8 +786,14 @@ final class AgentSessionLaneFirstSaveTests: XCTestCase {
             ], for: .claudeCode, generation: AgentModelCatalogRuntime.shared.productionGeneration(for: .claudeCode))
             defer { AgentModelCatalogRuntime.shared.invalidate(.claudeCode) }
             try await withSecondRegisteredWindow { destinationWindow in
+                // Wait for initial stored-data load so it cannot overwrite the simulated CLI flag.
+                try await AsyncTestWait.waitUntil("fixture destination stored data load") {
+                    destinationWindow.apiSettingsViewModel.hasLoadedStoredData
+                        && !destinationWindow.apiSettingsViewModel.isLoadingStoredData
+                }
                 // Simulate only the destination's published CLI-availability input; never run a provider.
                 destinationWindow.apiSettingsViewModel.isClaudeCodeConnected = true
+                destinationWindow.apiSettingsViewModel.refreshAgentAvailability()
                 try await AsyncTestWait.waitUntil("fixture destination model availability") {
                     destinationWindow.apiSettingsViewModel.agentAvailability.claudeCodeAvailable
                 }
@@ -2176,7 +2184,20 @@ final class AgentSessionLaneFirstSaveTests: XCTestCase {
                         child.runState = .completed
                         try sessions.insert(XCTUnwrap(child.activeAgentSessionID))
                     }
-                    for window in [fixture.window, second, third] {
+                    for (windowOffset, window) in [fixture.window, second, third].enumerated() {
+                        if window.workspaceManager.activeWorkspaceID == nil {
+                            var peerWorkspace = WorkspaceModel(
+                                name: "Census peer \(windowOffset)",
+                                repoPaths: [fixture.root.path]
+                            )
+                            peerWorkspace.isEphemeral = true
+                            window.workspaceManager.workspaces.append(peerWorkspace)
+                            await window.workspaceManager.switchWorkspace(
+                                to: peerWorkspace,
+                                saveState: false,
+                                reason: "retireBindingCensusTest"
+                            )
+                        }
                         let activeID = try XCTUnwrap(window.workspaceManager.activeWorkspaceID)
                         let index = try XCTUnwrap(window.workspaceManager.workspaces.firstIndex { $0.id == activeID })
                         let tabs = (0 ..< 100).map { _ in
@@ -2226,7 +2247,15 @@ final class AgentSessionLaneFirstSaveTests: XCTestCase {
             let uniquelyBound = { WindowStatesManager.shared.agentSessionLinkBindingCount(sessionID: sessionID) == 1 }
             XCTAssertTrue(uniquelyBound())
             try await withSecondRegisteredWindow { second in
-                let originalWorkspace = try XCTUnwrap(second.workspaceManager.activeWorkspace)
+                var originalWorkspace = WorkspaceModel(
+                    name: "Peer Original",
+                    repoPaths: [fixture.root.path]
+                )
+                originalWorkspace.isEphemeral = true
+                second.workspaceManager.workspaces.append(originalWorkspace)
+                await second.workspaceManager.switchWorkspace(
+                    to: originalWorkspace, saveState: false, reason: "retireBindingCountTest"
+                )
                 let copy = try XCTUnwrap(second.workspaceManager.workspace(withID: fixture.workspaceID))
                 XCTAssertNotEqual(second.workspaceManager.activeWorkspaceID, fixture.workspaceID)
                 XCTAssertEqual(
@@ -2283,7 +2312,15 @@ final class AgentSessionLaneFirstSaveTests: XCTestCase {
             }
             let endpoint = try XCTUnwrap(fixture.window.agentModeViewModel.linkExecutionRuntime.agentSessionLinkObserverEndpoint(tabID: tabID))
             try await withSecondRegisteredWindow { second in
-                let originalWorkspace = try XCTUnwrap(second.workspaceManager.activeWorkspace)
+                var originalWorkspace = WorkspaceModel(
+                    name: "Peer Original",
+                    repoPaths: [fixture.root.path]
+                )
+                originalWorkspace.isEphemeral = true
+                second.workspaceManager.workspaces.append(originalWorkspace)
+                await second.workspaceManager.switchWorkspace(
+                    to: originalWorkspace, saveState: false, reason: "retirementActivationFenceTest"
+                )
                 let copy = try XCTUnwrap(second.workspaceManager.workspace(withID: fixture.workspaceID))
                 let activationLoaded = expectation(description: "peer loaded workspace before publication")
                 var releaseActivation: CheckedContinuation<Void, Never>?
@@ -3079,79 +3116,48 @@ final class AgentSessionLaneFirstSaveTests: XCTestCase {
         return (childSessionID, target.tabID)
     }
 
-    /// A persisted `running` header plus an unhydrated idle-looking stub must still refuse the
-    /// unlink before it happens, keeping the link and the tab retryably intact.
-    func testUnhydratedChildStubKeepsPersistedActiveHeaderBlocking() async throws {
-        try await withFixture { fixture in
-            let host = WindowStatesManager.shared
-            let viewModel = fixture.window.agentModeViewModel
-            let linked = try await makeLinkedOverseer(fixture: fixture)
-            defer {
-                linked.bridge.freezeForTermination()
-                AgentSessionLinkRuntimeBridge.shared.attach(host: host)
-            }
-            let lane = try await createLinkedLane(
-                fixture: fixture, overseer: linked,
-                name: "Unhydrated-stub parent", idempotencyKey: "unhydrated-stub-blocks"
-            )
-            let child = try await seedUnhydratedBoundChild(
-                fixture: fixture, viewModel: viewModel, laneSessionID: lane.sessionID,
-                persistedRunState: AgentSessionRunState.running.rawValue
-            )
-            let blocked = await host.agentSessionLinkHasPersistedActiveChildSessions(
-                parentSessionID: lane.sessionID
-            )
-            XCTAssertTrue(blocked, "the unhydrated stub must not clear the persisted block")
-            let outcome = await linked.bridge.retireLane(
-                observerEndpoint: linked.endpoint, targetSessionID: lane.sessionID
-            )
-            XCTAssertEqual(outcome, .notRetired(sessionID: lane.sessionID, reason: .laneInUseDiskChild))
-            let inbound = await linked.authority.links(forTarget: lane.sessionID)
-            XCTAssertEqual(inbound.items.count, 1, "a pre-unlink refusal must keep the link")
-            XCTAssertTrue(fixture.window.workspaceManager.activeWorkspace?.composeTabs.contains {
-                $0.id == lane.tabID
-            } == true, "a pre-unlink refusal must keep the tab")
-            XCTAssertFalse(fixture.window.workspaceManager.activeWorkspace?.stashedTabs.contains {
-                $0.tab.id == lane.tabID || $0.tab.id == child.tabID
-            } == true)
-        }
-    }
+    /// Both a persisted `running` header and a header missing `lastRunState` must fail closed under
+    /// an unhydrated idle-looking stub, keeping the link and the tab retryably intact.
+    func testUnhydratedChildStubKeepsPersistedOrMissingHeaderBlocking() async throws {
+        let cases: [(label: String, idempotencyKey: String, persistedRunState: String?)] = [
+            ("persisted active header", "unhydrated-stub-blocks", AgentSessionRunState.running.rawValue),
+            ("missing header state", "unhydrated-missing-blocks", nil)
+        ]
 
-    /// A persisted header that decodes without a usable `lastRunState` fails closed; an unhydrated
-    /// stub must not clear that either.
-    func testUnhydratedChildStubKeepsMissingHeaderBlocking() async throws {
-        try await withFixture { fixture in
-            let host = WindowStatesManager.shared
-            let viewModel = fixture.window.agentModeViewModel
-            let linked = try await makeLinkedOverseer(fixture: fixture)
-            defer {
-                linked.bridge.freezeForTermination()
-                AgentSessionLinkRuntimeBridge.shared.attach(host: host)
+        for scenario in cases {
+            try await withFixture { fixture in
+                let host = WindowStatesManager.shared
+                let viewModel = fixture.window.agentModeViewModel
+                let linked = try await makeLinkedOverseer(fixture: fixture)
+                defer {
+                    linked.bridge.freezeForTermination()
+                    AgentSessionLinkRuntimeBridge.shared.attach(host: host)
+                }
+                let lane = try await createLinkedLane(
+                    fixture: fixture, overseer: linked,
+                    name: "Unhydrated-stub parent", idempotencyKey: scenario.idempotencyKey
+                )
+                let child = try await seedUnhydratedBoundChild(
+                    fixture: fixture, viewModel: viewModel, laneSessionID: lane.sessionID,
+                    persistedRunState: scenario.persistedRunState
+                )
+                let blocked = await host.agentSessionLinkHasPersistedActiveChildSessions(
+                    parentSessionID: lane.sessionID
+                )
+                XCTAssertTrue(blocked, "\(scenario.label): unhydrated stub must not clear the persisted block")
+                let outcome = await linked.bridge.retireLane(
+                    observerEndpoint: linked.endpoint, targetSessionID: lane.sessionID
+                )
+                XCTAssertEqual(outcome, .notRetired(sessionID: lane.sessionID, reason: .laneInUseDiskChild), scenario.label)
+                let inbound = await linked.authority.links(forTarget: lane.sessionID)
+                XCTAssertEqual(inbound.items.count, 1, "\(scenario.label): pre-unlink refusal must keep the link")
+                XCTAssertTrue(fixture.window.workspaceManager.activeWorkspace?.composeTabs.contains {
+                    $0.id == lane.tabID
+                } == true, "\(scenario.label): pre-unlink refusal must keep the tab")
+                XCTAssertFalse(fixture.window.workspaceManager.activeWorkspace?.stashedTabs.contains {
+                    $0.tab.id == lane.tabID || $0.tab.id == child.tabID
+                } == true, scenario.label)
             }
-            let lane = try await createLinkedLane(
-                fixture: fixture, overseer: linked,
-                name: "Unhydrated-stub parent", idempotencyKey: "unhydrated-missing-blocks"
-            )
-            let child = try await seedUnhydratedBoundChild(
-                fixture: fixture, viewModel: viewModel, laneSessionID: lane.sessionID,
-                persistedRunState: nil
-            )
-            let blocked = await host.agentSessionLinkHasPersistedActiveChildSessions(
-                parentSessionID: lane.sessionID
-            )
-            XCTAssertTrue(blocked, "a missing header state must fail closed under an unhydrated stub")
-            let outcome = await linked.bridge.retireLane(
-                observerEndpoint: linked.endpoint, targetSessionID: lane.sessionID
-            )
-            XCTAssertEqual(outcome, .notRetired(sessionID: lane.sessionID, reason: .laneInUseDiskChild))
-            let inbound = await linked.authority.links(forTarget: lane.sessionID)
-            XCTAssertEqual(inbound.items.count, 1, "a pre-unlink refusal must keep the link")
-            XCTAssertTrue(fixture.window.workspaceManager.activeWorkspace?.composeTabs.contains {
-                $0.id == lane.tabID
-            } == true, "a pre-unlink refusal must keep the tab")
-            XCTAssertFalse(fixture.window.workspaceManager.activeWorkspace?.stashedTabs.contains {
-                $0.tab.id == lane.tabID || $0.tab.id == child.tabID
-            } == true)
         }
     }
 

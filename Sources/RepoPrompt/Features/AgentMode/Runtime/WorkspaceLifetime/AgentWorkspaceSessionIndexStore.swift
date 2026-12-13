@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptAgentRuntime
 import RepoPromptInstrumentation
 
 enum AgentSidebarDateSectionBucket: CaseIterable, Hashable, Identifiable {
@@ -148,7 +149,6 @@ struct AgentSidebarRestoreJoin: Equatable {
 
     enum DeferralReason: Equatable {
         case agentModeInactive
-        case initialSystemDeferral
     }
 
     enum IndexSide: Equatable {

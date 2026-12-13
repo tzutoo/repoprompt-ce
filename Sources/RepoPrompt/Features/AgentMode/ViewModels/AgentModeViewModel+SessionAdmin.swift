@@ -309,7 +309,7 @@ extension AgentModeViewModel {
             }
             removePendingUIRefresh(for: tabID)
             if activeSessionLoadInProgressTabID == tabID { activeSessionLoadInProgressTabID = nil }
-            sessions.removeValue(forKey: tabID)
+            removeRuntimeSession(tabID: tabID)
             removedTabs.insert(tabID)
         }
         if workspaceManager?.activeWorkspaceID == workspaceID || lastKnownWorkspaceSnapshot?.id == workspaceID {
@@ -447,7 +447,7 @@ extension AgentModeViewModel {
                 liveSession: session,
                 reason: reason
             )
-            sessions.removeValue(forKey: tabID)
+            removeRuntimeSession(tabID: tabID)
         }
 
         await releaseSessionWorktreeOwnership(sessionID: sessionID)
@@ -541,7 +541,7 @@ extension AgentModeViewModel {
         }
         tabDraftText.removeValue(forKey: tabID)
         draftRestorationLedger.remove(tabID: tabID)
-        sessions.removeValue(forKey: tabID)
+        removeRuntimeSession(tabID: tabID)
         tabsWithActiveAgentRun.remove(tabID)
         mcpControlledTabIDs.remove(tabID)
         sessionIndexStore.removeSortDate(forTabID: tabID)
@@ -668,7 +668,7 @@ extension AgentModeViewModel {
         )
         guard let handle = claim.creationHandle,
               session.creationHandleIsCurrent(handle) else { return nil }
-        sessions[tab.id] = session
+        installRuntimeSession(session)
         markSessionAsFreshlyCreated(session)
         return handle
     }
@@ -714,6 +714,11 @@ extension AgentModeViewModel {
         if case let .unique(writer) = AgentSessionRuntimeStore.shared.resolveWriter(
             sessionID: sessionID, expectedWorkspaceID: expectedWorkspaceID
         ), writer.scope !== runtimeSessionStore {
+            if AgentMCPCanonicalSessionResolver.isDetachedCanonicalHost(writer) {
+                throw MCPError.invalidParams(
+                    "The Agent session is owned by a detached background runtime host; control it by session_id or reopen its workspace."
+                )
+            }
             throw MCPError.invalidParams("The Agent session is owned by another window's runtime; target it from that window.")
         }
     }
@@ -829,7 +834,7 @@ extension AgentModeViewModel {
                 guard runtimeHost === host, sessions[tab.id] == nil else { return false }
                 let draft = makeSession(for: tab.id)
                 draft.initializeUnboundConversation(isForegroundDraft: true)
-                sessions[tab.id] = draft
+                installRuntimeSession(draft)
                 return true
             }
         ), currentTabID == tab.id else { return }
@@ -879,7 +884,7 @@ extension AgentModeViewModel {
                 guard runtimeHost === host, let handle = captureFreshSessionCreation(tab: tab, claim: claim) else { return false }
                 if let composerClaim {
                     guard host.scope.submissions.alias(composerClaim, to: handle.session, requirement: .creation(handle)) else {
-                        if runtimeHost === host, sessions[tab.id] === handle.session { sessions.removeValue(forKey: tab.id) }
+                        if runtimeHost === host, sessions[tab.id] === handle.session { removeRuntimeSession(tabID: tab.id) }
                         return false
                     }
                     movePendingComposerSubmission(composerClaim, to: tab.id)
@@ -893,7 +898,7 @@ extension AgentModeViewModel {
         #endif
         guard freshSessionCreationIsCurrent(creation), runtimeHost === host else { return nil }
         if requiresCarrier {
-            guard await workspaceManager.persistForegroundAgentCarrier(creation.bindingToken.bindingIdentity),
+            guard await workspaceManager.persistAgentCarrier(creation.bindingToken.bindingIdentity),
                   freshSessionCreationIsCurrent(creation), runtimeHost === host
             else {
                 failSessionCreation(creation, message: "The workspace could not save this new chat.")

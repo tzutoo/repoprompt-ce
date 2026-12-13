@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import MCP
 import os
+import RepoPromptAgentRuntime
 @testable import RepoPromptApp
 import RepoPromptDomainRuntime
 @testable import RepoPromptMCPServer
@@ -9,6 +10,7 @@ import RepoPromptProcess
 import RepoPromptSecureStorage
 import RepoPromptSettingsCore
 import RepoPromptShared
+import RepoPromptTestSupport
 import RepoPromptVCS
 @testable import RepoPromptWorkspaceContext
 import RepoPromptWorkspaceCore
@@ -627,7 +629,6 @@ final class MCPStateSubscriptionTests: XCTestCase {
         server?.promptVM.cancelInitialModelRefreshForWindowClose()
         server?.promptVM.gitViewModel.prepareForWindowClose()
         server?.workspaceManager?.prepareForWindowClose()
-        await server?.workspaceManager?.awaitInitialWorkspaceActivationCompletion()
         await server?.workspaceManager?.awaitPostSwitchGitDataLoadShutdown()
         await server?.promptVM.awaitInitialModelRefreshCompletion()
         await server?.workspaceManager?.awaitRootReconciliationShutdown()

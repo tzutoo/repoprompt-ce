@@ -69,6 +69,40 @@ extension AgentModeViewModel {
         })
     }
 
+    /// A second presentation of the same workspace can read its shared file store while
+    /// the original host retains the Agent writer. Observe that exact writer's bindings
+    /// without attempting to adopt the host or hydrating a session in the second window.
+    func mcpWorktreeBindingState(sessionID: UUID, tabID: UUID?) -> AgentSessionWorktreeBindingState {
+        // Workspace adoption and session ownership are independent. A successful
+        // adoption can still be reading a peer's carrier. Never hydrate it locally.
+        let refused = refusedWorkspaceActivationOwner
+        if refused == nil {
+            guard canonicalWorkspaceHostPreparation != nil else {
+                return worktreeBindingState(forAgentSessionID: sessionID, tabID: tabID)
+            }
+            switch runtimeSessionStore.resolveWriter(sessionID: sessionID) {
+            case .unavailable(.absent):
+                return worktreeBindingState(forAgentSessionID: sessionID, tabID: tabID)
+            case let .unique(writer) where writer.scope === runtimeSessionStore:
+                return worktreeBindingState(forAgentSessionID: sessionID, tabID: tabID)
+            case .unique: break
+            case .unavailable, .conflicting: return .unavailable
+            }
+        }
+        guard let workspaceID = (refused ?? sessionIndexOwner)?.workspaceID, let tabID,
+              let manager = workspaceManager, manager.activeWorkspaceID == workspaceID,
+              manager.composeTab(for: .init(workspaceID: workspaceID, tabID: tabID))?.activeAgentSessionID == sessionID,
+              case let .unique(writer) = runtimeSessionStore.resolveWriter(sessionID: sessionID, expectedWorkspaceID: workspaceID),
+              writer.binding.tabID == tabID, let query = writer.query(), query.commandRejection == nil,
+              !writer.session.worktreeBindingTransitionInProgress,
+              let host = writer.scope.executableHost, let activation = host.workspaceActivation,
+              activation.owns(scope: writer.scope, route: host.route),
+              let lease = activation.catalogFileLease, lease.rootsAreCurrent,
+              lease.resources.files === promptManager?.workspaceFileContextStore
+        else { return .unavailable }
+        return .hydrated(writer.session.worktreeBindings)
+    }
+
     func worktreeBindings(forAgentSessionID sessionID: UUID, tabID: UUID? = nil) -> [AgentSessionWorktreeBinding] {
         worktreeBindingState(forAgentSessionID: sessionID, tabID: tabID).bindings ?? []
     }
@@ -375,7 +409,7 @@ extension AgentModeViewModel {
             primaryRoot = root
             visibleRoots = try await admission.resources.logicalRoots()
         } else {
-            guard let workspace = workspaceManager?.activeWorkspace, !workspace.isSystemWorkspace,
+            guard let workspace = workspaceManager?.activeWorkspace,
                   let root = workspace.repoPaths.first, let promptManager
             else {
                 throw ExecutionLocationTransitionError.unavailable("Execution location requires an active project workspace.")

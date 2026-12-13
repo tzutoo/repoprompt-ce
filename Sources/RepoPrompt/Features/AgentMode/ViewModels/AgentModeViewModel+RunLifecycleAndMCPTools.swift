@@ -55,25 +55,34 @@ extension AgentModeViewModel {
                 options: directStartOptions, outcome: startOutcome, providerSwitchPreparation: providerSwitchPreparation
             )
         }
-        let session: TabSession
-        if directStartOptions.periodicWakeID != nil {
-            guard let existing = sessions[tabID] else { return nil }
-            session = existing
-        } else {
-            session = self.session(for: tabID)
-        }
-        if let sessionID = session.activeAgentSessionID,
-           AgentSessionDeletionRegistry.shared.isDeletionInProgress(sessionID: sessionID)
-           || AgentSessionDeletionRegistry.shared.isPermanentlyDeleted(sessionID: sessionID)
-        { return nil }
-        return await runtimeSessionStore.startup.start(
-            session: session, initialMessage: initialMessage, attachments: attachments,
-            taggedFileAttachments: taggedFileAttachments, codexFallbackContext: codexFallbackContext,
-            appliedWorkflow: appliedWorkflow, autoEffortSelection: autoEffortSelection,
-            directStartOptions: directStartOptions, startOutcome: startOutcome,
-            providerSwitchPreparation: providerSwitchPreparation,
-            claudeCoordinator: claudeCoordinator, links: linkExecutionRuntime, environment: makeRunStartEnvironment()
-        )
+        #if DEBUG
+            guard canonicalWorkspaceHostPreparation == nil else {
+                startOutcome?.recordStartFailure(message: Self.staleComposerSubmitTargetMessage)
+                return .preDispatchRejected(message: Self.staleComposerSubmitTargetMessage)
+            }
+            let session: TabSession
+            if directStartOptions.periodicWakeID != nil {
+                guard let existing = sessions[tabID] else { return nil }
+                session = existing
+            } else {
+                session = self.session(for: tabID)
+            }
+            if let sessionID = session.activeAgentSessionID,
+               AgentSessionDeletionRegistry.shared.isDeletionInProgress(sessionID: sessionID)
+               || AgentSessionDeletionRegistry.shared.isPermanentlyDeleted(sessionID: sessionID)
+            { return nil }
+            return await runtimeSessionStore.startup.start(
+                session: session, initialMessage: initialMessage, attachments: attachments,
+                taggedFileAttachments: taggedFileAttachments, codexFallbackContext: codexFallbackContext,
+                appliedWorkflow: appliedWorkflow, autoEffortSelection: autoEffortSelection,
+                directStartOptions: directStartOptions, startOutcome: startOutcome,
+                providerSwitchPreparation: providerSwitchPreparation,
+                claudeCoordinator: claudeCoordinator, links: linkExecutionRuntime, environment: makeRunStartEnvironment()
+            )
+        #else
+            startOutcome?.recordStartFailure(message: Self.staleComposerSubmitTargetMessage)
+            return .preDispatchRejected(message: Self.staleComposerSubmitTargetMessage)
+        #endif
     }
 
     /// A runtime start supplies the exact bound session. Sidebar selection is not lookup authority.
@@ -392,6 +401,7 @@ extension AgentModeViewModel {
     }
 
     func clearComposerDraftIfUnchanged(for claim: AgentComposerSubmitClaim) {
+        guard claim.attempt.draftOrigin == .session else { return }
         if claim.scope.executableHost?.workspaceActivation != nil {
             claim.scope.submissions.clearSubmittedDraft(claim)
             return
@@ -802,19 +812,22 @@ extension AgentModeViewModel {
 
     func askUserInteraction(
         target: AgentSessionLifecycleAuthority.MutationTarget,
-        interaction: AgentAskUserInteraction
+        interaction: AgentAskUserInteraction,
+        preparePresentation: (@MainActor (AgentSessionRuntimeStore.Command) async throws -> Void)? = nil
     ) async throws -> AgentAskUserResponse {
         try await askUser(
             tabID: target.tabID,
             interaction: interaction,
-            lifecycleTarget: target
+            lifecycleTarget: target,
+            preparePresentation: preparePresentation
         )
     }
 
     func askUser(
         tabID: UUID,
         interaction: AgentAskUserInteraction,
-        lifecycleTarget: AgentSessionLifecycleAuthority.MutationTarget? = nil
+        lifecycleTarget: AgentSessionLifecycleAuthority.MutationTarget? = nil,
+        preparePresentation: (@MainActor (AgentSessionRuntimeStore.Command) async throws -> Void)? = nil
     ) async throws -> AgentAskUserResponse {
         try Task.checkCancellation()
         let original = session(for: tabID)
@@ -840,6 +853,14 @@ extension AgentModeViewModel {
         }
         guard case let .success(command) = writer.admitCommand() else {
             throw MCPError.invalidParams("The Agent session changed while preparing its question.")
+        }
+        if let preparePresentation {
+            // Sample management after hydration. The reveal can suspend while switching tabs.
+            try await preparePresentation(command)
+            try Task.checkCancellation()
+            if let lifecycleTarget {
+                _ = try requireCurrentAgentSessionLifecycleTarget(lifecycleTarget, intent: .askUser)
+            }
         }
         return try await interactionRuntime.askUser(command: command, interaction: interaction)
     }
@@ -1010,11 +1031,6 @@ extension AgentModeViewModel {
         return session.uiPendingAskUser
     }
 
-    /// Legacy single-question snapshot shim retained for tests and old call sites during migration.
-    func pendingQuestion(for tabID: UUID?) -> DiscoveryQuestion? {
-        pendingAskUser(for: tabID)?.legacyDiscoveryQuestion
-    }
-
     func pendingUserInputRequest(for tabID: UUID?) -> AgentRequestUserInputRequest? {
         guard let tabID, let session = sessions[tabID] else { return nil }
         return session.uiPendingUserInputRequest
@@ -1053,60 +1069,5 @@ extension AgentModeViewModel {
 
     func joinOracleBackgroundWindowDrain() async {
         await runtimeSessionStore.interactions(routeID: runtimeHost.routeID, approvalStore: applyEditsApprovalStore).joinOracleBackgroundDrain()
-    }
-}
-
-extension MCPPhysicalOracleToolService {
-    func backgroundCaller(args: [String: Value], invocation: ToolInvocationContext, tool: String) async throws -> OracleBackgroundCaller? {
-        guard let connectionID = invocation.connectionID, await liveRunPurpose(connectionID) == .agentModeRun else { return nil }
-        guard let context = try? await requireCurrentTabContext(tool),
-              let tabID = try? await resolveTabIDForAgentMode(args, connectionID),
-              let window = try? requireTargetWindow()
-        else { return nil }
-        guard context.tabID == tabID, let workspaceID = context.workspaceID,
-              window.workspaceManager.activeWorkspaceID == workspaceID,
-              let sessionID = context.activeAgentSessionID, let runID = context.runID,
-              let session = window.agentModeViewModel.session(for: tabID, createIfNeeded: false),
-              session.activeAgentSessionID == sessionID, session.runID == runID,
-              session.permitsBoundOperationAndSave, !session.bindingTransitionInProgress,
-              let binding = session.persistentSessionBindingIdentity,
-              session.authoritativeHydratedBinding == binding,
-              session.authoritativeHydratedBindingTransitionGeneration == session.bindingTransitionGeneration
-        else { return nil }
-        let owner = OracleBackgroundInvocationRegistry.Owner(workspaceID: workspaceID, binding: binding)
-        return OracleBackgroundCaller(session: session, owner: owner, runID: runID, bindingTransitionGeneration: session.bindingTransitionGeneration, stopFence: .init(session: session)) {
-            !window.isClosing && !WindowStatesManager.shared.isTerminating && !window.workspaceManager.isSwitchingWorkspace
-                && !session.bindingTransitionInProgress && !session.worktreeBindingTransitionInProgress && !session.isChangingExecutionLocation
-                && !AgentSessionDeletionRegistry.shared.isPermanentlyDeleted(sessionID: owner.binding.sessionID)
-                && !AgentSessionDeletionRegistry.shared.isDeletionInProgress(sessionID: owner.binding.sessionID)
-                && window.workspaceManager.activeWorkspaceID == owner.workspaceID
-                && window.agentModeViewModel.session(for: owner.binding.tabID, createIfNeeded: false) === session
-                && session.persistentSessionBindingIdentity == owner.binding
-        }
-    }
-}
-
-extension OracleBackgroundCaller {
-    init(
-        session: AgentTabSession,
-        owner: OracleBackgroundInvocationRegistry.Owner,
-        runID: UUID,
-        bindingTransitionGeneration: UInt64,
-        stopFence: AgentRunStartStopFence,
-        settled: @escaping @MainActor @Sendable () -> Void = {},
-        validate: @escaping @MainActor () -> Bool
-    ) {
-        let attempt = session.activeRunAttemptID
-        let current: @MainActor () -> Bool = {
-            validate() && session.runID == runID && session.activeRunAttemptID == attempt && stopFence.permitsStart(of: session)
-        }
-        self.init(owner: owner, runID: runID, validate: current, bindingIsCurrent: validate, admitsStart: {
-            current() && session.bindingTransitionGeneration == bindingTransitionGeneration && session.runState.isActive
-        }, installStopOwner: {
-            if let previous = session.oracleBackgroundOwner, previous != owner,
-               !OracleBackgroundInvocationRegistry.shared.isDrained(previous) { return false }
-            session.oracleBackgroundOwner = owner
-            return true
-        }, settled: settled)
     }
 }

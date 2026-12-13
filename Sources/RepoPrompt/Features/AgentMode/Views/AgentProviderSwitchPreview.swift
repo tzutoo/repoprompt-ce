@@ -1,3 +1,6 @@
+import RepoPromptAgentRuntime
+import RepoPromptDesignSystem
+import RepoPromptInstrumentation
 import SwiftUI
 
 /// Keep VM observation in the chrome sibling. Unrelated VM publications must not

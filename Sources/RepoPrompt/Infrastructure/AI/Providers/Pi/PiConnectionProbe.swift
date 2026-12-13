@@ -51,7 +51,7 @@ enum PiConnectionProbe {
         let resolved = CommandPathResolver.resolve(
             "pi",
             environment: launchEnvironment,
-            additionalPaths: CLIPathHints.nativeDefaultsSupplemented(with: []),
+            additionalPaths: CLILaunchProfiles.nativeDefaultsSupplemented(with: []),
             preferredBasenames: ["pi"]
         )
         guard resolved.contains("/"), FileManager.default.isExecutableFile(atPath: resolved) else {

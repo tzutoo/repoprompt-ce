@@ -2,8 +2,11 @@ import AppKit
 import Darwin
 import Foundation
 import Logging
+import RepoPromptAgentRuntime
+import RepoPromptDesignSystem
 import RepoPromptFileSystem
 import RepoPromptProcess
+import RepoPromptProviderQuota
 import RepoPromptSecureStorage
 import RepoPromptSettingsCore
 import RepoPromptShared
@@ -87,6 +90,7 @@ struct RepoPromptSwiftUIApp: App {
 
         SentryTelemetryBootstrap.start()
 
+        AgentSessionDataServiceAppIntegration.installHooks()
         AgentSessionDataService.shared.installRestorePerfRecorder(AppWorkspaceRestorePerfRecorder())
         AgentSessionDataService.shared.installPerfRecorder(AppAgentModePerfRecorder())
         AgentRunCoordinator.shared.installPerfRecorder(AppAgentModePerfRecorder())
@@ -122,6 +126,12 @@ struct RepoPromptSwiftUIApp: App {
             }
         }
 
+        // RepoPrompt's own window session is the only restoration source. Main windows are
+        // non-restorable from attach time on, but AppKit state saved by older builds (when they
+        // were restorable) would still reopen windows once; ignore it for every launch. This must
+        // be registered before AppKit finishes launching.
+        UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true])
+
         if !AppLaunchConfiguration.current.suppressesWindowRestore {
             WindowStatesManager.shared.loadWindowRestoreSessionIfNeeded()
         }
@@ -145,13 +155,22 @@ struct RepoPromptSwiftUIApp: App {
     @StateObject private var fontScale: FontScaleManager
     @ObservedObject private var shortcutDisplay: KeyboardShortcutBindingDisplay
 
+    /// Mermaid JS payload from the app bundle, injected into the design-system
+    /// markdown renderer (which may not perform `Bundle.main` lookups itself).
+    private static let bundledMermaidScript: String? = {
+        let url = Bundle.main.url(forResource: "mermaid.min", withExtension: "js", subdirectory: "Markdown")
+            ?? Bundle.main.url(forResource: "mermaid.min", withExtension: "js")
+        guard let url else { return nil }
+        return try? String(contentsOf: url, encoding: .utf8)
+    }()
+
     // MARK: - Body
 
     var body: some Scene {
-        WindowGroup(id: "main") {
+        WindowGroup(id: "main", for: UUID.self) { requestID in
             // IMPORTANT: Each time a new SwiftUI window/scene is created,
             // we instantiate a fresh WindowContentView (and thus a new WindowState)
-            WindowContentView()
+            WindowContentView(openRequestID: requestID.wrappedValue)
                 .environment(\.navigateToLoadedAgentSession) { sessionID in
                     await AppDeepLinkRouter.shared.routeLoadedAgentSession(sessionID: sessionID)
                 }
@@ -164,6 +183,7 @@ struct RepoPromptSwiftUIApp: App {
                 // Override environment font
                 .environment(\.font, fontScale.preset.font)
                 .environment(\.repoPromptFontScalePreset, fontScale.preset)
+                .environment(\.mermaidBundledScript, Self.bundledMermaidScript)
         }
         .handlesExternalEvents(matching: [])
         // .windowStyle(.hiddenTitleBar)
@@ -208,6 +228,7 @@ struct RepoPromptSwiftUIApp: App {
             CommandCenterRootView()
                 .environmentObject(fontScale)
                 .environment(\.font, fontScale.preset.font)
+                .environment(\.mermaidBundledScript, Self.bundledMermaidScript)
                 .handlesExternalEvents(preferring: [], allowing: [])
         }
         .handlesExternalEvents(matching: [])
@@ -284,6 +305,7 @@ public enum RepoPromptApplication {
         SecureStorageIdentityMigrationBootstrap.prepareIfConfigured()
         GlobalSettingsStore.installProcessApplicationEventBridge()
         FileSystemAppIntegration.installHooks()
+        VCSAppIntegration.installHooks()
         bootstrapSpan.end()
         RepoPromptSwiftUIApp.main()
     }

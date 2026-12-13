@@ -1,4 +1,6 @@
+import RepoPromptAgentRuntime
 @testable import RepoPromptApp
+import RepoPromptDesignSystem
 import RepoPromptFileSystem
 import RepoPromptFoundation
 import RepoPromptInstrumentation

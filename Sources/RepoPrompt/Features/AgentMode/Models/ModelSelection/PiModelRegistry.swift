@@ -199,7 +199,7 @@ enum PiModelRegistry {
             return "high"
         case .xhigh:
             return "xhigh"
-        case .max, .ultra:
+        case .max, .ultra, .persistent:
             return "max"
         }
     }

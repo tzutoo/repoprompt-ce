@@ -1,5 +1,6 @@
 import Foundation
 import MCP
+import RepoPromptAgentRuntime
 import RepoPromptDomainRuntime
 import RepoPromptMCPServer
 
@@ -398,7 +399,7 @@ extension AgentRunHostAdmission {
         if resident {
             let shouldWait = AgentMCPToolHelpers.parseBool(args["wait"]) ?? (args["timeout_seconds"] != nil)
             guard !shouldWait else { throw MCPError.invalidParams(AgentModeViewModel.mcpResidentWaitError) }
-            let frame = AgentModeViewModel.mcpResidentTaskFrame(text)
+            let frame = AgentMCPResidentTaskEnvelope.frame(text)
             let delivery = try await dispatchControlSteer(initial, text: frame, workflow: workflow, resident: true)
             try await requireReadTargets([initial], operation: .runSteer)
             let snap = residentStatusSnapshot(initial)
@@ -507,7 +508,7 @@ extension AgentRunHostAdmission {
         guard AgentModeViewModel.isMCPResidentAppOwned(session), executor.agentSessionLinkObserverEndpoint(tabID: session.tabID) == endpoint
         else { throw MCPError.invalidParams(AgentModeViewModel.mcpResidentTargetError) }
         let counts = try executor.mcpResidentLaneStateCounts(
-            for: endpoint, hasOutboundLinks: hasLinks, props: target.command.writer.scope.presentation.monitorPropsByEndpoint[endpoint]
+            for: endpoint, hasOutboundLinks: hasLinks, props: target.command.writer.scope.presentation.monitorProps(for: endpoint)
         )
         return (residentStatusSnapshot(target), AgentModeViewModel.mcpResidentOverseerValue(session: session, endpoint: endpoint, counts: counts))
     }

@@ -1,10 +1,11 @@
 import Foundation
+import RepoPromptAgentProviderContracts
+import RepoPromptAgentRuntime
+import RepoPromptAIContracts
 @testable import RepoPromptApp
 import RepoPromptSettingsCore
 import RepoPromptShared
 import XCTest
-import RepoPromptAIContracts
-import RepoPromptAgentProviderContracts
 
 final class PiProviderIdentityAndBindingTests: XCTestCase {
     func testMCPClientIdentityResolvesBuiltinPiFamily() {

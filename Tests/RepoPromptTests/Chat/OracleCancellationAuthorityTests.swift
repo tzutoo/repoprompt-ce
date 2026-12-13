@@ -28,15 +28,27 @@ final class OracleCancellationAuthorityTests: XCTestCase {
 
     func testImagePreparationPublicationOwnership() async throws {
         let composition = WindowStateCompositionFactory.make(
-            windowID: -9342, deferredInitialAgentSystemWorkspaceRefresh: true, sharedMCPService: MCPService()
+            windowID: -9342, sharedMCPService: MCPService(),
+            loadStoredAPISettingsDataOnInit: false, automaticProviderModelDiscoveryEnabled: false
         )
         await composition.workspaceManager.awaitInitialized()
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("OracleImagePreparation-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var workspace = WorkspaceModel(name: "Image Prep Test", repoPaths: [], customStoragePath: root)
+        let tab = ComposeTabState(id: UUID())
+        workspace.composeTabs = [tab]
+        workspace.activeComposeTabID = tab.id
+        composition.workspaceManager.workspaces.append(workspace)
+        composition.workspaceManager.activeWorkspace = workspace
+        composition.promptManager.loadComposeTabsFromWorkspace(workspace)
         let oracle = composition.oracleViewModel
         defer {
             oracle.oracleImageThumbnailsForTesting = nil
             oracle.setOraclePostPackagingTransportOverrideForTesting(nil)
             composition.workspaceManager.prepareForWindowClose()
             oracle.sessions = []
+            try? FileManager.default.removeItem(at: root)
         }
         composition.apiSettingsViewModel.openAIApiKey = "test-key"
         composition.apiSettingsViewModel.isOpenAIKeyValid = true
@@ -200,8 +212,9 @@ final class OracleCancellationAuthorityTests: XCTestCase {
     ) async throws {
         let composition = WindowStateCompositionFactory.make(
             windowID: cancellationKind == .explicit ? -9340 : -9341,
-            deferredInitialAgentSystemWorkspaceRefresh: true,
-            sharedMCPService: MCPService()
+            sharedMCPService: MCPService(),
+            loadStoredAPISettingsDataOnInit: false,
+            automaticProviderModelDiscoveryEnabled: false
         )
         await composition.workspaceManager.awaitInitialized()
         let root = FileManager.default.temporaryDirectory
@@ -214,14 +227,11 @@ final class OracleCancellationAuthorityTests: XCTestCase {
             try? FileManager.default.removeItem(at: root)
         }
 
-        var workspace = try XCTUnwrap(composition.workspaceManager.activeWorkspace)
+        var workspace = WorkspaceModel(name: "Oracle Cancellation Test", repoPaths: [], customStoragePath: root)
         let tab = ComposeTabState(id: UUID())
-        workspace.customStoragePath = root
         workspace.composeTabs = [tab]
         workspace.activeComposeTabID = tab.id
-        if let index = composition.workspaceManager.workspaces.firstIndex(where: { $0.id == workspace.id }) {
-            composition.workspaceManager.workspaces[index] = workspace
-        }
+        composition.workspaceManager.workspaces.append(workspace)
         composition.workspaceManager.activeWorkspace = workspace
         composition.promptManager.loadComposeTabsFromWorkspace(workspace)
         composition.apiSettingsViewModel.openAIApiKey = "test-key"
@@ -827,6 +837,7 @@ final class OracleCancellationAuthorityTests: XCTestCase {
             var finishingStreams = false
             var continuations: [AsyncThrowingStream<ChatStreamOutput, Error>.Continuation] = []
             var waiters: [Task<String, Error>] = []
+            var pinnedSessionIDs: [UUID] = []
             let fence = TestReleaseFence(name: "Old cancellation runtime cleanup")
             var deletionTask: Task<Void, Never>?
             oracle.setOraclePostPackagingTransportOverrideForTesting { _, _ in
@@ -854,12 +865,13 @@ final class OracleCancellationAuthorityTests: XCTestCase {
                 fence.release()
                 await deletionTask?.value
                 oracle.setOraclePostPackagingTransportOverrideForTesting(nil)
-                for projection in projections {
-                    oracle.unpinSession(projection.id)
-                }
+                pinnedSessionIDs.forEach { oracle.unpinSession($0) }
             }) {
                 var oldQueries: [UUID] = []
                 for projection in projections {
+                    // Keep the exact result resident until its waiter returns, like the production caller.
+                    oracle.pinSession(projection.id)
+                    pinnedSessionIDs.append(projection.id)
                     let admittedQuery = await oracle.sendMessage("Old lane", sessionID: projection.id, overrideModel: .gpt54)
                     let query = try XCTUnwrap(admittedQuery)
                     oldQueries.append(query)
@@ -891,6 +903,8 @@ final class OracleCancellationAuthorityTests: XCTestCase {
                     XCTAssertEqual(outcome, "old completed")
                 }
                 await oracle.drainTrackedAutosaves(for: workspace.id)
+                pinnedSessionIDs.forEach { oracle.unpinSession($0) }
+                pinnedSessionIDs.removeAll()
                 for projection in projections {
                     XCTAssertNil(OracleHistoryAdmission.shared.activeTurn(for: projection.id))
                 }
@@ -909,6 +923,7 @@ final class OracleCancellationAuthorityTests: XCTestCase {
                 var successorQueries: [UUID] = []
                 for projection in projections {
                     oracle.pinSession(projection.id)
+                    pinnedSessionIDs.append(projection.id)
                     let admittedQuery = await oracle.sendMessage("Successor lane", sessionID: projection.id, overrideModel: .gpt54)
                     let query = try XCTUnwrap(admittedQuery)
                     successorQueries.append(query)
@@ -937,6 +952,40 @@ final class OracleCancellationAuthorityTests: XCTestCase {
                 let retained = try await store.load(groupID: descriptor.id, owner: owner)
                 XCTAssertEqual(retained, group)
             }
+        }
+    }
+
+    func testUnpinnedSessionRemainsResidentWhileFinalizationIsInFlight() async throws {
+        try await withCatalogFixture { composition, workspace, tab in
+            let oracle = composition.oracleViewModel
+            await oracle.startNewChatSession(reuseBlankSession: false)
+            let currentID = try XCTUnwrap(oracle.currentSessionID)
+
+            var backgroundSession = ChatSession(
+                workspaceID: workspace.id,
+                composeTabID: tab.id,
+                name: "Unpinned Background"
+            )
+            backgroundSession.fileURL = try await oracle.chatData.saveChatSession(backgroundSession, for: workspace)
+            oracle.sessions.append(backgroundSession)
+            XCTAssertNotEqual(currentID, backgroundSession.id)
+            XCTAssertFalse(oracle.isSessionPinnedForTesting(backgroundSession.id))
+            XCTAssertFalse(oracle.isSessionStreaming(backgroundSession.id))
+
+            // Exercise the unload boundary after streaming clears and before the finalizer publishes.
+            let response = AIChatMessage(content: "finalized background reply", isUser: false, isFinalized: true)
+            oracle.registerMessage(response.id, sessionID: backgroundSession.id)
+            oracle.withSessionMessages(backgroundSession.id) { $0.append(response) }
+            oracle.finalizingAIResponses.insert(response.id)
+
+            oracle.unloadNonCurrentSessions()
+            XCTAssertEqual(oracle.messagesSnapshot(for: backgroundSession.id), [response])
+            XCTAssertEqual(oracle.sessionIDByMessageId[response.id], backgroundSession.id)
+
+            oracle.finalizingAIResponses.remove(response.id)
+            oracle.unloadNonCurrentSessions()
+            XCTAssertTrue(oracle.messagesSnapshot(for: backgroundSession.id).isEmpty)
+            XCTAssertNil(oracle.sessionIDByMessageId[response.id])
         }
     }
 
@@ -973,13 +1022,15 @@ final class OracleCancellationAuthorityTests: XCTestCase {
     ) async throws {
         let composition = WindowStateCompositionFactory.make(
             windowID: -9342,
-            deferredInitialAgentSystemWorkspaceRefresh: true,
-            sharedMCPService: MCPService()
+            sharedMCPService: MCPService(),
+            loadStoredAPISettingsDataOnInit: false,
+            automaticProviderModelDiscoveryEnabled: false
         )
         await composition.workspaceManager.awaitInitialized()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("OracleCatalog-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let workspaceToConfigure = try XCTUnwrap(composition.workspaceManager.activeWorkspace)
+        let workspaceToConfigure = WorkspaceModel(name: "Oracle Catalog Test", repoPaths: [], customStoragePath: root)
+        composition.workspaceManager.workspaces.append(workspaceToConfigure)
         try await AsyncScope.withCleanup({}, cleanup: {
             for workspace in composition.workspaceManager.workspaces {
                 await composition.oracleViewModel.drainTrackedAutosaves(for: workspace.id)

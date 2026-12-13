@@ -104,7 +104,7 @@ final class PiExecAgentProvider: HeadlessAgentProvider {
             captureStderrTailBytes: 256 * 1024,
             logStdinSampleBytes: 0
         )
-        processConfig.ensureAdditionalPaths(CLIPathHints.nativeDefaultsSupplemented(with: []))
+        processConfig.ensureAdditionalPaths(CLILaunchProfiles.nativeDefaultsSupplemented(with: []))
         let runner = CLIProcessRunner(config: processConfig)
         self.runner = runner
 
@@ -271,7 +271,7 @@ final class PiExecAgentProvider: HeadlessAgentProvider {
         let resolved = CommandPathResolver.resolve(
             "pi",
             environment: environment,
-            additionalPaths: CLIPathHints.nativeDefaultsSupplemented(with: []),
+            additionalPaths: CLILaunchProfiles.nativeDefaultsSupplemented(with: []),
             preferredBasenames: ["pi"]
         )
         guard resolved.contains("/"), FileManager.default.isExecutableFile(atPath: resolved) else {

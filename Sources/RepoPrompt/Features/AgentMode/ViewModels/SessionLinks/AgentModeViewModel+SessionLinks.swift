@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import MCP
+import RepoPromptAgentRuntime
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
 
@@ -16,28 +17,6 @@ import RepoPromptInstrumentation
 // Invariants: the projection map is mutated in exactly one place and posts exactly one notification
 // per logical batch, and a presentation-only repaint can never publish prompt inventory, reconcile
 // the passive queue, or become an Auto-wake.
-
-// MARK: - Narrow lifecycle-identity adapter
-
-extension AgentSessionLifecycleAuthority.Identity {
-    /// Maps the app-owned lifecycle identity onto the domain endpoint DTO.
-    ///
-    /// This is deliberately the only conversion in the codebase: the domain actor must never learn
-    /// about `AgentSessionLifecycleAuthority`, and oversight must never invent an endpoint from a
-    /// raw `(tabID, sessionID)` pair. A `nil` `sessionID` yields `nil` rather than an endpoint that
-    /// could compare equal to another unbound tab.
-    func monitorEndpoint(windowID: Int) -> DomainAgentSessionLinkEndpointIdentity? {
-        guard let sessionID else { return nil }
-        return DomainAgentSessionLinkEndpointIdentity(
-            windowID: windowID,
-            workspaceID: workspaceID,
-            tabID: tabID,
-            sessionID: sessionID,
-            persistentBindingGeneration: persistentBindingGeneration,
-            bindingTransitionGeneration: bindingTransitionGeneration
-        )
-    }
-}
 
 // MARK: - Location projection
 
@@ -559,12 +538,11 @@ extension AgentModeViewModel {
 
     @discardableResult
     func agentSessionLinkSetPeriodicIdleWake(
-        enabled: Bool,
-        seconds: Int,
+        _ change: AgentSessionLinkExecutionRuntime.PeriodicIdleWakeChange,
         for endpoint: DomainAgentSessionLinkEndpointIdentity
     ) -> Bool {
         _ = persistenceRuntime
-        return linkExecutionRuntime.setWakePolicy(.periodicIdle(enabled: enabled, seconds: seconds), for: endpoint)
+        return linkExecutionRuntime.setWakePolicy(.periodicIdle(change), for: endpoint)
     }
 
     func agentSessionLinkWakePolicyDidChange(_ session: AgentTabSession) {
@@ -708,31 +686,7 @@ extension AgentModeViewModel {
     /// occupancy, just as Claude's billed aggregate is never used as a count. The confidence label is
     /// the one the count was vouched with, and is `nil` whenever no count is exported.
     static func observationContextLoad(for session: TabSession) -> DomainAgentSessionContextLoad? {
-        guard let usage = session.contextUsageSnapshot else { return nil }
-        // `ACPContextUsageEstimator` stores a billed count only under `.turnFinalization` (a later
-        // window-only update keeps that source), and occupancy only under `.acpUsageEvent`.
-        let isACPBilledCount = session.selectedAgent.acpProviderID != nil && usage.source == .turnFinalization
-        // A compaction signal carries the pre-compaction count forward; it no longer describes the
-        // context, so only the window can still be current until the next usage report.
-        let countIsCurrent = usage.source != .compactionSignal
-            && !isACPBilledCount
-            && usage.used.map { TabSession.ContextUsageVouch(agent: session.selectedAgent, tokens: $0) }
-            == session.vouchedContextCount
-        let windowIsCurrent = usage.window.map { TabSession.ContextUsageVouch(agent: session.selectedAgent, tokens: $0) }
-            == session.vouchedContextWindow
-        let countConfidence = countIsCurrent ? (session.vouchedContextCountConfidence ?? usage.confidence) : nil
-        let confidence: DomainAgentSessionContextLoad.Confidence? = countConfidence.map { label in
-            switch label {
-            case .exact: .exact
-            case .bestEffort: .bestEffort
-            case .inferred: .inferred
-            }
-        }
-        return DomainAgentSessionContextLoad(
-            usedTokens: countIsCurrent ? usage.used : nil,
-            windowTokens: windowIsCurrent ? usage.window : nil,
-            confidence: confidence
-        )
+        session.observationContextLoad
     }
 
     /// Installs the tab-scoped observation for one overseen target.
@@ -838,6 +792,23 @@ extension AgentModeViewModel {
         )
     }
 
+    func pauseAgentSessionLinksForWorkspaceSwitch(routeID: Int, workspaceID: UUID) async {
+        #if DEBUG
+            let bridge = test_workspaceSwitchOversightBridge ?? AgentSessionLinkRuntimeBridge.shared
+        #else
+            let bridge = AgentSessionLinkRuntimeBridge.shared
+        #endif
+        await bridge.pauseOversightForWorkspaceSwitch(
+            presentationWindowID: windowID,
+            routeID: routeID,
+            workspaceID: workspaceID
+        )
+    }
+
+    func monitorPillProps(for endpoint: DomainAgentSessionLinkEndpointIdentity) -> AgentMonitorPillProps? {
+        runtimeSessionStore.presentation.monitorProps(for: endpoint)
+    }
+
     /// Whether the tab's exact current incarnation is presently overseeing at least one target.
     ///
     /// A session UUID match is insufficient: an in-place rebind advances the endpoint generations,
@@ -905,7 +876,7 @@ extension AgentModeViewModel {
     ) -> (overseeingCount: Int, isOverseen: Bool) {
         guard sessions[tabID]?.activeAgentSessionID == expectedSessionID,
               let endpoint,
-              let props = monitorPillPropsByEndpoint[endpoint],
+              let props = monitorPillProps(for: endpoint),
               props.endpoint == endpoint
         else {
             return (0, false)
@@ -955,7 +926,7 @@ extension AgentModeViewModel {
             tabID: tabID,
             expectedSessionID: expectedSessionID
         ),
-            let props = monitorPillPropsByEndpoint[endpoint],
+            let props = monitorPillProps(for: endpoint),
             props.endpoint == endpoint
         else {
             return .none
@@ -1072,7 +1043,7 @@ extension AgentModeViewModel {
         observerEndpoint: DomainAgentSessionLinkEndpointIdentity
     ) -> Result<AgentOversightSessionIDResolution, AgentOversightResolutionMessage> {
         let existingTargetIDs = Set(
-            monitorPillPropsByEndpoint[observerEndpoint]?.outbound.map(\.targetSessionID) ?? []
+            monitorPillProps(for: observerEndpoint)?.outbound.map(\.targetSessionID) ?? []
         )
         switch AgentSessionLinkRuntimeBridge.shared
             .resolveTargetCandidate(
@@ -1303,7 +1274,7 @@ extension AgentModeViewModel {
         // republished therefore renders eligibility-only props instead of the previous incarnation's
         // links and notices.
         let endpoint = linkExecutionRuntime.agentSessionLinkObserverEndpoint(tabID: tabID)
-        let published = endpoint.flatMap { monitorPillPropsByEndpoint[$0] }
+        let published = endpoint.flatMap { monitorPillProps(for: $0) }
         var props = Self.monitorPillProps(
             sessionID: sessionID,
             published: published,

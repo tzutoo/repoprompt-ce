@@ -146,7 +146,6 @@ final class AgentProviderPermissionsSettingsViewModel: ObservableObject {
         onProviderPreferenceChanged?(providerID)
     }
 
-
     private func subscribeToSecureStoreChanges() {
         notificationCenter.publisher(for: .agentPermissionSecureStoreDidChange)
             .receive(on: DispatchQueue.main)

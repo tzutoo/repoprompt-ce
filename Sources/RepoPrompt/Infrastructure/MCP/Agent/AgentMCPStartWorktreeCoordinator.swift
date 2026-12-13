@@ -1,5 +1,6 @@
 import Foundation
 import MCP
+import RepoPromptAgentRuntime
 import RepoPromptInstrumentation
 import RepoPromptProcess
 import RepoPromptSettingsCore
@@ -595,7 +596,7 @@ struct AgentMCPStartWorktreeCoordinator {
         sessionID: UUID,
         expectedOwnerBindingGeneration: UInt64,
         startupContext: WorktreeStartupContext?
-    ) async throws -> GitWorktreeCreateResult {
+    ) async throws -> WorkspaceGitWorktreeCreateResult {
         let existingWorktrees = try await vcsService.listGitWorktrees(at: context.repo.rootURL)
         let mainRootPath = existingWorktrees.first(where: \.isMain)?.path ?? context.repo.rootPath
         let plan = try GitWorktreeDefaultPathPlanner.plan(
@@ -678,7 +679,7 @@ struct AgentMCPStartWorktreeCoordinator {
         } else {
             nil
         }
-        let result: GitWorktreeCreateResult
+        let result: WorkspaceGitWorktreeCreateResult
         #if DEBUG
             result = try await WorktreeStartupInstrumentation.currentBenchmarkMetricTagTaskLocal.withValue(benchmarkMetricTag) {
                 try await vcsService.createGitWorktreeWithResult(

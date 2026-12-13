@@ -87,17 +87,7 @@ The bridge responsibilities above predate the M8 split described earlier. Keep p
 
 ## Static dependency setup
 
-The provider package lives in-repo at `Packages/RepoPromptAgentProviders/` and is composed into the root manifest with SwiftPM's path-dependency form:
-
-```swift
-// Package.swift (root)
-.package(path: "Packages/RepoPromptAgentProviders"),
-
-// RepoPromptClaudeProvider and RepoPromptApp target dependencies
-// The RepoPrompt executable shell depends only on RepoPromptApp.
-.product(name: "RepoPromptClaudeCompatibleProvider", package: "RepoPromptAgentProviders"),
-.product(name: "RepoPromptPiProvider", package: "RepoPromptAgentProviders"),
-```
+The root `Package.swift` declares `RepoPromptClaudeCompatibleProvider` as a target over `Packages/RepoPromptAgentProviders/Sources/RepoPromptClaudeCompatibleProvider`. `RepoPromptClaudeProvider` and `RepoPromptApp` depend on that target by name. Both manifests use the same source files and Swift 5 language mode. Pi follows the identical pattern: the root manifest declares `RepoPromptPiProvider` as a target over `Packages/RepoPromptAgentProviders/Sources/RepoPromptPiProvider`, and `RepoPromptApp` depends on it by name.
 
 The package currently exposes two library products:
 
@@ -132,7 +122,7 @@ make dev-provider-test
 
 When the provider package is later moved to its own repository, the plan is:
 
-1. Replace the path dependency in the root `Package.swift` with a versioned remote dependency:
+1. Replace the root target in `Package.swift` with a versioned remote package and depend on its library product:
    ```swift
    .package(url: "https://github.com/.../RepoPromptAgentProviders.git", from: "x.y.z"),
    ```
