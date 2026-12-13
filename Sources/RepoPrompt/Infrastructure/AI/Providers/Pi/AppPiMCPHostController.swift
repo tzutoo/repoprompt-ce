@@ -7,13 +7,60 @@ import RepoPromptSettingsCore
 
 /// Instance-scoped macOS app adapter bridging `RepoPromptPiRuntime` to
 /// `ServerNetworkManager` and `RepoPromptMCPServerConfiguration.repoPrompt`.
-struct AppPiMCPHostController: PiMCPHostControlling {
+/// A class so routing-cleanup retention has stable storage for the controller's
+/// lifetime (mirrors `ACPAgentSessionAppHost`).
+final class AppPiMCPHostController: PiMCPHostControlling, @unchecked Sendable {
     private let registerPID: @Sendable (pid_t, String, UUID) async -> Void
     private let clearPID: @Sendable (pid_t, String, UUID) async -> Void
+    private let routingLock = NSLock()
+    private var routingCleanupReceipt: MCPRunRoutingCleanupReceipt?
+    private var routingCleanupTail: Task<Void, Never>?
+    private var routingCleanupFinished = false
 
     init(expectedPID: HeadlessExpectedPIDCallbacks = .live) {
         registerPID = expectedPID.register
         clearPID = expectedPID.clear
+    }
+
+    func retainRoutingCleanup(_ receipt: MCPRunRoutingCleanupReceipt) -> Bool {
+        routingLock.withLock {
+            guard !routingCleanupFinished, receipt.routeOwner != nil, !receipt.isConsumed,
+                  receipt.managerIdentity == ObjectIdentifier(ServerNetworkManager.shared)
+            else { return false }
+            if let origin = routingCleanupReceipt {
+                guard origin.runID == receipt.runID, origin.routeOwner === receipt.routeOwner else { return false }
+                if origin == receipt { return true }
+            }
+            let previous = routingCleanupReceipt
+            let predecessor = routingCleanupTail
+            routingCleanupReceipt = receipt
+            if let previous {
+                routingCleanupTail = Task {
+                    await predecessor?.value
+                    await ServerNetworkManager.shared.cleanupRunRoutingState(ownedBy: previous)
+                }
+            }
+            return true
+        }
+    }
+
+    func cleanupRetainedRouting() async {
+        let task = routingLock.withLock { () -> Task<Void, Never> in
+            if routingCleanupFinished, let routingCleanupTail { return routingCleanupTail }
+            let receipt = routingCleanupReceipt
+            let predecessor = routingCleanupTail
+            routingCleanupReceipt = nil
+            routingCleanupFinished = true
+            let task = Task {
+                await predecessor?.value
+                if let receipt {
+                    await ServerNetworkManager.shared.cleanupRunRoutingState(ownedBy: receipt)
+                }
+            }
+            routingCleanupTail = task
+            return task
+        }
+        await task.value
     }
 
     func isMCPServerRunning() async -> Bool {

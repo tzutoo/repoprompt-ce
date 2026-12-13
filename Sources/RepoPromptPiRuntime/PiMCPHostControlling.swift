@@ -9,6 +9,13 @@ package protocol PiMCPHostControlling: Sendable {
     func registerExpectedAgentPID(_ pid: PlatformProcessID, clientName: String, runID: UUID) async
     func clearExpectedAgentPID(_ pid: PlatformProcessID, clientName: String, runID: UUID) async
     func repoPromptMCPConfiguration(for runID: UUID, clientName: String) async -> RepoPromptMCPServerConfiguration?
+    /// Releases any routing-cleanup receipt retained for this host. Default is a no-op;
+    /// the macOS app host overrides it to clean up retained MCP run routing state.
+    func cleanupRetainedRouting() async
+}
+
+package extension PiMCPHostControlling {
+    func cleanupRetainedRouting() async {}
 }
 
 /// App-free observer for headless Pi runs (`PiExecAgentProvider`), supporting both

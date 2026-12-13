@@ -233,6 +233,12 @@ package actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNative
         return NativeAgentRuntimeSessionRef(sessionID: currentSessionIDValue)
     }
 
+    /// MCP host for app-side routing-cleanup retention (see the app target's
+    /// `MCPRunRoutingCleanupRetaining` conformance for this controller).
+    package var routingCleanupHost: (any PiMCPHostControlling)? {
+        options.mcpHost
+    }
+
     package func currentSessionRef() async -> NativeAgentRuntimeSessionRef {
         NativeAgentRuntimeSessionRef(sessionID: currentSessionIDValue)
     }
@@ -392,6 +398,7 @@ package actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNative
         appliedConfigurationProof = nil
         shutdownPendingResponses()
         clearRegisteredExpectedAgentPID()
+        await options.mcpHost?.cleanupRetainedRouting()
         if let stdinHandle {
             try? stdinHandle.close()
         }
