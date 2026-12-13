@@ -16,7 +16,7 @@ import RepoPromptProcess
 ///   that gate. Probe launches still auto-cancel.
 /// - `runtimeInit` carries the pi session identity; the Claude-compatible
 ///   initialize snapshot stays `nil`.
-actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePromptSending {
+actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePromptSending, MCPRunRoutingCleanupRetaining {
     struct Options {
         /// Explicit executable override (tests). When `nil`, `pi` is resolved
         /// from the launch environment.
@@ -128,6 +128,8 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
     private var lastContextUsage: (used: Int?, window: Int)?
     private var toolInvocationIDs: [String: UUID] = [:]
     private var shutDown = false
+    private var routingCleanupReceipt: MCPRunRoutingCleanupReceipt?
+    private var routingCleanupTail: Task<Void, Never>?
     /// Lifetime token for configuration receipts. pi has no Claude-compatible flag-settings
     /// generation pipeline, so a fresh lifetime per launched process is the whole
     /// stale-receipt fence: a proof minted for a previous process cannot certify a later turn.
@@ -384,6 +386,7 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
         appliedConfigurationProof = nil
         shutdownPendingResponses()
         clearRegisteredExpectedAgentPID()
+        await cleanupRetainedRoutingOnShutdown()
         if let stdinHandle {
             try? stdinHandle.close()
         }
@@ -1101,5 +1104,38 @@ actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNativeImagePro
 
     private func emit(_ event: NativeAgentRuntimeEvent) {
         eventStreamContinuation?.yield(event)
+    }
+
+    // MARK: - MCP routing cleanup retention
+
+    func retainRoutingCleanup(_ receipt: MCPRunRoutingCleanupReceipt) -> Bool {
+        guard !shutDown, receipt.routeOwner != nil, !receipt.isConsumed,
+              receipt.managerIdentity == ObjectIdentifier(ServerNetworkManager.shared)
+        else { return false }
+        if let origin = routingCleanupReceipt {
+            guard origin.runID == receipt.runID, origin.routeOwner === receipt.routeOwner else { return false }
+            if origin == receipt { return true }
+        }
+        let previous = routingCleanupReceipt
+        let predecessor = routingCleanupTail
+        routingCleanupReceipt = receipt
+        if let previous {
+            routingCleanupTail = Task {
+                await predecessor?.value
+                await ServerNetworkManager.shared.cleanupRunRoutingState(ownedBy: previous)
+            }
+        }
+        return true
+    }
+
+    private func cleanupRetainedRoutingOnShutdown() async {
+        let receipt = routingCleanupReceipt
+        let predecessor = routingCleanupTail
+        routingCleanupReceipt = nil
+        routingCleanupTail = nil
+        await predecessor?.value
+        if let receipt {
+            await ServerNetworkManager.shared.cleanupRunRoutingState(ownedBy: receipt)
+        }
     }
 }
