@@ -21,6 +21,20 @@ import SwiftUI
 
 @MainActor
 extension AgentModeViewModel {
+    func restoreReadinessAfterRefusedTransition(
+        _ readiness: AgentSessionRestorationReadiness, for session: TabSession,
+        expectedTransition: AgentPersistentBindingTransitionToken
+    ) {
+        session.restoreReadinessAfterRefusedTransition(readiness, expectedTransition: expectedTransition)
+        // A refused route restores readiness, not the old endpoint's retired timer.
+        if sessions[session.tabID] === session,
+           session.oversight.periodicIdleWakeEnabled, session.permitsBoundOperationAndSave,
+           let endpoint = linkExecutionRuntime.agentSessionLinkObserverEndpoint(tabID: session.tabID)
+        {
+            linkExecutionRuntime.agentSessionLinkReconcilePeriodicWake(for: endpoint)
+        }
+    }
+
     @MainActor
     final class WorkspaceAdoptionState {
         /// Readiness stays withheld through teardown/discard after the queued owner is cleared.
@@ -433,10 +447,13 @@ extension AgentModeViewModel {
 
     /// Records a terminal exit for `attempt` only while it is still the tab's current attempt and its
     /// scope still describes the live session.
-    private func settlePersistedLoadAttempt(_ attempt: AgentPersistedLoadAttempt?, exit: AgentPersistedLoadExit) {
+    private func settlePersistedLoadAttempt(
+        _ attempt: AgentPersistedLoadAttempt?, exit: AgentPersistedLoadExit,
+        missingOrigin: AgentMissingPayloadOrigin? = nil
+    ) {
         guard let attempt, let liveSession = sessions[attempt.scope.tabID],
               transcriptPresentationScope(for: liveSession) == attempt.scope,
-              transcriptRestoration.settle(attempt, exit: exit)
+              transcriptRestoration.settle(attempt, exit: exit, missingOrigin: missingOrigin)
         else { return }
         syncTranscriptUIState()
     }
@@ -802,6 +819,9 @@ extension AgentModeViewModel {
         #if DEBUG
             let prepareStartMS = restorePerfRecorder.timestampMSIfEnabled()
         #endif
+        let missingOrigin = workspaceManager?.qualifiedUnavailableTabDocument(for: workspace).map {
+            AgentMissingPayloadOrigin(writer: hydration.writer.identity, workspace: workspace, document: $0)
+        }
         let outcome = await AgentSessionHydrationRuntime.read(request, attempt: hydration, dataService: dataService)
         #if DEBUG
             if let prepareStartMS {
@@ -855,7 +875,10 @@ extension AgentModeViewModel {
             #endif
         case .missing:
             guard AgentSessionHydrationRuntime.settleTerminal(hydration, reason: .missingPayload) else { return }
-            settlePersistedLoadAttempt(attempt, exit: .missingPayload)
+            settlePersistedLoadAttempt(
+                attempt, exit: .missingPayload,
+                missingOrigin: missingOrigin
+            )
             #if DEBUG
                 logPerform(outcome: "noPayload")
             #endif
@@ -1291,7 +1314,7 @@ extension AgentModeViewModel {
                workspaceManager?.activeAgentSessionID(forTabID: tabID, inWorkspaceID: workspace.id)
                == transitionToken.binding?.sessionID
             {
-                session.restoreReadinessAfterRefusedTransition(previousReadiness, expectedTransition: transitionToken)
+                restoreReadinessAfterRefusedTransition(previousReadiness, for: session, expectedTransition: transitionToken)
             }
         }
         let hydrationRequest = AgentSessionHydrationRequest(

@@ -29,6 +29,7 @@ extension AgentModeViewModel {
         if let tabID, isDuplicateActivationOfLiveTarget(tabID) {
             return
         }
+        ui.sharedSession.detach()
         let activationGeneration = advanceSessionActivationGeneration()
         noteSidebarRestoreSelection(tabID)
         let shouldDeferForWorkspaceSwitch = !allowDuringWorkspaceSwitch && workspaceManager?.isSwitchingWorkspace == true
@@ -68,7 +69,20 @@ extension AgentModeViewModel {
             return
         }
 
+        if presentSharedSessionIfNeeded(tabID: tabID) {
+            workspaceSwitchInFlight = false
+            pendingTabIDForLoad = nil
+            clearBindings()
+            return
+        }
         guard isAgentModeActive else {
+            // Only a committed canonical host has settled independently of the
+            // UI. The legacy path still needs activation before a passive editor
+            // refresh may allocate a session in the selected tab.
+            if allowDuringWorkspaceSwitch, runtimeHost.workspaceActivation != nil, !isAwaitingWorkspaceAdoption {
+                workspaceSwitchInFlight = false
+                activeSessionLoadInProgressTabID = nil
+            }
             pendingTabIDForLoad = tabID
             return
         }
@@ -275,7 +289,7 @@ extension AgentModeViewModel {
     /// the turn-runtime bookkeeping recorded for it. Every restore is guarded
     /// against interleaved mutations: state is only reverted when it still
     /// matches what `recordAgentTurnUserAnchor` wrote.
-    typealias AgentTurnUserAnchorRollbackState = RepoPromptApp.AgentTurnUserAnchorRollbackState
+    typealias AgentTurnUserAnchorRollbackState = RepoPromptAgentRuntime.AgentTurnUserAnchorRollbackState
 
     /// Internal rather than private so the cross-session send transaction records and rolls back
     /// exactly the same turn-runtime bookkeeping as a local submit. A parallel implementation would
@@ -339,6 +353,14 @@ extension AgentModeViewModel {
         guard createIfNeeded || explicitSessionID != nil else {
             return nil
         }
+        // A projection has no local writer slot. Never turn a rejected persistent
+        // binding into a new, unbound conversation in the same carrier.
+        if let explicitSessionID, canonicalWorkspaceHostPreparation != nil {
+            switch runtimeSessionStore.resolveWriter(sessionID: explicitSessionID) {
+            case .unavailable(.absent): break
+            case .unique, .unavailable, .conflicting: return nil
+            }
+        }
         let newSession = makeSession(for: tabID)
         if let explicitSessionID {
             _ = installPersistentSessionBinding(
@@ -352,7 +374,7 @@ extension AgentModeViewModel {
             newSession.initializeUnboundConversation()
         }
         seedSortMetadataForUnhydratedSession(newSession, tabID: tabID)
-        sessions[tabID] = newSession
+        installRuntimeSession(newSession)
         if let scope = transcriptPresentationScope(for: newSession) {
             if explicitSessionID != nil { transcriptRestoration.expectSavedBinding(in: scope) }
             if tabID == currentTabID, !isActiveUISyncSuppressed { syncTranscriptUIState() }
@@ -398,6 +420,8 @@ extension AgentModeViewModel {
         session.oversight.routineWakeIntervalEnabled = indexEntry.routineWakeIntervalEnabled
         session.oversight.routineWakeIntervalSeconds = AgentSessionLinkRoutineWakeInterval.normalized(indexEntry.routineWakeIntervalSeconds)
         session.oversight.periodicIdleWakeEnabled = indexEntry.periodicIdleWakeEnabled
+        // The index cannot opt a replacement binding into standalone provider turns.
+        session.oversight.periodicIdleWakeAllowsStandalone = false
         session.oversight.periodicIdleWakeIntervalSeconds = AgentSessionLinkPeriodicWakeInterval.normalized(indexEntry.periodicIdleWakeIntervalSeconds)
     }
 
@@ -1112,7 +1136,7 @@ extension AgentModeViewModel {
                    workspaceManager?.activeAgentSessionID(forTabID: sourceSession.tabID, inWorkspaceID: sourceWorkspaceID)
                    == sourceToken.binding?.sessionID
                 {
-                    sourceSession.restoreReadinessAfterRefusedTransition(sourceReadiness, expectedTransition: sourceToken)
+                    restoreReadinessAfterRefusedTransition(sourceReadiness, for: sourceSession, expectedTransition: sourceToken)
                 }
             }
         }

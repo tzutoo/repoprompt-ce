@@ -1,5 +1,6 @@
 import Foundation
 import RepoPromptAgentProviderContracts
+import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 @testable import RepoPromptApp
 import RepoPromptClaudeProvider
@@ -671,7 +672,7 @@ final class ClaudeNativeApprovalAndResumeTests: XCTestCase {
         controller: ClaudeNativeProcessSessionController,
         replacement: ClaudeNativeProcessSessionController? = nil,
         workspacePath: @escaping (AgentTabSession) throws -> String? = { _ in nil }
-    ) throws -> (ClaudeAgentModeCoordinator, AgentTabSession, ClaudeAgentModeCoordinator.NativeSessionIntent) {
+    ) throws -> (ClaudeAgentModeCoordinator, AgentTabSession, ClaudeNativeSessionIntent) {
         var creations = 0
         let coordinator = ClaudeAgentModeCoordinator(
             windowID: 1,
@@ -2576,7 +2577,7 @@ final class ClaudeNativeProviderTurnLifecycleTests: XCTestCase {
     func testSupersededProviderAdoptionDetachesTerminalAdapterAndJoinsBeforeRestart() async throws {
         for action in ["restart", "replacement", "stop"] {
             let runID = UUID(), tabID = UUID()
-            let settings = ClaudeAgentModeCoordinator.ControllerLaunchSettings(
+            let settings = ClaudeControllerLaunchSettings(
                 runtimeVariant: .standard, workspacePath: nil, permissionMode: nil,
                 allowNativeBashTool: nil, mcpStrictMode: nil
             )
@@ -3039,7 +3040,7 @@ final class ClaudeNativeProviderTurnLifecycleTests: XCTestCase {
     private func assertCapturedOverflowRecovery(keyed: Bool) async throws {
         let runID = UUID(), tabID = UUID()
         let conversation = "application-proof-session"
-        let settings = ClaudeAgentModeCoordinator.ControllerLaunchSettings(
+        let settings = ClaudeControllerLaunchSettings(
             runtimeVariant: .standard, workspacePath: nil, permissionMode: nil,
             allowNativeBashTool: nil, mcpStrictMode: nil
         )
@@ -3600,32 +3601,6 @@ final class ClaudeNativeProviderTurnLifecycleTests: XCTestCase {
         XCTAssertEqual(session.transcript, transcript)
     }
 
-    private func measureOrdinaryTerminalCommit(history: AgentTranscript) async throws {
-        let (h, session, controller, listener) = try await spyFixture()
-        h.host.test_setAllowsScheduledDerivedTranscriptRefreshWithoutPromptManager(true)
-        // Ordinary input admission precedes dispatch, as on the composer path.
-        let row = AgentChatItem.user("ordinary live input", sequenceIndex: history.nextSequenceIndex)
-        seedHydratedHistory(history, harness: h, session: session, pendingUser: row)
-        let baseline = session.transcriptPerformanceSnapshot
-        var terminalStarted: ContinuousClock.Instant?
-        listener.test_onDelivery = { event in
-            if case .turnsCompleted = event {
-                terminalStarted = .now
-            }
-        }
-        await controller.setImmediateReplyDuringSend(true)
-        let service = h.host.test_initializeRunService(expectedPIDPolicyArmer: { _ in true })
-        try await h.host.test_composeRunService(service).startRun(
-            tabID: session.tabID, session: session, origin: h.startCommand(for: session), initialUserMessage: row.text,
-            initialMessageForRun: row.text, attachments: [], initialUserItemID: row.id
-        )
-        await until("ordinary saved-history attempt publishes", timeout: .seconds(120)) { terminalStarted != nil && session.agentTask == nil && session.runState == .completed && !session.runLifecycle.terminalCommitInProgress }
-        let elapsed = try XCTUnwrap(terminalStarted).duration(to: .now)
-        let metrics = session.transcriptPerformanceSnapshot
-        print("C2 hydrated ordinary terminal=\(elapsed) incrementalAttempts=\(metrics.incrementalImportAttemptCount - baseline.incrementalImportAttemptCount) successes=\(metrics.incrementalImportSuccessCount - baseline.incrementalImportSuccessCount) fallbacks=\(metrics.incrementalImportFallbackCount - baseline.incrementalImportFallbackCount) importMS=\(String(describing: metrics.lastImportDurationMS))")
-        await h.host.claudeCoordinator.shutdownClaudeSession(session)
-    }
-
     /// The large-transcript settlement predicate's inputs, captured together so a failed wait reports every value.
     private struct LargeTranscriptSettlement: CustomStringConvertible {
         let preparationCount: Int
@@ -3757,7 +3732,6 @@ final class ClaudeNativeProviderTurnLifecycleTests: XCTestCase {
             await cleanup(f)
         }
         XCTAssertEqual(counts, [1996, 1996])
-        try await measureOrdinaryTerminalCommit(history: history)
     }
 
     func testAdoptedTurnsKeepRealMCPRouteUntilStopAndLateCleanupCannotRevokeSuccessor() async throws {
@@ -3859,7 +3833,7 @@ final class ClaudeNativeProviderTurnLifecycleTests: XCTestCase {
                 // committed read route survives returning the controller to the idle listener.
                 let initial = live.beginRunAttempt(source: "Claude scheduled process connection")
                 let (connection, originalPolicy) = try await connect(runID)
-                try XCTUnwrap(originalListener).routingCleanup = .registered([originalPolicy])
+                try XCTUnwrap(originalListener).routingCleanup = AgentSessionRuntimeHost.RunRoutingCleanup.registered([originalPolicy])
                 XCTAssertTrue(live.endRunAttempt(ifCurrent: initial, source: "Claude process now idle"))
                 var epochs: [AgentRunTurnEpoch] = []
                 for index in 0 ..< 2 {
@@ -3941,7 +3915,7 @@ final class ClaudeNativeProviderTurnLifecycleTests: XCTestCase {
             )
             let original = try XCTUnwrap(installed)
             receipts.append(original)
-            f.listener.routingCleanup = .registered([original])
+            f.listener.routingCleanup = AgentSessionRuntimeHost.RunRoutingCleanup.registered([original])
             try await feed(assistant("original provider turn"), f.controller)
             await until("registered provider turn adopts") { f.session.runState == .running }
             XCTAssertNil(route.runRouteBindings.connectionID(forRunID: runID), "Adopting a provider turn does not turn pending policy into a connection")
@@ -3953,7 +3927,7 @@ final class ClaudeNativeProviderTurnLifecycleTests: XCTestCase {
             )
             let successor = try XCTUnwrap(replaced)
             receipts.append(successor)
-            f.listener.routingCleanup = .registered([successor])
+            f.listener.routingCleanup = AgentSessionRuntimeHost.RunRoutingCleanup.registered([successor])
             // Model the existing synchronous controller-detach boundary. Teardown already captured
             // the original terminal resources, so it must not consult the listener again after this.
             f.session.claudeController = nil

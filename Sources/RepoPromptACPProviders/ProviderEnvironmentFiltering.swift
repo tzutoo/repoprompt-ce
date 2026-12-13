@@ -5,7 +5,7 @@ import RepoPromptSettingsCore
 
 /// Optional name-based mitigation for provider children, not a credential sandbox.
 /// Provider identity is supplied by the launch owner, never inferred from a command.
-package enum ProviderEnvironmentFiltering: Sendable {
+package enum ProviderEnvironmentFiltering {
     package typealias RemovedNamesProvider = @Sendable (String) async -> Set<String>
 
     package static func filter(

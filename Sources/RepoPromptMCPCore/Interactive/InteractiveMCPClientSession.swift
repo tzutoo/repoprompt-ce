@@ -2012,7 +2012,7 @@ actor InteractiveMCPClientSession {
     func listWindows() async throws -> CallTool.Result {
         if toolListFetched, !hasTool(named: "bind_context") {
             return CallTool.Result(
-                content: [.text(singleWindowInfoMessage())],
+                content: [.text(text: singleWindowInfoMessage(), annotations: nil, _meta: nil)],
                 isError: false
             )
         }
@@ -2022,7 +2022,7 @@ actor InteractiveMCPClientSession {
         ], timeout: .seconds(20))
         if isToolNotFoundResult(result, toolName: "bind_context") {
             return CallTool.Result(
-                content: [.text(singleWindowInfoMessage())],
+                content: [.text(text: singleWindowInfoMessage(), annotations: nil, _meta: nil)],
                 isError: false
             )
         }
@@ -2033,7 +2033,7 @@ actor InteractiveMCPClientSession {
     func selectWindow(windowID: Int) async throws -> CallTool.Result {
         if toolListFetched, !hasTool(named: "bind_context") {
             return CallTool.Result(
-                content: [.text(singleWindowInfoMessage())],
+                content: [.text(text: singleWindowInfoMessage(), annotations: nil, _meta: nil)],
                 isError: false
             )
         }
@@ -2047,7 +2047,7 @@ actor InteractiveMCPClientSession {
             selectedWindowID = windowID
             selectedContextID = nil
             return CallTool.Result(
-                content: [.text("Selected window \(windowID) locally; subsequent tool calls will include _windowID=\(windowID).")],
+                content: [.text(text: "Selected window \(windowID) locally; subsequent tool calls will include _windowID=\(windowID).", annotations: nil, _meta: nil)],
                 isError: false
             )
         }
@@ -2067,7 +2067,7 @@ actor InteractiveMCPClientSession {
         selectedContextID = nil
         // Return a synthetic success result — unbind was removed server-side
         // because the routing system always re-establishes affinity on the next call.
-        return CallTool.Result(content: [.text("Local window/context selection cleared.")], isError: false)
+        return CallTool.Result(content: [.text(text: "Local window/context selection cleared.", annotations: nil, _meta: nil)], isError: false)
     }
 
     func establishStartupRouting(contextID: String?, tabID: String?, windowID: Int?) async throws {

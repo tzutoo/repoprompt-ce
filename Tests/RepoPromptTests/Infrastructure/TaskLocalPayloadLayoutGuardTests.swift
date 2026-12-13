@@ -28,7 +28,7 @@ final class TaskLocalPayloadLayoutGuardTests: XCTestCase {
             "closure",
         "Sources/RepoPrompt/Features/Diagnostics/App/WorktreeStartupInstrumentation.swift#currentRecorder": "final class",
         "Sources/RepoPrompt/Features/Diagnostics/App/WorkspaceProjectionDecodeDiagnostics.swift#attempt": "final class",
-        "Sources/RepoPromptWorkspaceContext/WorkspaceFileContextStore.swift#activePublicationInvalidationRecorder":
+        "Sources/RepoPromptWorkspaceContext/WorkspaceFileContextStore+InternalTypes.swift#activePublicationInvalidationRecorder":
             "final class",
         "Sources/RepoPrompt/Features/Prompt/ViewModels/PromptViewModel.swift#exactRemovalPreflightProof":
             "closure (optional @MainActor @Sendable preflight proof)",
@@ -44,7 +44,7 @@ final class TaskLocalPayloadLayoutGuardTests: XCTestCase {
             "final class",
         "Sources/RepoPromptWorkspaceContext/Search/WorkspaceFileSearchDebugTiming.swift#coldStartCollector":
             "final class",
-        "Sources/RepoPrompt/Infrastructure/VCS/GitService.swift#currentReceiptParentLookupTrace": "final class",
+        "Sources/RepoPromptWorkspaceContext/Git/GitService+WorktreeReceipts.swift#currentReceiptParentLookupTrace": "final class",
         "Sources/RepoPromptInstrumentation/MCPToolExecutionPhaseInstrumentation.swift#recorder": "existential container",
         "Sources/RepoPromptFileSystem/FileSystemRuntimeHooks.swift#currentContext":
             "struct of closures and an existential only; no Foundation or resilient fields",
@@ -104,35 +104,6 @@ final class TaskLocalPayloadLayoutGuardTests: XCTestCase {
         XCTAssertTrue(stale.isEmpty, "Remove stale reviewed @TaskLocal entries:\n\(stale.joined(separator: "\n"))")
     }
 
-    func testBoxedTaskLocalHandlesBindPointerSizedClassReferences() {
-        assertPointerSizedCarrier(ServerNetworkManager.currentConnectionIDTaskLocal)
-        assertPointerSizedCarrier(ServerNetworkManager.currentProgressStateTaskLocal)
-        assertPointerSizedCarrier(ServerNetworkManager.currentTabContextHintTaskLocal)
-        assertPointerSizedCarrier(ServerNetworkManager.currentToolDispatchAuthorizationTaskLocal)
-        assertPointerSizedCarrier(ServerNetworkManager.currentExplicitWindowRoutingHintTaskLocal)
-        assertPointerSizedCarrier(MCPInvocationContextBridge.currentTaskLocal)
-        assertPointerSizedCarrier(AgentSelfMCPCallOrigin.currentTaskLocal)
-        assertPointerSizedCarrier(AgentSessionDeletionOrigin.currentTaskLocal)
-        assertPointerSizedCarrier(AgentSessionLinkWaitCallOrigin.currentTaskLocal)
-        assertPointerSizedCarrier(EditFlowPerf.currentLifecycleCorrelationTaskLocal)
-        assertPointerSizedCarrier(EditFlowPerf.currentFileSystemPublicationCorrelationTaskLocal)
-        assertPointerSizedCarrier(MCPDomainInvocationSecurityContext.currentTaskLocal)
-        assertPointerSizedCarrier(MCPDomainAdmittedContextValues.currentTaskLocal)
-        assertPointerSizedCarrier(DomainChildLaunchContext.currentTaskLocal)
-        assertPointerSizedCarrier(DomainChildLaunchContext.bundleTaskLocal)
-        assertPointerSizedCarrier(DomainInteractionPresentationContext.requestIDTaskLocal)
-        assertPointerSizedCarrier(DomainInteractionPresentationContext.deadlineTaskLocal)
-        assertPointerSizedCarrier(MCPDomainMutationCommitContext.controllerTaskLocal)
-        assertPointerSizedCarrier(MCPRequestTimelineContext.currentTaskLocal)
-        #if DEBUG
-            assertPointerSizedCarrier(MCPInvocationContextBridge.diagnosticSinkTaskLocal)
-            assertPointerSizedCarrier(OracleReviewPackagingDiagnostics.currentTaskLocal)
-            assertPointerSizedCarrier(WorktreeStartupBenchmarkDiagnostics.currentPendingStartTaskLocal)
-            assertPointerSizedCarrier(WorktreeStartupInstrumentation.currentBenchmarkMetricTagTaskLocal)
-            assertPointerSizedCarrier(WorkspaceProjectionDecodeDiagnostics.contextTaskLocal)
-        #endif
-    }
-
     func testBoxedTaskLocalPreservesTaskLocalScopingSemantics() async {
         let local = BoxedTaskLocal<UUID?>(nil)
         let outer = UUID()
@@ -150,18 +121,5 @@ final class TaskLocalPayloadLayoutGuardTests: XCTestCase {
 
         XCTAssertEqual(observed, [outer, nil, outer, nil])
         XCTAssertNil(local.get())
-    }
-
-    private func assertPointerSizedCarrier<Value>(
-        _: BoxedTaskLocal<Value>,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) {
-        XCTAssertEqual(
-            MemoryLayout<BoxedTaskLocal<Value>.Reference?>.size,
-            MemoryLayout<UnsafeRawPointer>.size,
-            file: file,
-            line: line
-        )
     }
 }

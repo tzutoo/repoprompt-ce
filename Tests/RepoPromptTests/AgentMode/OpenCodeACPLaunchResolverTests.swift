@@ -1,12 +1,12 @@
 import Foundation
 import RepoPromptACPProviders
 import RepoPromptAgentProviderContracts
+import RepoPromptAIContracts
 @testable import RepoPromptApp
 import RepoPromptDomainRuntime
 import RepoPromptFileSystem
 @testable import RepoPromptProcess
 import XCTest
-import RepoPromptAIContracts
 
 final class OpenCodeACPLaunchResolverTests: XCTestCase {
     func testInjectedManagedOverlayReceivesResolvedWorkingDirectoryAndFlags() throws {

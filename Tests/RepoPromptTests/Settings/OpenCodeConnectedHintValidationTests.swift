@@ -1,11 +1,11 @@
 import Foundation
+import RepoPromptACPProviders
+import RepoPromptAgentProviderContracts
+import RepoPromptAIContracts
 import RepoPromptSecureStorage
 import RepoPromptSettingsCore
 @_spi(TestSupport) @testable import RepoPromptApp
 import XCTest
-import RepoPromptAIContracts
-import RepoPromptAgentProviderContracts
-import RepoPromptACPProviders
 
 @MainActor
 final class OpenCodeConnectedHintValidationTests: XCTestCase {

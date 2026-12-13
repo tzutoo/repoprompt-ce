@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import RepoPromptAgentProviderContracts
+import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 import RepoPromptCodexProvider
 import RepoPromptDomainRuntime
@@ -12,7 +13,7 @@ import RepoPromptShared
 /// consumes these same objects; it cannot create a second writer or provider lifecycle.
 @MainActor
 final class AgentSessionRuntimeHost {
-    enum RunRoutingCleanup {
+    enum RunRoutingCleanup: ClaudeControllerRoutingCleanupToken {
         case registered([MCPRunRoutingCleanupReceipt])
         /// Compatibility adapter only; an independent host may never construct this fallback.
         case legacyWindow(runID: UUID)
@@ -386,6 +387,9 @@ final class AgentSessionRuntimeHost {
             },
             acceptAgentSessionLinkPromptClaim: { session, context, claim in
                 links.acceptAgentSessionLinkDispatch(session: session, context: context, claim: claim)
+            },
+            observationContextLoad: { session in
+                session.observationContextLoad
             }
         )
         capabilities.sessionRuntime = scope
@@ -686,7 +690,13 @@ extension AgentSessionRuntimeHost {
     }
 
     var effectiveWorkflowRouteToolSupport: MCPRouteToolSupport {
-        guard route.identity.kind == .independent || workspaceActivation != nil else { return .unrestricted }
+        if route.identity.kind != .independent, workspaceActivation == nil {
+            #if DEBUG
+                return .unrestricted
+            #else
+                return .none
+            #endif
+        }
         guard !route.isClosing else { return .none }
         return route.catalogRouteToolSupport ?? MCPIndependentHostCapabilities.independentRouteToolSupport
     }

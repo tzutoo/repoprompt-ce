@@ -57,10 +57,10 @@ package final class AgentACPModelRegistry: @unchecked Sendable {
     ) -> Bool {
         preconditionNotInvalidating()
         guard let providerRecord = ACPDynamicModelCanonicalization.canonicalProviderRecord(
-                  from: snapshot,
-                  providerID: providerID
-              ),
-              let normalizedSnapshot = ACPDynamicModelCanonicalization.snapshot(from: providerRecord)
+            from: snapshot,
+            providerID: providerID
+        ),
+            let normalizedSnapshot = ACPDynamicModelCanonicalization.snapshot(from: providerRecord)
         else {
             return false
         }

@@ -11,7 +11,7 @@ import RepoPromptDomainRuntime
 import RepoPromptPlatform
 
 package actor DirectHeadlessChildEndpoint {
-    package struct Handshake: Codable, Sendable {
+    package struct Handshake: Codable {
         package let launchToken: String
         package let clientPrincipal: String
         package let providerIdentifier: String

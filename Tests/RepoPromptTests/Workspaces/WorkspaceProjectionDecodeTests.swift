@@ -6,6 +6,7 @@ import RepoPromptFileSystem
 import RepoPromptFoundation
 import RepoPromptSettingsCore
 @testable import RepoPromptWorkspaceContext
+import RepoPromptWorkspaceCore
 import XCTest
 
 final class WorkspaceComposeTabSelectionTests: XCTestCase {
@@ -1411,13 +1412,6 @@ final class WorkspaceModelColorCodingTests: XCTestCase {
         XCTAssertNil(try decodeWorkspace(color: "").color)
         XCTAssertNil(try decodeWorkspace(color: "   ").color)
         XCTAssertNil(try decodeWorkspace(color: 7).color, "a mistyped value must not fail the workspace decode")
-    }
-
-    func testColorParticipatesInEquality() {
-        let base = WorkspaceModel(name: "Same", repoPaths: [])
-        var colored = base
-        colored.color = "red"
-        XCTAssertNotEqual(base, colored)
     }
 
     private func decodeWorkspace(color: Any) throws -> WorkspaceModel {

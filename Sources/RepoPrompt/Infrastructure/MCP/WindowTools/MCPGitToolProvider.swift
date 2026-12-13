@@ -1,11 +1,11 @@
 import Foundation
-import JSONSchema
 import MCP
 import Ontology
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
 import RepoPromptInstrumentation
 import RepoPromptMCPServer
+import RepoPromptMCPToolOutput
 import RepoPromptShared
 import RepoPromptVCS
 import RepoPromptWorkspaceContext

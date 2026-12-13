@@ -8,50 +8,6 @@ import RepoPromptMCPServer
 import RepoPromptShared
 import RepoPromptWorkspaceCore
 
-struct AgentRunEpochTransitionIntent: Equatable {
-    let token: UUID
-    let kind: AgentRunEpochTransitionKind
-    let expectedCurrentEpoch: AgentRunTurnEpoch?
-}
-
-struct AgentMCPControlContext: Equatable {
-    let sessionID: UUID
-    let activationID: UUID
-    let writerIdentity: AgentSessionRuntimeStore.WriterIdentity
-    let registration: AgentRunSessionStore.Registration
-    var currentEpoch: AgentRunTurnEpoch?
-    var preparedEpoch: AgentRunTurnEpoch?
-    var pendingEpochTransition: AgentRunEpochTransitionIntent?
-    let originatingConnectionID: UUID?
-    let interactionTransport: AgentRunInteractionTransport
-    let suppressUserNotifications: Bool
-    let forceAutoEditEnabled: Bool
-    let autoEditEnabledBeforeOverride: Bool
-    /// The task label kind for this MCP-controlled run (e.g. explore, engineer).
-    /// Used to customize tool advertisement and system prompts for role-specific behavior.
-    let taskLabelKind: AgentModelCatalog.TaskLabelKind?
-    let autoEditOverride: ApplyEditsApprovalStore.AutoEditOverride?
-
-    func replacingRegistration(_ registration: AgentRunSessionStore.Registration) -> Self {
-        Self(
-            sessionID: sessionID,
-            activationID: activationID,
-            writerIdentity: writerIdentity,
-            registration: registration,
-            currentEpoch: currentEpoch,
-            preparedEpoch: preparedEpoch,
-            pendingEpochTransition: pendingEpochTransition,
-            originatingConnectionID: originatingConnectionID,
-            interactionTransport: interactionTransport,
-            suppressUserNotifications: suppressUserNotifications,
-            forceAutoEditEnabled: forceAutoEditEnabled,
-            autoEditEnabledBeforeOverride: autoEditEnabledBeforeOverride,
-            taskLabelKind: taskLabelKind,
-            autoEditOverride: autoEditOverride
-        )
-    }
-}
-
 /// Runtime-owned remote projections and publication. DomainAgentRunSessionStore and the
 /// terminal commit barrier remain the only lifecycle/terminal authorities. Presentation
 /// attachment is not required to build snapshots, wake waiters or publish a committed turn.
@@ -581,6 +537,7 @@ final class AgentSessionMCPRuntime {
     func nativeCoordinator(for session: AgentTabSession) -> ClaudeAgentModeCoordinator? {
         session.selectedAgent.usesPiNativeRuntime ? piCoordinator : claudeCoordinator
     }
+
     var pendingAgentRunOracleReviewContextsBySessionID: [UUID: PendingAgentRunOracleReviewContext] = [:]
     var delegatedAgentRunOracleReviewContextsByKey: [AgentRunOracleReviewKey: DelegatedAgentRunOracleReviewContext] = [:]
     #if DEBUG
@@ -668,6 +625,24 @@ final class AgentSessionMCPRuntime {
             canonicalProviderRunID: nil, canonicalFailureReason: nil,
             mayClearStaleMasks: writer?.session === session && writer?.isCurrent == true
         )
+    }
+
+    func mcpSnapshot(sessionID: UUID) -> AgentRunMCPSnapshot? {
+        guard let session = controlRead(sessionID: sessionID).session else { return nil }
+        return mcpReadSnapshot(for: session)
+    }
+
+    func mcpSnapshot(registration: AgentRunSessionStore.Registration) -> AgentRunMCPSnapshot? {
+        guard let cursor = waitCursor(sessionID: registration.sessionID),
+              cursor.registration == registration,
+              let session = controlRead(sessionID: cursor.registration.sessionID, registration: cursor.registration).session,
+              let context = session.mcpControlContext,
+              context.registration == cursor.registration,
+              context.currentEpoch == cursor.epoch
+        else {
+            return nil
+        }
+        return mcpReadSnapshot(for: session)
     }
 
     private func buildSnapshot(
@@ -1111,34 +1086,7 @@ final class AgentSessionMCPRuntime {
             )
         }
         if let pendingAskUser = session.pendingAskUser {
-            let interaction = pendingAskUser.interaction
-            return .init(
-                id: interaction.id,
-                kind: .question,
-                responseType: .structured,
-                title: interaction.title ?? "Questions",
-                prompt: interaction.questions.count == 1
-                    ? interaction.questions[0].question
-                    : "Provide the requested answers to continue.",
-                context: interaction.context,
-                allowsMultiple: nil,
-                options: [],
-                fields: interaction.questions.map { question in
-                    .init(
-                        id: question.id,
-                        header: question.header,
-                        prompt: question.question,
-                        context: question.context,
-                        isSecret: false,
-                        allowsOther: question.allowsCustom,
-                        allowsMultiple: question.allowsMultiple,
-                        allowsCustom: question.allowsCustom,
-                        emitAllowsOther: false,
-                        options: question.options.map { .init(label: $0.label, description: $0.description) }
-                    )
-                },
-                details: []
-            )
+            return Self.askUserInteractionSnapshot(pendingAskUser.interaction)
         }
         if session.instructionContinuation != nil || session.waitingPrompt != nil {
             return .init(
@@ -1155,6 +1103,36 @@ final class AgentSessionMCPRuntime {
             )
         }
         return nil
+    }
+
+    static func askUserInteractionSnapshot(_ interaction: AgentAskUserInteraction) -> AgentRunMCPSnapshot.Interaction {
+        .init(
+            id: interaction.id,
+            kind: .question,
+            responseType: .structured,
+            title: interaction.title ?? "Questions",
+            prompt: interaction.questions.count == 1
+                ? interaction.questions[0].question
+                : "Provide the requested answers to continue.",
+            context: interaction.context,
+            allowsMultiple: nil,
+            options: [],
+            fields: interaction.questions.map { question in
+                .init(
+                    id: question.id,
+                    header: question.header,
+                    prompt: question.question,
+                    context: question.context,
+                    isSecret: false,
+                    allowsOther: question.allowsCustom,
+                    allowsMultiple: question.allowsMultiple,
+                    allowsCustom: question.allowsCustom,
+                    emitAllowsOther: false,
+                    options: question.options.map { .init(label: $0.label, description: $0.description) }
+                )
+            },
+            details: []
+        )
     }
 
     func mcpResolvedAssistantPreview(session: AgentTabSession, status: AgentRunMCPSnapshot.Status) -> String? {

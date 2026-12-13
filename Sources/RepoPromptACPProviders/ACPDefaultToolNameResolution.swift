@@ -1,7 +1,7 @@
 import RepoPromptDomainRuntime
 
 /// Pure app-free tool-name resolution backed by `RepoPromptToolNameResolver`.
-package enum ACPDefaultToolNameResolution: Sendable {
+package enum ACPDefaultToolNameResolution {
     package static let current = ACPToolNameResolution(
         isRepoPromptServerIdentifier: { RepoPromptToolNameResolver.isRepoPromptServerIdentifier($0) },
         canonicalRepoPromptToolName: { RepoPromptToolNameResolver.canonicalRepoPromptToolName($0) },

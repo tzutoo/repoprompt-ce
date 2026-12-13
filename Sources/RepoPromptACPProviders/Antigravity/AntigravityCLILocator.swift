@@ -6,7 +6,7 @@ import RepoPromptProcess
 /// Supports macOS, Linux (`~/.local/bin`, `/usr/local/bin`, `/usr/bin`), and Windows
 /// (`agy.exe`, `agy.cmd`, `agy.bat`) via `CommandPathResolver`, while allowing macOS
 /// app callers to inject the legacy `agy_acp_server.par` fallback check separately.
-package enum AntigravityCLILocator: Sendable {
+package enum AntigravityCLILocator {
     package typealias LegacyRuntimeCheck = @Sendable () -> Bool
 
     package static func defaultAdditionalSearchPaths(

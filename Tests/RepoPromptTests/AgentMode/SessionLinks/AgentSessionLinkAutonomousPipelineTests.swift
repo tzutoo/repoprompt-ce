@@ -1,10 +1,11 @@
 import Foundation
 import RepoPromptAgentProviderContracts
+import RepoPromptAgentRuntime
+import RepoPromptAIContracts
 @testable import RepoPromptMCPServer
 @_spi(TestSupport) @testable import RepoPromptApp
 import RepoPromptDomainRuntime
 import XCTest
-import RepoPromptAIContracts
 
 /// The delegated multi-stage pipeline, end to end, with no local user turn anywhere inside it.
 ///
@@ -679,6 +680,13 @@ final class LiveWindowEndpointHost: AgentSessionLinkEndpointHost {
     ) -> Bool {
         owningViewModel(for: endpoint)?
             .agentSessionLinkSetAutoWakeTargetSessionIDs(targetSessionIDs, for: endpoint) ?? false
+    }
+
+    func agentSessionLinkSetPeriodicIdleWake(
+        _ change: AgentSessionLinkExecutionRuntime.PeriodicIdleWakeChange,
+        for endpoint: DomainAgentSessionLinkEndpointIdentity
+    ) -> Bool {
+        owningViewModel(for: endpoint)?.agentSessionLinkSetPeriodicIdleWake(change, for: endpoint) ?? false
     }
 
     @discardableResult

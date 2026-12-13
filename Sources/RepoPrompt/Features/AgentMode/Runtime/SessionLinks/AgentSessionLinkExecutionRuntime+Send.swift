@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptSettingsCore
@@ -168,11 +169,14 @@ extension AgentSessionLinkExecutionRuntime {
               let payload = preparation.handoff.payload
         else { return nil }
         let writer = preparation.command.writer
+        let wasDirty = session.isDirty
+        let beforeItemsRevision = session.sourceItemsRevision
         session.pendingHandoff.providerSwitchDelivery = .sending
         session.pendingHandoff.isStagedForSend = true
         session.pendingHandoff.providerSwitchDispatch = preparation.physicalDispatch
         let sending = session.pendingHandoff
         session.isDirty = true
+        let stagedMutationGeneration = session.persistenceMutationGeneration
         var sendingSavePhase: AgentSessionRequiredSavePhase = .beforeWrite
         let sendingSave = await flushSaveRequired(writer: writer, observingSavePhase: {
             sendingSavePhase = $0
@@ -188,6 +192,12 @@ extension AgentSessionLinkExecutionRuntime {
                     session.pendingHandoff.providerSwitchDelivery = .ready
                     session.pendingHandoff.isStagedForSend = false
                     session.pendingHandoff.providerSwitchDispatch = nil
+                    if !wasDirty,
+                       session.persistenceMutationGeneration == stagedMutationGeneration,
+                       session.sourceItemsRevision == beforeItemsRevision
+                    {
+                        session.isDirty = false
+                    }
                 case .writeReturned, .durablySaved:
                     // This runtime has not released input to a runner. A known returned write may re-save
                     // ready, but never authorizes dispatch or replay of the accepted input.
@@ -603,6 +613,7 @@ extension AgentSessionLinkExecutionRuntime {
         directStartOptions: AgentDirectRunStartOptions? = nil,
         audit: (@MainActor (AgentChatItem) -> AgentAutomationTurnAudit)? = nil,
         revalidateBeforeDispatch: (@MainActor () async throws -> Void)? = nil,
+        startupIsCurrent: @escaping @MainActor () -> Bool = { true },
         dispatchIsCurrent: @MainActor () -> Bool
     ) async -> AgentSessionLinkSendTransactionOutcome {
         guard let owner = scope, !owner.hasReleasedWriterClaims, !owner.isRetiring else {
@@ -730,7 +741,8 @@ extension AgentSessionLinkExecutionRuntime {
             acceptedAt: Date(), providerMessage: providerMessage, stopFence: stopFence, workflow: workflow,
             attachments: attachments, providerSwitchPreparation: switchPreparation,
             managedStart: managedStart, directStartOptions: directStartOptions,
-            revalidateBeforeDispatch: revalidateBeforeDispatch, dispatchIsCurrent: dispatchIsCurrent
+            revalidateBeforeDispatch: revalidateBeforeDispatch,
+            startupIsCurrent: startupIsCurrent, dispatchIsCurrent: dispatchIsCurrent
         )
     }
 
@@ -744,6 +756,7 @@ extension AgentSessionLinkExecutionRuntime {
         managedStart: LinkStartedAttempt? = nil,
         directStartOptions: AgentDirectRunStartOptions? = nil,
         revalidateBeforeDispatch: (@MainActor () async throws -> Void)? = nil,
+        startupIsCurrent: @escaping @MainActor () -> Bool = { true },
         dispatchIsCurrent: @MainActor () -> Bool
     ) async -> AgentSessionLinkSendTransactionOutcome {
         let persistedOnly = AgentSessionLinkSendDelivery(
@@ -828,7 +841,7 @@ extension AgentSessionLinkExecutionRuntime {
         // The run service's `nil` return is "not a Codex native send", not "started", so the
         // recorder is what distinguishes a Claude/ACP/headless pre-start failure from success.
         let startRecorder = AgentRunStartOutcomeRecorder(
-            allowsStartup: { managedStart?.isRevoked != true },
+            allowsStartup: { managedStart?.isRevoked != true && startupIsCurrent() },
             attemptStarted: { managedStart?.ownership = $0 }
         )
         var options = directStartOptions ?? AgentDirectRunStartOptions(ignoresPendingHandoff: true)
@@ -862,18 +875,7 @@ extension AgentSessionLinkExecutionRuntime {
         ))
     }
 
-    @MainActor
-    final class LinkStartedAttempt {
-        let reference: DomainAgentSessionLinkReference
-        let writer: AgentSessionRuntimeStore.WriterIdentity
-        var ownership: AgentRunOwnership?
-        var isRevoked = false
-
-        init(reference: DomainAgentSessionLinkReference, writer: AgentSessionRuntimeStore.WriterIdentity) {
-            self.reference = reference
-            self.writer = writer
-        }
-    }
+    typealias LinkStartedAttempt = AgentSessionLinkStartedAttempt
 
     /// The authority has already withdrawn this link generation. Cancel only a turn that it
     /// started, not a local run it observed or steered. The cleanup effect outlives the caller.

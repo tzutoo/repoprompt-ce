@@ -185,7 +185,7 @@ final class GrokBuildPermissionDisclosureTests: XCTestCase {
 
         let cases: [(
             name: String,
-            profile: AgentProviderPermissionProfile,
+            profile: RepoPromptApp.AgentProviderPermissionProfile,
             storedLevel: GrokBuildAgentToolPreferences.PermissionLevel,
             expectsDefault: Bool
         )] = [

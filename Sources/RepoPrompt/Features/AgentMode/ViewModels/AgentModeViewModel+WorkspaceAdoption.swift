@@ -178,33 +178,79 @@ extension AgentModeViewModel {
     /// The workspace document names the carrier, but only the store can resolve its writer.
     /// Conflict or incomplete ownership never authorizes a second writer.
     private func workspaceExecutionDestination(_ workspace: WorkspaceModel) -> WorkspaceExecutionDestination {
-        guard let tabID = workspace.activeComposeTabID,
-              let sessionID = workspace.composeTabs.first(where: { $0.id == tabID })?.activeAgentSessionID
-        else { return .unowned }
-        switch runtimeSessionStore.resolveWriter(sessionID: sessionID, expectedWorkspaceID: workspace.id) {
-        case .unavailable(.absent): return .unowned
-        case .unavailable, .conflicting: return .blocked
-        case let .unique(writer):
-            guard let host = writer.scope.executableHost, host.route.identity.kind == .independent else {
-                return writer.scope === runtimeSessionStore ? .unowned : .blocked
-            }
-            let session = writer.session
-            let readiness = session.qualifiedRestorationReadiness
-            // The exact retained writer can present its recovery UI. Command and save
-            // admission still require authoritative restoration.
-            let canPresentRecovery = !session.bindingTransitionInProgress
-                && !session.runState.isActive && session.activeRunOwnership == nil
-                && (readiness.isInterrupted || readiness.terminalFailure != nil)
-            guard writer.binding.tabID == tabID, writer.isCurrent,
-                  (session.hasLoadedPersistedState && session.permitsBoundOperationAndSave) || canPresentRecovery,
-                  !host.scope.isRetiring,
-                  host.workspaceActivation?.key.owner.workspaceID == workspace.id,
-                  host.workspaceActivation?.owns(scope: host.scope, route: host.route) == true,
-                  host.route.hasCurrentModelCatalogRoute,
-                  host === runtimeHost || !host.scope.sessions.values.contains(where: { host.scope.presentation.hasPresenter(for: $0) })
-            else { return .blocked }
-            return .retained(writer, host)
+        // Check the active tab first (preserving exact active-tab writer precedence and
+        // pinned saved/child adoption semantics), then scan remaining tabs for any
+        // unpinned visible workspace host retained from an earlier visit to this workspace.
+        var orderedTabs: [(tabID: UUID, sessionID: UUID, isActiveTab: Bool)] = []
+        if let activeTabID = workspace.activeComposeTabID,
+           let activeSessionID = workspace.composeTabs.first(where: { $0.id == activeTabID })?.activeAgentSessionID
+        {
+            orderedTabs.append((activeTabID, activeSessionID, true))
         }
+        for tab in workspace.composeTabs where tab.id != workspace.activeComposeTabID {
+            if let sessionID = tab.activeAgentSessionID {
+                orderedTabs.append((tab.id, sessionID, false))
+            }
+        }
+        guard !orderedTabs.isEmpty else { return .unowned }
+
+        var uniqueRetained: (writer: AgentSessionRuntimeStore.Writer, host: AgentSessionRuntimeHost)?
+        for candidate in orderedTabs {
+            switch runtimeSessionStore.resolveWriter(sessionID: candidate.sessionID, expectedWorkspaceID: workspace.id) {
+            case .unavailable(.absent):
+                continue
+            case .unavailable, .conflicting:
+                if candidate.isActiveTab { return .blocked }
+                continue
+            case let .unique(writer):
+                guard let host = writer.scope.executableHost, host.route.identity.kind == .independent else {
+                    if writer.scope === runtimeSessionStore { continue }
+                    if candidate.isActiveTab { return .blocked }
+                    continue
+                }
+                guard let activation = host.workspaceActivation,
+                      activation.key.owner.workspaceID == workspace.id
+                else {
+                    if candidate.isActiveTab { return .blocked }
+                    continue
+                }
+                // Pinned saved/child hosts serve only their own session; an inactive tab's
+                // pinned host must not hijack or block visible adoption of a different active tab.
+                if !candidate.isActiveTab, activation.retainedCarrierSessionID != nil {
+                    continue
+                }
+                let session = writer.session
+                let readiness = session.qualifiedRestorationReadiness
+                // The exact retained writer can present its recovery UI. Command and save
+                // admission still require authoritative restoration.
+                let canPresentRecovery = !session.bindingTransitionInProgress
+                    && !session.runState.isActive && session.activeRunOwnership == nil
+                    && (readiness.isInterrupted || readiness.terminalFailure != nil)
+                guard writer.binding.tabID == candidate.tabID, writer.isCurrent,
+                      !host.scope.isRetiring, activation.owns(scope: host.scope, route: host.route),
+                      host.route.hasCurrentModelCatalogRoute
+                else { return .blocked }
+                // A peer can keep its own execution scope. This window will use a
+                // projection for that carrier and can run unrelated tabs independently.
+                if host !== runtimeHost, host.scope.sessions.values.contains(where: { host.scope.presentation.hasPresenter(for: $0) }) {
+                    continue
+                }
+                guard (session.hasLoadedPersistedState && session.permitsBoundOperationAndSave) || canPresentRecovery
+                else { return .blocked }
+                if candidate.isActiveTab { return .retained(writer, host) }
+                if let existing = uniqueRetained {
+                    // Distinct inactive chats can have distinct detached hosts.
+                    // Give the new window its own scope instead of electing either.
+                    if existing.host !== host { return .unowned }
+                } else {
+                    uniqueRetained = (writer, host)
+                }
+            }
+        }
+        if let uniqueRetained {
+            return .retained(uniqueRetained.writer, uniqueRetained.host)
+        }
+        return .unowned
     }
 
     func handleWorkspaceSwitch(_ workspace: WorkspaceModel?) async {
@@ -241,6 +287,7 @@ extension AgentModeViewModel {
         beginDestructiveWorkspaceAdoption(owner)
         ui.sessionSidebar.invalidateSelectionForWorkspaceChange()
         sessionSidebarArchivedVisibleSessionCount = Self.sessionSidebarArchivedPageSize
+        ui.sharedSession.detach()
         lastKnownWorkspaceSnapshot = workspace
         installSessionIndexOwner(owner, workspace: workspace)
         clearQueuedWorkspaceSwitchOwner(owner)
@@ -266,14 +313,10 @@ extension AgentModeViewModel {
                     "workspaceID": restorePerfRecorder.shortID(workspace?.id),
                     "hasWorkspace": "\(workspace != nil)",
                     "sessionsBefore": "\(workspaceSwitchInitialSessions)",
-                    "activeTabID": restorePerfRecorder.shortID(workspaceSwitchInitialActiveTabID),
-                    "isSystemWorkspace": "\(workspace?.isSystemWorkspace ?? false)"
+                    "activeTabID": restorePerfRecorder.shortID(workspaceSwitchInitialActiveTabID)
                 ]
             )
         #endif
-        if workspace?.isSystemWorkspace == false {
-            finishInitialSystemWorkspaceSessionListRefreshDeferral(refreshIfStillSystem: false)
-        }
         let initialActiveTabID = workspace?.activeComposeTabID
         workspaceSwitchInFlight = workspace != nil
         activeSessionLoadInProgressTabID = initialActiveTabID
@@ -451,7 +494,7 @@ extension AgentModeViewModel {
         }
         if !preservesOrigin {
             tabDraftText = retryDrafts()
-            sessions.removeAll()
+            clearRuntimeSessions()
         }
         // Clear the departing presenter's projection, not the retained execution state.
         transcriptRestoration.removeAll()
@@ -499,6 +542,24 @@ extension AgentModeViewModel {
             // Deletion or explicit retirement may have taken the exact origin while preparation
             // or cleanup was suspended. Its drain owns release; never re-retain a retiring scope.
             if preservableExecutionHost() === outgoing { outgoing.scope.retainExecutableHost() }
+            // The new session-index owner has already invalidated this window's old presentation
+            // attachment. Honor any remaining current presenter before pausing the outgoing route.
+            if let departingWorkspaceID = outgoing.workspaceActivation?.key.owner.workspaceID,
+               departingWorkspaceID != workspace?.id,
+               !outgoing.scope.isRetiring,
+               !activityCoordinator.isDeleting(workspaceID: departingWorkspaceID),
+               !outgoing.scope.sessions.values.contains(where: { outgoing.scope.presentation.hasPresenter(for: $0) })
+            {
+                await pauseAgentSessionLinksForWorkspaceSwitch(
+                    routeID: outgoing.routeID,
+                    workspaceID: departingWorkspaceID
+                )
+                guard adoptionIsCurrent(), destinationIsCurrent() else {
+                    abandonPreparedDestination()
+                    settleRefusedDestination("destination changed while pausing oversight")
+                    return
+                }
+            }
             detachRunPresentation()
         }
         if let destination {
@@ -509,14 +570,21 @@ extension AgentModeViewModel {
             }
             destination.scope.retainExecutableHost()
             workspaceHostBinding.host = destination
+            if destination !== outgoing {
+                providerSwitchPreview = nil
+                providerSwitchBackgroundOutcome = nil
+            }
             if preservesOrigin, outgoing !== destination { retireEmptyDetachedHost(outgoing) }
             finishDestructiveWorkspaceAdoption(owner)
             synchronizeRunPresentationAttachments(previous: [:])
+            destination.workspaceActivation?.recordLifecycleProjectionOwner(sessionIndexStore, owner: owner)
+            completeWorkspaceAdoption(owner)
             agentSessionLinkProjectionDidChange()
             guard sessionIndexStore.isOwnerCurrent(owner), runtimeHost === destination,
                   !hasDetachedClosingPresentation, !hasPreparedForWindowClose
             else { return }
-            destination.workspaceActivation?.recordLifecycleProjectionOwner(sessionIndexStore, owner: owner)
+        } else {
+            completeWorkspaceAdoption(owner)
         }
         #if DEBUG
             restorePerfRecorder.event(
@@ -528,7 +596,6 @@ extension AgentModeViewModel {
                 ]
             )
         #endif
-        completeWorkspaceAdoption(owner)
         scheduleSkillCatalogRefresh()
 
         guard let workspace else {
@@ -623,13 +690,6 @@ extension AgentModeViewModel {
             .filter { !activeTabIDs.contains($0.id) }
     }
 
-    nonisolated static func shouldSkipSessionListCacheRefresh(
-        for workspace: WorkspaceModel,
-        isInitialSystemWorkspaceRefreshDeferred: Bool
-    ) -> Bool {
-        workspace.isSystemWorkspace && isInitialSystemWorkspaceRefreshDeferred
-    }
-
     func refreshSessionListCache(
         for workspace: WorkspaceModel,
         owner explicitOwner: SessionIndexOwner? = nil
@@ -686,9 +746,7 @@ extension AgentModeViewModel {
                     "boundSessions": "\(boundSessionIDByTabID.count)",
                     "baselineTabs": "\(ownerValidatedSidebarRestoreBaseline?.entries.count ?? 0)",
                     "hasPrioritizedTab": "\(prioritizedTabID != nil)",
-                    "prioritizedTabID": restorePerfRecorder.shortID(prioritizedTabID),
-                    "isSystemWorkspace": "\(workspace.isSystemWorkspace)",
-                    "deferralArmed": "\(initialSystemWorkspaceSessionListRefreshDeferralReason != nil)"
+                    "prioritizedTabID": restorePerfRecorder.shortID(prioritizedTabID)
                 ]
             )
         #endif
@@ -707,18 +765,6 @@ extension AgentModeViewModel {
         activeSessionIndexRefreshFullEntries.removeAll()
         activeSessionIndexRefreshHasPublishedFullBatch = false
         sessionIndexStore.setSessionListCacheReady(false, for: owner)
-
-        if Self.shouldSkipSessionListCacheRefresh(
-            for: workspace,
-            isInitialSystemWorkspaceRefreshDeferred: initialSystemWorkspaceSessionListRefreshDeferralReason != nil
-        ) {
-            completeSkippedSessionListCacheRefresh(
-                for: workspace,
-                token: token,
-                reason: initialSystemWorkspaceSessionListRefreshDeferralReason ?? "initialSystemWorkspaceDeferred"
-            )
-            return
-        }
 
         let prioritizedBuilder = sidebarPrioritizedIndexBuilder
         let streamBuilder = sidebarIndexStreamBuilder
@@ -832,44 +878,6 @@ extension AgentModeViewModel {
                 await applySidebarIndexFailure(token: token)
             }
         }
-    }
-
-    private func completeSkippedSessionListCacheRefresh(
-        for workspace: WorkspaceModel,
-        token: SessionIndexRefreshToken,
-        reason: String
-    ) {
-        guard activeSessionIndexRefreshToken == token,
-              sessionIndexStore.isOwnerCurrent(token.owner),
-              workspace.id == token.owner.workspaceID
-        else {
-            return
-        }
-        activeSessionIndexRefreshBaselineEntries.removeAll()
-        activeSessionIndexRefreshPrioritizedEntries.removeAll()
-        activeSessionIndexRefreshFullEntries.removeAll()
-        let joinIsActive = sessionIndexStore.ownerValidatedSidebarRestoreJoin != nil
-        if joinIsActive {
-            // Deliberate launch deferral, not a terminal skip: the scheduled real refresh adopts the
-            // join; a declined deferral settles it explicitly (§5.5).
-            sessionIndexStore.deferSidebarRestoreIndex(.initialSystemDeferral, owner: token.owner)
-        } else {
-            publishSessionIndexReplacement([:], token: token)
-        }
-        sessionListCacheTask = nil
-        activeSessionIndexRefreshToken = nil
-        activeSessionIndexRefreshWorkspace = nil
-        activeSessionIndexRefreshValidTabIDs.removeAll()
-        activeSessionIndexRefreshBoundSessionIDByTabID.removeAll()
-        activeSessionIndexRefreshHasPublishedFullBatch = false
-        if !joinIsActive {
-            sessionIndexStore.setSessionListCacheReady(true, for: token.owner)
-        }
-        #if DEBUG
-            restorePerfRecorder.log(
-                "agentSessionIndex.refreshSkipped windowID=\(windowID) workspaceID=\(restorePerfRecorder.shortID(workspace.id)) activationEpoch=\(token.owner.activationEpoch) generation=\(token.generation) reason=\(reason) managerInitialized=\(workspaceManager?.isInitialized == true) managerSwitching=\(workspaceManager?.isSwitchingWorkspace == true)"
-            )
-        #endif
     }
 
     func shouldAcceptSidebarIndexEntry(_ entry: AgentSessionIndexEntry) -> Bool {
@@ -1246,7 +1254,7 @@ extension AgentModeViewModel {
             let approvalCleanup = interactionRuntime.beginApprovalSyncTeardown(for: session, cleanupScope: true)
             let runID = session.runID
             let retire = retiringHost.detachProviderResourcesForRetirement(session, retirementOverride: ownedSubagentRetirementOverride)
-            sessions.removeValue(forKey: tabID)
+            removeRuntimeSession(tabID: tabID)
             transcriptRestoration.removeTab(tabID)
             removePendingUIRefresh(for: tabID)
             detachedTabs.insert(tabID)
@@ -1374,7 +1382,7 @@ extension AgentModeViewModel {
             if let capturedSession = capturedSessionsByTabID[tabID] ?? nil,
                sessions[tabID] === capturedSession
             {
-                sessions.removeValue(forKey: tabID)
+                removeRuntimeSession(tabID: tabID)
                 // Tab removal drops that tab's ephemeral presentation state (§4.1).
                 transcriptRestoration.removeTab(tabID)
             }

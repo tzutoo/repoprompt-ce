@@ -1,9 +1,13 @@
 import Foundation
 import MCP
+import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 @testable import RepoPromptApp
+import RepoPromptMCPToolOutput
 import RepoPromptSecureStorage
 import RepoPromptSettingsCore
+import RepoPromptTestSupport
+import RepoPromptVCS
 @testable import RepoPromptWorkspaceContext
 import RepoPromptWorkspaceCore
 import XCTest
@@ -380,7 +384,7 @@ import XCTest
                     try await driver.discover(using: connection, loadUnrelatedRoot: false)
                     let before = try driver.promotedSnapshot(for: connection)
                     XCTAssertEqual(before.frozenLookupContext?.rootScope, context.lookupContext.rootScope)
-                    await driver.files.unloadRootFolderPath(driver.fixture.rootPaths[1])
+                    try await driver.removePrimaryRootForReplacement(at: driver.fixture.rootPaths[1])
                     try "REPLACEMENT_SENTINEL_MUST_NOT_LEAK".write(
                         toFile: driver.fixture.rootPaths[1] + "/README.md", atomically: true, encoding: .utf8
                     )
@@ -664,7 +668,7 @@ import XCTest
                     case "accessDenied": driver.manager.rootProbeFailureForTesting = .accessDenied
                     case "loadFailed": driver.manager.rootProbeFailureForTesting = .loadFailed
                     case "wrongKind":
-                        await driver.files.unloadRootFolderPath(rootB)
+                        try await driver.removePrimaryRootForReplacement(at: rootB)
                         try await driver.files.loadFolder(at: URL(fileURLWithPath: rootB), for: driver.fixture.workspace, rootKind: .supplementalSystem)
                     case "partialCoverage":
                         driver.manager.rootReconciliationGateForTesting = { event in
@@ -1570,7 +1574,7 @@ import XCTest
                     completed.fulfill()
                 }
                 try await driver.fixture.awaitGateEvent(entered)
-                await driver.files.unloadRootFolderPath(driver.fixture.rootPaths[1])
+                try await driver.removePrimaryRootForReplacement(at: driver.fixture.rootPaths[1])
                 try await driver.files.loadFolder(at: URL(fileURLWithPath: driver.fixture.rootPaths[1]), for: driver.fixture.workspace)
                 let current = await driver.files.workspaceFileContextStore.primaryRootReadinessObservation(orderedPaths: driver.fixture.rootPaths)
                 XCTAssertNotEqual(current.requestedRoots[1].id, original[1].id)
@@ -1858,7 +1862,7 @@ import XCTest
             try await ContextBuilderMultiRootDiscoveryDriver.withDriver { driver in
                 let context = try await driver.resolve()
                 let authority = try await driver.authority(context)
-                await driver.files.unloadRootFolderPath(driver.fixture.rootPaths[1])
+                try await driver.removePrimaryRootForReplacement(at: driver.fixture.rootPaths[1])
                 try await driver.files.loadFolder(at: URL(fileURLWithPath: driver.fixture.rootPaths[1]), for: driver.fixture.workspace, freshStart: false)
                 do {
                     _ = try await driver.fixture.perform("stale invocation before registration") {

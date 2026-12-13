@@ -4,7 +4,7 @@ import RepoPromptSettingsCore
 
 /// Cross-platform Antigravity permission preferences backed by `AgentPermissionSecureStore`
 /// and `ProviderPreferenceBackingStore`, failing closed to `.autoEdit`.
-package enum AntigravityAgentToolPreferences: Sendable {
+package enum AntigravityAgentToolPreferences {
     package typealias PermissionLevel = AntigravityPermissionLevel
 
     package static let permissionLevelKey = "antigravityACPAgentMode"

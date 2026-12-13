@@ -1,7 +1,9 @@
 import AppKit
 import Combine
+import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 @testable import RepoPromptApp
+import RepoPromptDesignSystem
 import RepoPromptSecureStorage
 import RepoPromptSettingsCore
 import SwiftUI

@@ -5,7 +5,7 @@ import RepoPromptProcess
 
 /// Provider permission-option policy for ACP approval flows. Pure and testable: the
 /// controller's selection paths filter and preference-match through these helpers.
-package enum ACPPermissionOptionPolicy: Sendable {
+package enum ACPPermissionOptionPolicy {
     package static func normalizedOptionValue(_ value: String?) -> String? {
         let normalized = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard let normalized, !normalized.isEmpty else { return nil }
@@ -73,7 +73,7 @@ package enum ACPPermissionOptionPolicy: Sendable {
 
 /// Cross-platform MCP server preflight validation shared by `ACPAgentSessionAppHost`
 /// and `DaemonACPSessionHost`.
-package enum ACPMCPServerPreflight: Sendable {
+package enum ACPMCPServerPreflight {
     package static func preflight(
         in sessionConfiguration: ACPSessionConfiguration,
         verifyTrustedIdentity: Bool = false,
@@ -236,7 +236,7 @@ package extension RepoPromptMCPServerConfiguration {
         return URL(fileURLWithPath: expanded, relativeTo: baseURL).standardizedFileURL.path
     }
 
-    enum ACPCommandValidationError: LocalizedError, Equatable, Sendable {
+    enum ACPCommandValidationError: LocalizedError, Equatable {
         case emptyCommand(serverName: String)
         case missingExecutable(serverName: String, path: String)
         case unresolvedCommand(serverName: String, command: String)

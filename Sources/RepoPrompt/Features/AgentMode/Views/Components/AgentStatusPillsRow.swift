@@ -1,3 +1,5 @@
+import RepoPromptAgentRuntime
+import RepoPromptDesignSystem
 import RepoPromptInstrumentation
 import RepoPromptSettingsCore
 import RepoPromptWorkspaceContext
@@ -104,6 +106,9 @@ struct AgentStatusPillsRow: View {
             )
 
             AgentMonitorPill(statusPillsUI: statusPillsUI)
+            if !subject.isDraft {
+                AgentKeepAlivePill(props: snapshot.keepAlive)
+            }
 
             AgentInterviewPill(
                 isOn: snapshot.interviewFirst,
