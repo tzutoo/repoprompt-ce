@@ -1,5 +1,5 @@
 {
-  "originHash" : "4d31bed3e95ec9817e497ed3e833404b7db6958f8db591ba76a670532c5eebdb",
+  "originHash" : "f9edc6b545ceae8f46661b2af9ed954bb1590c28e79b54ce9efd69aa6cb975c9",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -308,7 +308,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/tzutoo/SwiftOpenAI",
       "state" : {
-        "revision" : "4c1ad666e2c3b5803d7ef20ba22d3a45e60236da"
+        "revision" : "437a17032fbf0ba80a824ca3cf167c4a16472ced"
       }
     },
     {
