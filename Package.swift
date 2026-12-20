@@ -872,7 +872,7 @@ let package = Package(
             name: "RepoPromptTestSandboxPreflight",
             path: "Tests/RepoPromptTestSandboxPreflight",
             publicHeadersPath: "include",
-            linkerSettings: [.linkedFramework("Foundation")]
+            linkerSettings: [.linkedFramework("Foundation", .when(platforms: [.macOS]))]
         ),
         // Test-only helpers shared across test targets. Production targets must never depend on it.
         .target(
