@@ -19,7 +19,7 @@ import Foundation
 /// Atomic-write stand-in: `Data.WritingOptions.atomicWrite` is Darwin-only.
 private func writeDataAtomically(_ data: Data, to url: URL) throws {
     #if canImport(Darwin)
-        try writeDataAtomically(data, to: url)
+        try data.write(to: url, options: [.atomicWrite])
     #else
         let directory = url.deletingLastPathComponent()
         let temporaryURL = directory.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
