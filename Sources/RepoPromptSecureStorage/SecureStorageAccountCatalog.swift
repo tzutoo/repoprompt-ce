@@ -40,6 +40,7 @@ package enum SecureStorageAccount: CaseIterable, Hashable, Identifiable {
     case agentPermissionAntigravityDocument
     case agentPermissionDevinDocument
     case agentPermissionPiDocument
+    case agentPermissionMuseCodeDocument
 
     // Paired-device and transport identities.
     case remoteIrohIdentity
@@ -140,6 +141,12 @@ package enum SecureStorageAccount: CaseIterable, Hashable, Identifiable {
                 40, 42, 116, 59, 61, 63, 52, 46, 116, 42, 63, 40, 55, 51, 41, 41,
                 51, 53, 52, 41, 116, 42, 51, 116, 44, 107
             ])
+        case .agentPermissionMuseCodeDocument:
+            Self.decode([
+                40, 42, 116, 59, 61, 63, 52, 46, 116, 42, 63, 40, 55, 51, 41, 41,
+                51, 53, 52, 41, 116, 55, 47, 41, 63, 119, 57, 53, 62, 63, 116, 44,
+                107
+            ])
         }
     }
 
@@ -181,6 +188,7 @@ package enum SecureStorageAccount: CaseIterable, Hashable, Identifiable {
         case .agentPermissionAntigravityDocument: "Google Antigravity permissions"
         case .agentPermissionDevinDocument: "Devin permissions"
         case .agentPermissionPiDocument: "pi permissions"
+        case .agentPermissionMuseCodeDocument: "Muse Code permissions"
         }
     }
 
@@ -255,7 +263,8 @@ enum SecureStorageAccountCatalog {
         .agentPermissionGrokBuildDocument,
         .agentPermissionAntigravityDocument,
         .agentPermissionDevinDocument,
-        .agentPermissionPiDocument
+        .agentPermissionPiDocument,
+        .agentPermissionMuseCodeDocument
     ]
 
     static let allAccounts = SecureStorageAccount.allCases

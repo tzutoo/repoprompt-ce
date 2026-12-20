@@ -227,6 +227,24 @@ struct AgentPermissionCapabilitySummaryBuilder {
                 approvalModeDescription: "ACP mode: \(level.displayName)",
                 warnings: warnings
             )
+        case .museCode:
+            let level = museCodePermissionLevel(profile: profile)
+            let warnings = level == .allowAll
+                ? ["Muse Allow All mode runs every action without asking for approval."]
+                : []
+            return AgentPermissionCapabilitySummary(
+                providerID: providerID,
+                providerName: providerID.displayName,
+                isAvailable: isAvailable,
+                fileMutation: "ACP mode: \(level.displayName)",
+                shell: "Handled by Muse ACP",
+                externalMCP: safeManaged
+                    ? "Third-party MCP: suppressed"
+                    : "Third-party MCP: managed by Muse ACP",
+                search: "Managed by Muse ACP",
+                approvalModeDescription: "ACP mode: \(level.displayName)",
+                warnings: warnings
+            )
         case .devin:
             let level = devinPermissionLevel(profile: profile)
             let warnings = level.isWarning
@@ -268,6 +286,7 @@ struct AgentPermissionCapabilitySummaryBuilder {
         case .pi: availability.piAvailable
         case .antigravity: availability.antigravityAvailable
         case .devin: availability.devinAvailable
+        case .museCode: availability.museCodeAvailable
         }
     }
 
@@ -322,5 +341,9 @@ struct AgentPermissionCapabilitySummaryBuilder {
 
     private func antigravityPermissionLevel(profile: AgentProviderPermissionProfile) -> AntigravityAgentToolPreferences.PermissionLevel {
         profile.antigravityPermissionLevel(loadUserConfigured: { AntigravityAgentToolPreferences.permissionLevel(defaults: defaults, secureStore: securePermissions) })
+    }
+
+    private func museCodePermissionLevel(profile: AgentProviderPermissionProfile) -> MuseCodeAgentToolPreferences.PermissionLevel {
+        profile.museCodePermissionLevel(loadUserConfigured: { MuseCodeAgentToolPreferences.permissionLevel(defaults: defaults, secureStore: securePermissions) })
     }
 }

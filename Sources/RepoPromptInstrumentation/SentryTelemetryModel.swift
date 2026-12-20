@@ -202,6 +202,7 @@ package enum SentryTelemetryModel {
         case piAgent = "pi_agent"
         case antigravity
         case devin
+        case museCode = "muse_code"
 
 
     }

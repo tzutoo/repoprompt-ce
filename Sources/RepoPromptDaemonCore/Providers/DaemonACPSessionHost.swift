@@ -182,6 +182,10 @@ package final class DaemonACPSessionHost: ACPAgentSessionHost, @unchecked Sendab
             "antigravity-client"
         case .devin:
             AgentProviderKind.devinMCPClientID
+        case .museCode:
+            // Muse's ACP agentInfo name is "muse"; it does not currently connect
+            // editor-supplied MCP servers, so this is a forward-looking hint only.
+            "muse"
         }
     }
 
@@ -203,6 +207,8 @@ package final class DaemonACPSessionHost: ACPAgentSessionHost, @unchecked Sendab
             "Google Antigravity"
         case .devin:
             "Devin CLI"
+        case .museCode:
+            "Muse Code"
         case .claudeCodeGLM:
             "GLM"
         case .kimiCode:

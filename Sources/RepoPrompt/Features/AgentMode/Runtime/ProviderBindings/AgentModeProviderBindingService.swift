@@ -231,7 +231,7 @@ final class AgentModeProviderBindingService {
                 // pi launch settings are applied at process launch; live mid-session
                 // changes require a relaunch, same policy as Claude.
                 break
-            case .openCode, .cursor:
+            case .openCode, .cursor, .museCode:
                 applyLiveACPPermissionPreferences(
                     to: session, currentTabID: currentTabID, updateActiveBindings: updateActiveBindings
                 )
@@ -275,7 +275,7 @@ final class AgentModeProviderBindingService {
         Task { @MainActor in
             guard isCurrent() else { return }
             do {
-                if agent == .openCode {
+                if agent == .openCode || agent == .museCode {
                     guard let mode = runtime.acpSessionModeID else { return }
                     await controller.setAutoApproveAllToolPermissions(false)
                     guard isCurrent() else { return }

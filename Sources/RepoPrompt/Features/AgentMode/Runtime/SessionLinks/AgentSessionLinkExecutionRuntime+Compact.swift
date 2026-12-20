@@ -38,7 +38,7 @@ extension AgentSessionLinkExecutionRuntime {
         case .piAgent:
             let conversation = session.providerSessionID?.trimmingCharacters(in: .whitespacesAndNewlines)
             return conversation?.isEmpty == false ? .pi : .noProviderSession
-        case .devin, .grokBuild, .antigravity:
+        case .devin, .grokBuild, .antigravity, .museCode:
             // Bind the exact stored conversation — it is what the controller's snapshot compares.
             guard let conversation = session.providerSessionID,
                   !conversation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

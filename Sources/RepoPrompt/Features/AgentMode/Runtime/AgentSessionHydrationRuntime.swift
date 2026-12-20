@@ -371,7 +371,7 @@ enum AgentSessionHydrationRuntime {
                     session.codexContextUsage = nil
                 }
             }
-        case .codexExec, .openCode, .cursor, .grokBuild, .antigravity, .devin:
+        case .codexExec, .openCode, .cursor, .grokBuild, .antigravity, .devin, .museCode:
             break
         }
         session.contextUsageSnapshot = ContextUsageSnapshot.fromAgentContextUsage(

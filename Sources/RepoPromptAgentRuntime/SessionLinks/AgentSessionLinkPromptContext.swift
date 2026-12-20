@@ -157,7 +157,7 @@ package enum AgentSessionLinkPromptProviderContext: String, Hashable, CaseIterab
         case .antigravity: .exactZeroToolToken
         case .claudeCode, .codexExec: .selfNoopTool
         // Devin remains unsupported until its raw negative-evidence qualification closes.
-        case .unselected, .claudeCodeGLM, .kimiCode, .customClaudeCompatible, .openCode, .cursor, .grokBuild, .piAgent, .devin: nil
+        case .unselected, .claudeCodeGLM, .kimiCode, .customClaudeCompatible, .openCode, .cursor, .grokBuild, .piAgent, .devin, .museCode: nil
         }
     }
 
@@ -174,6 +174,7 @@ package enum AgentSessionLinkPromptProviderContext: String, Hashable, CaseIterab
     case piAgent
     case antigravity
     case devin
+    case museCode
 
     package init(agentKind: AgentProviderKind?) {
         guard let agentKind else {
@@ -192,6 +193,7 @@ package enum AgentSessionLinkPromptProviderContext: String, Hashable, CaseIterab
         case .piAgent: self = .piAgent
         case .antigravity: self = .antigravity
         case .devin: self = .devin
+        case .museCode: self = .museCode
         }
     }
 }

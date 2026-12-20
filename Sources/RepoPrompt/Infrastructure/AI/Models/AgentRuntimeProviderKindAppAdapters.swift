@@ -48,6 +48,8 @@ extension AgentProviderKind {
             "Google Antigravity"
         case .devin:
             "Devin CLI"
+        case .museCode:
+            "Muse Code"
         case .claudeCodeGLM:
             ClaudeCodeCompatibleBackendStore.shared.config(for: .glmZAI).normalizedDisplayName
         case .kimiCode:
@@ -75,6 +77,10 @@ extension AgentProviderKind {
             "antigravity-client"
         case .devin:
             Self.devinMCPClientID
+        case .museCode:
+            // Muse's ACP agentInfo name is "muse"; it does not currently connect
+            // editor-supplied MCP servers, so this is a forward-looking hint only.
+            "muse"
         }
     }
 
@@ -97,6 +103,8 @@ extension AgentProviderKind {
             return "The pi coding agent (pi.dev) through its RPC mode with deterministic managed launches. RepoPrompt tools are injected via pi's built-in MCP (`pi.registerMcpServer`)."
         case .devin:
             return "Installed Devin ACP agent for Agent Mode, Context Builder, and delegated runs. RepoPrompt injects its MCP tools through an isolated configuration overlay."
+        case .museCode:
+            return "Meta Muse Code ACP agent. Runs through `muse acp` with Muse's native tools in Agent Mode, Context Builder, and delegated runs. RepoPrompt MCP tools are not injected into Muse sessions."
         case .claudeCodeGLM:
             let config = ClaudeCodeCompatibleBackendStore.shared.config(for: .glmZAI)
             if case let .claudeSlotMapping(mapping) = config.modelBehavior {

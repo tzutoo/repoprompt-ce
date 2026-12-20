@@ -29,6 +29,7 @@ enum AgentModelCatalog {
         let antigravityAvailable: Bool
         let antigravityCLIAvailable: Bool
         let devinAvailable: Bool
+        let museCodeAvailable: Bool
         let zaiConfigured: Bool
         let kimiConfigured: Bool
         let customClaudeCompatibleConfigured: Bool
@@ -42,6 +43,7 @@ enum AgentModelCatalog {
             piAvailable: false,
             antigravityAvailable: false,
             devinAvailable: false,
+            museCodeAvailable: false,
             zaiConfigured: false,
             kimiConfigured: false,
             customClaudeCompatibleConfigured: false
@@ -58,6 +60,7 @@ enum AgentModelCatalog {
                 antigravityAvailable: antigravityAvailable && providers.contains(.antigravity),
                 antigravityCLIAvailable: antigravityCLIAvailable && providers.contains(.antigravity),
                 devinAvailable: false,
+                museCodeAvailable: false,
                 zaiConfigured: zaiConfigured && providers.contains(.claudeCode),
                 kimiConfigured: kimiConfigured && providers.contains(.claudeCode),
                 customClaudeCompatibleConfigured: customClaudeCompatibleConfigured && providers.contains(.claudeCode)
@@ -76,6 +79,7 @@ enum AgentModelCatalog {
                 antigravityAvailable: AntigravityCLILocator.isRuntimeInstalled(),
                 antigravityCLIAvailable: AntigravityCLILocator.installedCommand() != nil,
                 devinAvailable: DevinRuntimeLocator.isInstalledSync(),
+                museCodeAvailable: MuseCodeCLILocator.isInstalled(),
                 zaiConfigured: backendIsAvailable(.glmZAI, store: store),
                 kimiConfigured: backendIsAvailable(.kimi, store: store),
                 customClaudeCompatibleConfigured: backendIsAvailable(.custom, store: store)
@@ -92,6 +96,7 @@ enum AgentModelCatalog {
             antigravityAvailable: Bool = false,
             antigravityCLIAvailable: Bool = false,
             devinAvailable: Bool = false,
+            museCodeAvailable: Bool = false,
             zaiConfigured: Bool = false,
             kimiConfigured: Bool = false,
             customClaudeCompatibleConfigured: Bool = false
@@ -105,6 +110,7 @@ enum AgentModelCatalog {
             self.antigravityAvailable = antigravityAvailable || antigravityCLIAvailable
             self.antigravityCLIAvailable = antigravityCLIAvailable
             self.devinAvailable = devinAvailable
+            self.museCodeAvailable = museCodeAvailable
             self.zaiConfigured = zaiConfigured
             self.kimiConfigured = kimiConfigured
             self.customClaudeCompatibleConfigured = customClaudeCompatibleConfigured
@@ -132,6 +138,7 @@ enum AgentModelCatalog {
                 antigravityAvailable: antigravityAvailable || agentKind == .antigravity,
                 antigravityCLIAvailable: antigravityCLIAvailable,
                 devinAvailable: devinAvailable || agentKind == .devin,
+                museCodeAvailable: museCodeAvailable || agentKind == .museCode,
                 zaiConfigured: zaiConfigured || agentKind == .claudeCodeGLM,
                 kimiConfigured: kimiConfigured || agentKind == .kimiCode,
                 customClaudeCompatibleConfigured: customClaudeCompatibleConfigured || agentKind == .customClaudeCompatible
@@ -262,14 +269,15 @@ enum AgentModelCatalog {
         .grokBuild,
         .piAgent,
         .antigravity,
-        .devin
+        .devin,
+        .museCode
     ]
 
     static func selectableAgents(
         availability: AvailabilityContext = .current,
         surface: AgentSelectionSurface = .general
     ) -> [AgentProviderKind] {
-        [.codexExec, .claudeCode, .openCode, .cursor, .grokBuild, .piAgent, .antigravity, .devin, .claudeCodeGLM, .kimiCode, .customClaudeCompatible]
+        [.codexExec, .claudeCode, .openCode, .cursor, .grokBuild, .piAgent, .antigravity, .devin, .museCode, .claudeCodeGLM, .kimiCode, .customClaudeCompatible]
             .filter { surface.eligibility(for: $0, availability: availability).isEligible }
     }
 
@@ -307,6 +315,8 @@ enum AgentModelCatalog {
             availability.antigravityAvailable
         case .devin:
             availability.devinAvailable
+        case .museCode:
+            availability.museCodeAvailable
         }
     }
 
@@ -329,7 +339,7 @@ enum AgentModelCatalog {
             // Grok's default follows its own configuration.
             return AgentModel.defaultModel.rawValue
         }
-        if agentKind == .antigravity || agentKind == .devin {
+        if agentKind == .antigravity || agentKind == .devin || agentKind == .museCode {
             return resolvedACPDiscoveredModels(for: agentKind)?.preferredModelRaw ?? ""
         }
         if isAgentAvailable(agentKind, availability: availability),
@@ -345,7 +355,7 @@ enum AgentModelCatalog {
                 ?? AgentModel.defaultModel.rawValue
         case .codexExec, .openCode, .grokBuild, .piAgent:
             return AgentModel.defaultModel.rawValue
-        case .antigravity, .devin:
+        case .antigravity, .devin, .museCode:
             return ""
         }
     }
@@ -500,7 +510,7 @@ enum AgentModelCatalog {
             return AgentModel.modelsForAgent(agentKind)
                 .filter { isAvailable($0, for: agentKind, availability: availability) }
                 .map { staticOption($0, for: agentKind) }
-        case .antigravity, .devin:
+        case .antigravity, .devin, .museCode:
             return []
         }
     }

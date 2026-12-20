@@ -203,6 +203,16 @@ final class AgentProviderPreferenceSnapshotStore {
             return AgentProviderRuntimePermissionBinding(
                 acpLaunchPermissionMode: level.cliPermissionMode
             )
+        case .museCode:
+            let level = effectiveMuseCodePermissionLevel(profile: profile, documents: documents)
+            // Muse levels ARE its advertised ACP session mode IDs. Full access
+            // (`allowAll`) is provider-native: Muse stops asking, and the
+            // controller never auto-selects its permission options.
+            return AgentProviderRuntimePermissionBinding(
+                acpSessionModeID: level.sessionModeID,
+                autoApproveAllACPToolPermissions: level.autoApprovesAllToolPermissions,
+                acceptsPendingACPApprovalWhenActivated: level.autoApprovesAllToolPermissions
+            )
         }
     }
 
@@ -224,6 +234,8 @@ final class AgentProviderPreferenceSnapshotStore {
             PiAgentToolPreferences.setPermissionLevel(level, defaults: defaults, secureStore: securePermissions)
         case let .devin(level):
             DevinAgentToolPreferences.setPermissionLevel(level, defaults: defaults, secureStore: securePermissions)
+        case let .museCode(level):
+            MuseCodeAgentToolPreferences.setPermissionLevel(level, defaults: defaults, secureStore: securePermissions)
         }
     }
 
@@ -549,6 +561,26 @@ final class AgentProviderPreferenceSnapshotStore {
                     )
                 }
             )
+        case .museCode:
+            let effective = effectiveMuseCodePermissionLevel(profile: profile, documents: documents)
+            return AgentPermissionChromeBinding(
+                providerID: providerID,
+                displayName: effective.displayName,
+                iconName: effective.iconName,
+                isWarning: effective.isWarning,
+                externallyManagedReason: externallyManagedReason,
+                options: MuseCodeAgentToolPreferences.PermissionLevel.allCases.map { level in
+                    AgentPermissionOptionBinding(
+                        id: .museCode(level),
+                        title: level.displayName,
+                        iconName: level.iconName,
+                        detailText: level.detailText,
+                        isWarning: level.isWarning,
+                        isSelected: level == effective,
+                        isEnabled: externallyManagedReason == nil
+                    )
+                }
+            )
         }
     }
 
@@ -754,6 +786,16 @@ final class AgentProviderPreferenceSnapshotStore {
         )
     }
 
+    private func effectiveMuseCodePermissionLevel(
+        profile: AgentProviderPermissionProfile,
+        documents: AgentPermissionSecureStore.Documents?
+    ) -> MuseCodeAgentToolPreferences.PermissionLevel {
+        profile.museCodePermissionLevel(loadUserConfigured: {
+            documents.map { ($0.museCode ?? .failClosedDocument()).permissionLevel() }
+                ?? MuseCodeAgentToolPreferences.permissionLevel(defaults: defaults, secureStore: securePermissions)
+        })
+    }
+
     private static func representativeAgent(for providerID: AgentProviderBindingID) -> AgentProviderKind {
         switch providerID {
         case .codex: .codexExec
@@ -764,6 +806,7 @@ final class AgentProviderPreferenceSnapshotStore {
         case .pi: .piAgent
         case .antigravity: .antigravity
         case .devin: .devin
+        case .museCode: .museCode
         }
     }
 

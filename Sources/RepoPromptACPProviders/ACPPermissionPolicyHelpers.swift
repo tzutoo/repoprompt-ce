@@ -17,7 +17,7 @@ package enum ACPPermissionOptionPolicy {
     /// bare kind match would otherwise select it and broaden approval beyond the request.
     package static func denylistedAutoSelectOptionIDs(for providerID: ACPProviderID) -> Set<String> {
         switch providerID {
-        case .openCode, .cursor, .antigravity:
+        case .openCode, .cursor, .antigravity, .museCode:
             []
         case .devin:
             ["allow_always", "allow_always_global", "allow_server_session", "allow_server_always"]

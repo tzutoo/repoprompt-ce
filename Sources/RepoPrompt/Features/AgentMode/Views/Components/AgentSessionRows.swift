@@ -1677,6 +1677,7 @@ extension AgentProviderKind {
         case .grokBuild: "bolt.circle.fill"
         case .piAgent: "chevron.left.forwardslash.chevron.right"
         case .devin: "terminal.fill"
+        case .museCode: "sparkles"
         }
     }
 }

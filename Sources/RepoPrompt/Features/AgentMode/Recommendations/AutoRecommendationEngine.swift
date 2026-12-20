@@ -424,7 +424,7 @@ final class AutoRecommendationEngine {
                 enabledRecommendationProviders.contains(.pi)
             case .openCode, .claudeCodeGLM, .kimiCode, .customClaudeCompatible:
                 true
-            case .antigravity, .devin:
+            case .antigravity, .devin, .museCode:
                 false
             }
         }) else {

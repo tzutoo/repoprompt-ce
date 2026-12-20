@@ -403,6 +403,59 @@ package enum AntigravityPermissionLevel: String, CaseIterable, Hashable {
 }
 
 /// Top-level `devin --permission-mode` permission levels.
+
+/// Muse permission levels map 1:1 onto Muse's native ACP session modes
+/// (`onRequest`, `promptUnmatched`, `allowAll`). Raw values ARE the mode IDs
+/// Muse advertises in `session/new`, so a stored level can be sent verbatim
+/// as the session mode. Unknown or missing values fail closed to `.onRequest`.
+package enum MuseCodePermissionLevel: String, CaseIterable, Hashable {
+    case onRequest
+    case promptUnmatched
+    case allowAll
+
+    package var displayName: String {
+        switch self {
+        case .onRequest: "Ask on Request"
+        case .promptUnmatched: "Ask Before Unmatched"
+        case .allowAll: "Allow All"
+        }
+    }
+
+    package var detailText: String {
+        switch self {
+        case .onRequest: "Muse asks for approval only when an action requires it."
+        case .promptUnmatched: "Muse asks before any action its permission rules do not cover."
+        case .allowAll: "Muse runs every action without asking for approval."
+        }
+    }
+
+    package var iconName: String {
+        self == .allowAll ? "exclamationmark.shield.fill" : "shield"
+    }
+
+    package var isWarning: Bool {
+        self == .allowAll
+    }
+
+    /// The ACP session mode ID Muse advertises for this level.
+    package var sessionModeID: String {
+        rawValue
+    }
+
+    package var autoApprovesAllToolPermissions: Bool {
+        self == .allowAll
+    }
+
+    package static func from(rawValue: String?) -> MuseCodePermissionLevel {
+        guard let raw = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else {
+            return .onRequest
+        }
+        return MuseCodePermissionLevel(rawValue: raw) ?? .onRequest
+    }
+}
+
 package enum DevinPermissionLevel: String, CaseIterable, Hashable {
     package static let permissionModeArgumentName = "--permission-mode"
 

@@ -1048,6 +1048,7 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
     var cursorModelsSubscriptionTask: Task<Void, Never>?
     var grokBuildModelsSubscriptionTask: Task<Void, Never>?
     var antigravityModelsSubscriptionTask: Task<Void, Never>?
+    var museCodeModelsSubscriptionTask: Task<Void, Never>?
     var skillCatalogDeltaObservationTask: Task<Void, Never>?
     var skillCatalogRefreshDebounceTask: Task<Void, Never>?
     lazy var sessionIndexStore = AgentWorkspaceSessionIndexStore(perfRecorder: perfRecorder)

@@ -230,7 +230,7 @@ package enum AgentSessionLinkPrompts {
         switch agentKind {
         case .codexExec, .claudeCode, .claudeCodeGLM, .kimiCode, .customClaudeCompatible, .piAgent:
             return "mcp__\(RepoPromptToolNameResolver.repoPromptMCPServerName)__\(canonical)"
-        case .openCode, .cursor, .grokBuild, .antigravity, .devin:
+        case .openCode, .cursor, .grokBuild, .antigravity, .devin, .museCode:
             return canonical
         }
     }

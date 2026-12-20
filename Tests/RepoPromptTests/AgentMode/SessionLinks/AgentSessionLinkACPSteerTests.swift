@@ -2185,6 +2185,7 @@ final class AgentSessionLinkACPSteerTests: XCTestCase {
         case .cursor: .cursor
         case .devin: .devin
         case .grokBuild: .grokBuild
+        case .museCode: .museCode
         }
         let provider = AgentSessionLinkCapturingACPProvider(
             providerID: providerID, commandPath: script.path, environment: environment

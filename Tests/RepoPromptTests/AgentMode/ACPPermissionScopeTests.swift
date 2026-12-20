@@ -423,6 +423,7 @@ final class ACPPermissionScopeTests: XCTestCase {
         case .antigravity: .antigravity
         case .grokBuild: .grokBuild
         case .devin: .devin
+        case .museCode: .museCode
         }
         let request = ACPRunRequest(
             agentKind: agentKind, modelString: nil, workspacePath: directory.path,
@@ -590,6 +591,7 @@ private extension XCTestCase {
         case .antigravity: .antigravity
         case .grokBuild: .grokBuild
         case .devin: .devin
+        case .museCode: .museCode
         }
         let request = ACPRunRequest(
             agentKind: agentKind, modelString: nil, workspacePath: directory.path,

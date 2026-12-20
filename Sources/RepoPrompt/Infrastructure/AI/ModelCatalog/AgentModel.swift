@@ -416,7 +416,7 @@ enum AgentModel: String, CaseIterable, Codable {
             // Dynamic per-user catalog (pi providers/models via get_available_models)
             // replaces this default-only list in the catalog slice.
             [.defaultModel]
-        case .antigravity, .devin:
+        case .antigravity, .devin, .museCode:
             []
         case .cursor:
             [.cursorAuto, .cursorComposer2, .deepseekV4Flash]

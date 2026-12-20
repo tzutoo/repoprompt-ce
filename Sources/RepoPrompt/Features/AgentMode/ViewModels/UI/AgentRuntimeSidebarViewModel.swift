@@ -85,7 +85,7 @@ final class AgentRuntimeSidebarViewModel: ObservableObject {
                 // Discovered pi windows vary (262k, 500k, 1M). Unknown stays unknown.
                 return PiModelRegistry.contextWindow(forRaw: selectedModelRaw ?? "")
             case .claudeCode, .claudeCodeGLM, .kimiCode, .customClaudeCompatible,
-                 .openCode, .cursor, .antigravity, .codexExec, .devin, .none:
+                 .openCode, .cursor, .antigravity, .codexExec, .devin, .museCode, .none:
                 return nil
             }
         }

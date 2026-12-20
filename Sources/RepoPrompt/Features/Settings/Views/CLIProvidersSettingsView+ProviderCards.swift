@@ -825,6 +825,62 @@ extension CLIProvidersSettingsView {
         }
     }
 
+    // MARK: - Muse Code Card
+
+    var museCodeCard: some View {
+        let isInstalled = viewModel.isMuseCodeInstalled
+        return providerCard(
+            title: "Muse Code",
+            subtitle: "Uses the installed `muse acp` runtime for interactive Agent Mode and Oracle. Muse runs with its native tools; RepoPrompt MCP tools are not injected into Muse sessions.",
+            infoURL: "",
+            isConnected: isInstalled,
+            isExpanded: $isMuseCodeExpanded
+        ) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(
+                    isInstalled
+                        ? "Muse owns authentication (`muse login`) and internal tools; RepoPrompt controls interactive launch permissions through Muse's session modes."
+                        : "Install Muse Code and run `muse login` in Terminal to authenticate."
+                )
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+                if isInstalled {
+                    HStack(spacing: 10) {
+                        Button {
+                            Task { await viewModel.testMuseCodeConnection() }
+                        } label: {
+                            if viewModel.isTestingMuseCode {
+                                ProgressView().scaleEffect(0.6).frame(height: 16)
+                            } else {
+                                Label("Test Connection", systemImage: "antenna.radiowaves.left.and.right")
+                            }
+                        }
+                        .disabled(viewModel.isTestingMuseCode)
+                        .buttonStyle(CustomButtonStyle())
+
+                        if let error = viewModel.museCodeError {
+                            Text(error)
+                                .font(.caption)
+                                .foregroundColor(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            let count = AgentModelCatalogRuntime.shared.acpRegistry.resolvedSnapshot(for: .museCode)?.options.count ?? 0
+                            Text(count > 0 ? "\(count) selectable models" : "Run Test Connection to discover models.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
+                    directProviderInlineControls(for: .museCode)
+                }
+
+                ProviderUsageQuotaSection(provider: .museCode)
+            }
+        }
+    }
+
     // MARK: - Cursor Card
 
     // MARK: - pi card

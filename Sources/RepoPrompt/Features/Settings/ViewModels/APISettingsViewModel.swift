@@ -177,6 +177,10 @@ public class APISettingsViewModel: ObservableObject {
     }
 
     @Published private(set) var isDevinRuntimeInstalled = false
+    @Published private(set) var isMuseCodeInstalled = false
+    @Published private(set) var isTestingMuseCode = false
+    @Published private(set) var museCodeError: String?
+    var museCodeModelsTask: Task<Void, Never>?
     @Published private(set) var directConnectedCLIProviders: Set<AgentProviderKind> = []
 
     /// CLI connection flags are persisted configuration hints, not proof that the provider is
@@ -271,6 +275,7 @@ public class APISettingsViewModel: ObservableObject {
             antigravityAvailable: isAntigravityRuntimeInstalled,
             antigravityCLIAvailable: isAntigravityCLIInstalled,
             devinAvailable: isDevinRuntimeInstalled,
+            museCodeAvailable: isMuseCodeInstalled,
             zaiConfigured: compatibleBackendIsActive(.glmZAI),
             kimiConfigured: compatibleBackendIsActive(.kimi),
             customClaudeCompatibleConfigured: compatibleBackendIsActive(.custom)
@@ -332,18 +337,20 @@ public class APISettingsViewModel: ObservableObject {
         let standaloneOverride = antigravityCLIInstalledProvider?()
         let runtimeOverride = antigravityRuntimeInstalledProvider?()
         let devinOverride = devinRuntimeInstalledProvider?()
+        let museCodeOverride = museCodeInstalledProvider?()
         let task = Task { [weak self] in
             guard !Task.isCancelled, self?.hasPreparedForWindowClose == false else {
                 self?.cliAvailabilityRefresh = nil
                 return false
             }
-            let probe = Task.detached(priority: .userInitiated) { () -> (Bool, Bool, Bool)? in
+            let probe = Task.detached(priority: .userInitiated) { () -> (Bool, Bool, Bool, Bool)? in
                 guard !Task.isCancelled else { return nil }
                 let standalone = standaloneOverride ?? (AntigravityCLILocator.installedCommand() != nil)
                 let runtime = runtimeOverride ?? (standalone || AntigravityRuntimeManager.installedRuntimeSync() != nil)
                 guard !Task.isCancelled else { return nil }
                 let devin = devinOverride ?? DevinRuntimeLocator.isInstalledSync(forceRefresh: forceDevinRefresh)
-                return (standalone, runtime, devin)
+                let museCode = museCodeOverride ?? (MuseCodeCLILocator.installedCommand() != nil)
+                return (standalone, runtime, devin, museCode)
             }
             let result = await withTaskCancellationHandler {
                 await probe.value
@@ -352,9 +359,9 @@ public class APISettingsViewModel: ObservableObject {
             }
             guard let self else { return false }
             cliAvailabilityRefresh = nil
-            guard !Task.isCancelled, !hasPreparedForWindowClose, let (standalone, runtime, devin) = result else { return false }
-            let modelsChanged = standalone != isAntigravityCLIInstalled || devin != isDevinRuntimeInstalled
-            applyCLIAvailability(standalone: standalone, runtime: runtime, devin: devin)
+            guard !Task.isCancelled, !hasPreparedForWindowClose, let (standalone, runtime, devin, museCode) = result else { return false }
+            let modelsChanged = standalone != isAntigravityCLIInstalled || devin != isDevinRuntimeInstalled || museCode != isMuseCodeInstalled
+            applyCLIAvailability(standalone: standalone, runtime: runtime, devin: devin, museCode: museCode)
             if modelsChanged { rebuildAvailableModels() }
             if !isCLIAvailabilityInitialized { isCLIAvailabilityInitialized = true }
             return modelsChanged
@@ -376,7 +383,7 @@ public class APISettingsViewModel: ObservableObject {
         }
     }
 
-    func applyCLIAvailability(standalone antigravityCLIInstalled: Bool, runtime antigravityInstalled: Bool, devin devinInstalled: Bool) {
+    func applyCLIAvailability(standalone antigravityCLIInstalled: Bool, runtime antigravityInstalled: Bool, devin devinInstalled: Bool, museCode museCodeInstalled: Bool) {
         if isAntigravityCLIInstalled != antigravityCLIInstalled {
             isAntigravityCLIInstalled = antigravityCLIInstalled
         }
@@ -390,6 +397,9 @@ public class APISettingsViewModel: ObservableObject {
         }
         if isDevinRuntimeInstalled != devinInstalled {
             isDevinRuntimeInstalled = devinInstalled
+        }
+        if isMuseCodeInstalled != museCodeInstalled {
+            isMuseCodeInstalled = museCodeInstalled
         }
         refreshDirectConnectedCLIProviders()
         refreshAgentAvailability()
@@ -405,6 +415,7 @@ public class APISettingsViewModel: ObservableObject {
         if isPiConnected { providers.insert(.piAgent) }
         if isAntigravityConnected { providers.insert(.antigravity) }
         if isDevinRuntimeInstalled { providers.insert(.devin) }
+        if isMuseCodeInstalled { providers.insert(.museCode) }
         guard providers != directConnectedCLIProviders else { return }
         directConnectedCLIProviders = providers
     }
@@ -424,6 +435,7 @@ public class APISettingsViewModel: ObservableObject {
             $isAntigravityRuntimeInstalled.map { _ in () }.eraseToAnyPublisher(),
             $isAntigravityConnected.map { _ in () }.eraseToAnyPublisher(),
             $isDevinRuntimeInstalled.map { _ in () }.eraseToAnyPublisher(),
+            $isMuseCodeInstalled.map { _ in () }.eraseToAnyPublisher(),
             $claudeCodeCLIStatus.map { _ in () }.eraseToAnyPublisher(),
             $compatibleBackendConfigs.map { _ in () }.eraseToAnyPublisher(),
             $compatibleBackendSecretPresence.map { _ in () }.eraseToAnyPublisher()
@@ -453,6 +465,7 @@ public class APISettingsViewModel: ObservableObject {
             piAvailable: isVerifiedContextBuilderProvider(.piAgent) && isPiConnected,
             antigravityCLIAvailable: antigravityCLIAvailable,
             devinAvailable: isDevinRuntimeInstalled,
+            museCodeAvailable: isMuseCodeInstalled,
             zaiConfigured: compatibleBackendIsActive(.glmZAI),
             kimiConfigured: compatibleBackendIsActive(.kimi),
             customClaudeCompatibleConfigured: compatibleBackendIsActive(.custom)
@@ -522,6 +535,8 @@ public class APISettingsViewModel: ObservableObject {
             isAntigravityRuntimeInstalled
         case .devin:
             isDevinRuntimeInstalled
+        case .museCode:
+            isMuseCodeInstalled
         case .claudeCodeGLM, .kimiCode, .customClaudeCompatible:
             false
         }
@@ -656,6 +671,7 @@ public class APISettingsViewModel: ObservableObject {
     let antigravityRuntimeInstalledProvider: (@MainActor () -> Bool)?
     let antigravityCLIInstalledProvider: (@MainActor () -> Bool)?
     let devinRuntimeInstalledProvider: (@MainActor () -> Bool)?
+    let museCodeInstalledProvider: (@MainActor () -> Bool)?
     let codexModelPollingService: CodexModelPollingService
     let codexManagedAuthRecovery: any CodexManagedAuthRecovering
     let codexSessionFence: CodexManagedSessionFence
@@ -680,13 +696,15 @@ public class APISettingsViewModel: ObservableObject {
         contextBuilderProviderValidationWillBegin: (@MainActor @Sendable () async -> Void)? = nil,
         antigravityRuntimeInstalledProvider: (@MainActor () -> Bool)? = nil,
         antigravityCLIInstalledProvider: (@MainActor () -> Bool)? = nil,
-        devinRuntimeInstalledProvider: (@MainActor () -> Bool)? = nil
+        devinRuntimeInstalledProvider: (@MainActor () -> Bool)? = nil,
+        museCodeInstalledProvider: (@MainActor () -> Bool)? = nil
     ) {
         self.aiQueriesService = aiQueriesService
         self.keyManager = keyManager
         self.antigravityRuntimeInstalledProvider = antigravityRuntimeInstalledProvider
         self.antigravityCLIInstalledProvider = antigravityCLIInstalledProvider
         self.devinRuntimeInstalledProvider = devinRuntimeInstalledProvider
+        self.museCodeInstalledProvider = museCodeInstalledProvider
         self.codexModelPollingService = codexModelPollingService
         self.cursorModelPollingService = cursorModelPollingService
         self.openCodeModelPollingService = openCodeModelPollingService
@@ -696,11 +714,12 @@ public class APISettingsViewModel: ObservableObject {
         self.storedDataLoadBoundary = storedDataLoadBoundary
         self.contextBuilderProviderValidationWillBegin = contextBuilderProviderValidationWillBegin
         installCLIConnectionObservers()
-        if antigravityCLIInstalledProvider != nil || antigravityRuntimeInstalledProvider != nil || devinRuntimeInstalledProvider != nil {
+        if antigravityCLIInstalledProvider != nil || antigravityRuntimeInstalledProvider != nil || devinRuntimeInstalledProvider != nil || museCodeInstalledProvider != nil {
             let standalone = antigravityCLIInstalledProvider?() ?? false
             let devin = devinRuntimeInstalledProvider?() ?? false
-            applyCLIAvailability(standalone: standalone, runtime: antigravityRuntimeInstalledProvider?() ?? standalone, devin: devin)
-            if standalone || devin { rebuildAvailableModels() }
+            let museCode = museCodeInstalledProvider?() ?? false
+            applyCLIAvailability(standalone: standalone, runtime: antigravityRuntimeInstalledProvider?() ?? standalone, devin: devin, museCode: museCode)
+            if standalone || devin || museCode { rebuildAvailableModels() }
         }
         installAgentAvailabilityObservers()
         refreshAgentAvailability()
@@ -903,6 +922,14 @@ public class APISettingsViewModel: ObservableObject {
 
     func setAntigravityError(_ error: String?) {
         antigravityError = error
+    }
+
+    func setIsTestingMuseCode(_ testing: Bool) {
+        isTestingMuseCode = testing
+    }
+
+    func setMuseCodeError(_ error: String?) {
+        museCodeError = error
     }
 
     func setIsContextBuilderProviderValidationComplete(_ complete: Bool) {

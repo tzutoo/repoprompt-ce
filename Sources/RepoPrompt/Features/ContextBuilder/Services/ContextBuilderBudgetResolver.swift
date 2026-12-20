@@ -73,6 +73,9 @@ enum ContextBuilderBudgetResolver {
             return 200_000
         case .grokBuild:
             return 500_000
+        case .museCode:
+            // Muse sessions advertise ~1M context in ACP usage updates.
+            return 1_000_000
         case .piAgent:
             return PiModelRegistry.contextWindow(forRaw: modelRaw ?? "") ?? 200_000
         case .codexExec, .devin, .none:

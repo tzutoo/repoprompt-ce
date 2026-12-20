@@ -155,6 +155,8 @@ final class AgentRuntimeProviderService {
             )
         case .antigravity:
             return AntigravityACPHeadlessAgentProvider(modelString: modelString)
+        case .museCode:
+            return MuseCodeACPHeadlessAgentProvider(modelString: modelString)
         case .devin:
             return DevinACPHeadlessAgentProvider(
                 config: DevinAgentConfig(

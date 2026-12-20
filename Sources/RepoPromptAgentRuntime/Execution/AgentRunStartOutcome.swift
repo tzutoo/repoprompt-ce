@@ -73,7 +73,7 @@ package struct AgentProviderControlCommand: Equatable {
     /// stay unsupported whatever they advertise.
     package static func acpRuntimeAdvertisesNativeCommands(_ agent: AgentProviderKind) -> Bool {
         switch agent {
-        case .devin, .grokBuild, .antigravity:
+        case .devin, .grokBuild, .antigravity, .museCode:
             true
         case .openCode, .cursor, .codexExec, .claudeCode, .claudeCodeGLM, .kimiCode, .customClaudeCompatible, .piAgent:
             false

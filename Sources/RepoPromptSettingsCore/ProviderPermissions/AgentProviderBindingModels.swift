@@ -10,6 +10,7 @@ package enum AgentProviderPermissionLevelID: Hashable {
     case grokBuild(GrokBuildPermissionLevel)
     case pi(PiPermissionLevel)
     case devin(DevinPermissionLevel)
+    case museCode(MuseCodePermissionLevel)
 
     package var providerID: AgentProviderBindingID {
         switch self {
@@ -29,6 +30,8 @@ package enum AgentProviderPermissionLevelID: Hashable {
             .pi
         case .devin:
             .devin
+        case .museCode:
+            .museCode
         }
     }
 
@@ -50,6 +53,8 @@ package enum AgentProviderPermissionLevelID: Hashable {
             .pi(.mcpOnly)
         case .devin:
             .devin(.normal)
+        case .museCode:
+            .museCode(.onRequest)
         }
     }
 
@@ -71,6 +76,8 @@ package enum AgentProviderPermissionLevelID: Hashable {
             PiPermissionLevel.allCases.map(AgentProviderPermissionLevelID.pi)
         case .devin:
             DevinPermissionLevel.allCases.map(AgentProviderPermissionLevelID.devin)
+        case .museCode:
+            MuseCodePermissionLevel.allCases.map(AgentProviderPermissionLevelID.museCode)
         }
     }
 
@@ -101,6 +108,9 @@ package enum AgentProviderPermissionLevelID: Hashable {
         case .devin:
             guard let level = DevinPermissionLevel(rawValue: raw) else { return nil }
             self = .devin(level)
+        case .museCode:
+            guard let level = MuseCodePermissionLevel(rawValue: raw) else { return nil }
+            self = .museCode(level)
         }
     }
 
@@ -121,6 +131,8 @@ package enum AgentProviderPermissionLevelID: Hashable {
         case let .pi(level):
             level.rawValue
         case let .devin(level):
+            level.rawValue
+        case let .museCode(level):
             level.rawValue
         }
     }
@@ -143,6 +155,8 @@ package enum AgentProviderPermissionLevelID: Hashable {
             level.displayName
         case let .devin(level):
             level.displayName
+        case let .museCode(level):
+            level.displayName
         }
     }
 
@@ -163,6 +177,8 @@ package enum AgentProviderPermissionLevelID: Hashable {
         case let .pi(level):
             level.iconName
         case let .devin(level):
+            level.iconName
+        case let .museCode(level):
             level.iconName
         }
     }
@@ -185,6 +201,8 @@ package enum AgentProviderPermissionLevelID: Hashable {
             level.detailText
         case let .devin(level):
             level.detailText
+        case let .museCode(level):
+            level.detailText
         }
     }
 
@@ -205,6 +223,8 @@ package enum AgentProviderPermissionLevelID: Hashable {
         case let .pi(level):
             level.isWarning
         case let .devin(level):
+            level.isWarning
+        case let .museCode(level):
             level.isWarning
         }
     }

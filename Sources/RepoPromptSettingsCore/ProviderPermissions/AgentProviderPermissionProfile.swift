@@ -110,4 +110,15 @@ package extension AgentProviderPermissionProfile {
         case .providerOverride: .normal
         }
     }
+
+    func museCodePermissionLevel(
+        loadUserConfigured: () -> MuseCodePermissionLevel
+    ) -> MuseCodePermissionLevel {
+        switch self {
+        case .userConfigured: loadUserConfigured()
+        case .mcpSafeDefaults: .onRequest
+        case let .providerOverride(.museCode(level)): level
+        case .providerOverride: .onRequest
+        }
+    }
 }

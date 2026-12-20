@@ -183,7 +183,7 @@ final class AgentSessionProviderInputRuntime {
         switch agent {
         case .claudeCode, .claudeCodeGLM, .kimiCode, .customClaudeCompatible, .openCode, .cursor, .antigravity:
             return renderAtPathAttachmentMessage(text: text, attachments: attachments)
-        case .codexExec, .grokBuild, .piAgent, .devin:
+        case .codexExec, .grokBuild, .piAgent, .devin, .museCode:
             // These transports deliver pixels natively but no file path, so the agent could not
             // otherwise name the file in ask_oracle `attachments`.
             return renderAttachmentPathNote(text: text, attachments: attachments)

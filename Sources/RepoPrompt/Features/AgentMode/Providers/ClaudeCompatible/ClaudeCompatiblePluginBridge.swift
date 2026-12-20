@@ -20,7 +20,7 @@ enum ClaudeCompatiblePluginBridge {
             .kimiClaudeCode
         case .customClaudeCompatible:
             .customClaudeCompatible
-        case .codexExec, .openCode, .cursor, .grokBuild, .piAgent, .antigravity, .devin:
+        case .codexExec, .openCode, .cursor, .grokBuild, .piAgent, .antigravity, .devin, .museCode:
             nil
         }
     }
@@ -186,7 +186,7 @@ enum ClaudeCompatiblePluginBridge {
             "Claude Code is unavailable."
         case .claudeCodeGLM, .kimiCode, .customClaudeCompatible:
             "Claude-compatible backend is not configured."
-        case .codexExec, .openCode, .cursor, .grokBuild, .piAgent, .antigravity, .devin:
+        case .codexExec, .openCode, .cursor, .grokBuild, .piAgent, .antigravity, .devin, .museCode:
             "Not a Claude-compatible provider."
         }
     }

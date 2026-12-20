@@ -9,6 +9,7 @@ package enum AgentProviderBindingID: String, CaseIterable, Hashable {
     case pi
     case antigravity
     case devin
+    case museCode
 
     package var displayName: String {
         switch self {
@@ -28,6 +29,8 @@ package enum AgentProviderBindingID: String, CaseIterable, Hashable {
             "Google Antigravity"
         case .devin:
             "Devin CLI"
+        case .museCode:
+            "Muse Code"
         }
     }
 }
@@ -51,6 +54,8 @@ package extension AgentProviderKind {
             .antigravity
         case .devin:
             .devin
+        case .museCode:
+            .museCode
         }
     }
 }
