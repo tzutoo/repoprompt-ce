@@ -14,8 +14,8 @@ let remoteNetworking: Package.Dependency = if let remoteNetworkingLocalPath {
     .package(name: remoteNetworkingPackage, path: remoteNetworkingLocalPath)
 } else {
     .package(
-        url: "https://github.com/repoprompt/repoprompt-remote.git",
-        revision: "d34e2f500890ede9e5447675aac176f402f50f8d"
+        url: "https://github.com/tzutoo/repoprompt-remote.git",
+        revision: "ae267465acee6b2188039b4626f7f6854e22dc20"
     )
 }
 

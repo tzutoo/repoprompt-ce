@@ -1,5 +1,5 @@
 {
-  "originHash" : "f9edc6b545ceae8f46661b2af9ed954bb1590c28e79b54ce9efd69aa6cb975c9",
+  "originHash" : "c8edaad1bc1a62756b5ff0c09ae603f67c458008df815bff60eb0be64caab4ca",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -58,9 +58,9 @@
     {
       "identity" : "repoprompt-remote",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/repoprompt/repoprompt-remote.git",
+      "location" : "https://github.com/tzutoo/repoprompt-remote.git",
       "state" : {
-        "revision" : "d34e2f500890ede9e5447675aac176f402f50f8d"
+        "revision" : "ae267465acee6b2188039b4626f7f6854e22dc20"
       }
     },
     {
