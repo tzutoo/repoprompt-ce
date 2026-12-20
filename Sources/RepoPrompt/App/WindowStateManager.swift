@@ -1868,6 +1868,10 @@ extension WindowStatesManager: SettingsProviderRuntimeHost {
         providerQuotaRuntime.antigravityUI
     }
 
+    var museCodeQuotaUI: ProviderQuotaUIStore {
+        providerQuotaRuntime.museCodeUI
+    }
+
     var currentClaudeUsageProfileID: String {
         providerQuotaRuntime.currentClaudeUsageProfileID
     }
@@ -1890,6 +1894,10 @@ extension WindowStatesManager: SettingsProviderRuntimeHost {
 
     func applyAntigravityUsageEnabled(_ enabled: Bool) {
         providerQuotaRuntime.applyAntigravityUsageEnabled(enabled)
+    }
+
+    func applyMuseCodeUsageEnabled(_ enabled: Bool) {
+        providerQuotaRuntime.applyMuseCodeUsageEnabled(enabled)
     }
 
     func connectClaudeUsage(startReading: Bool) {

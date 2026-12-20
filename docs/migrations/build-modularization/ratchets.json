@@ -30,7 +30,7 @@
     "app_largest_type_family_lines": 34090,
     "app_share_permille": 513,
     "app_shared_accessor_uses": 1690,
-    "app_static_shared_declarations": 69,
+    "app_static_shared_declarations": 70,
     "app_target_swift_files": 1170,
     "app_target_swift_lines": 497266,
     "app_type_families_over_10000_lines": 6,
@@ -41,20 +41,20 @@
     "tests_app_target_swift_files": 356,
     "tests_app_target_swift_lines": 366147,
     "tests_sleep_calls": 143,
-    "tests_testable_import_app_files": 341
+    "tests_testable_import_app_files": 342
   },
   "declaration_type_family_ceilings": {
     "ACPIntegratedAgentModeRunner": 3379,
-    "APISettingsViewModel": 4767,
+    "APISettingsViewModel": 4833,
     "AgentModeChatDetailView": 6162,
     "AgentModeRunService": 2585,
-    "AgentModeViewModel": 32603,
+    "AgentModeViewModel": 32617,
     "AgentRunMCPToolService": 4033,
     "AgentSessionInteractionRuntime": 2716,
     "AgentSessionLinkExecutionRuntime": 9185,
     "AgentSessionLinkRuntimeBridge": 9246,
     "AgentSessionRuntimeHost": 3073,
-    "CLIProvidersSettingsView": 3225,
+    "CLIProvidersSettingsView": 3283,
     "ClaudeAgentModeCoordinator": 3109,
     "CodexAgentModeCoordinator": 12834,
     "ContextBuilderAgentViewModel": 6010,
@@ -73,7 +73,7 @@
     "Features/AgentMode/Runtime -> Features/Workspaces": 20,
     "Features/AgentMode/ViewModels -> App": 18,
     "Features/AgentMode/ViewModels -> Features/AgentMode/Views": 4,
-    "Infrastructure/AI/Providers -> Features/AgentMode/Runtime": 17,
+    "Infrastructure/AI/Providers -> Features/AgentMode/Runtime": 20,
     "Infrastructure/AI/Providers -> Infrastructure/MCP": 19,
     "Infrastructure/MCP -> App": 30,
     "Infrastructure/MCP/Agent -> App": 23,
@@ -85,6 +85,6 @@
   "mega_protocol_ceilings": {
     "AgentSessionOrganizingBackend": 19,
     "SettingsManaging": 50,
-    "SettingsProviderRuntimeHost": 16
+    "SettingsProviderRuntimeHost": 18
   }
 }
