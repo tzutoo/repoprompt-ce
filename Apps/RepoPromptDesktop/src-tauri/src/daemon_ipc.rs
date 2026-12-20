@@ -604,7 +604,7 @@ impl DaemonBridge {
                     .to_string()
             })?;
             let runtime_dir =
-                std::env::temp_dir().join(format!("rpce-desktop-{}", std::process::id()));
+                std::env::temp_dir().join(format!("rpce-d-{}", std::process::id()));
             std::fs::create_dir_all(&runtime_dir)
                 .map_err(|e| format!("Failed creating desktop daemon runtime dir: {e}"))?;
             let endpoint = if cfg!(windows) {
@@ -1273,11 +1273,11 @@ mod tests {
         use tokio::net::UnixListener;
 
         let dir = std::env::temp_dir().join(format!(
-            "rpce-bridge-duplex-{}",
+            "rpce-duplex-{}",
             &generate_launch_token()[..8]
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let sock_path = dir.join("daemon.sock");
+        let sock_path = dir.join("d.sock");
         let sock_str = sock_path.to_string_lossy().to_string();
         let listener = UnixListener::bind(&sock_path).unwrap();
 
@@ -1512,11 +1512,11 @@ mod tests {
         use tokio::net::UnixListener;
 
         let dir = std::env::temp_dir().join(format!(
-            "rpce-bridge-reconn-{}",
+            "rpce-reconn-{}",
             &generate_launch_token()[..8]
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let sock_path = dir.join("daemon.sock");
+        let sock_path = dir.join("d.sock");
         let sock_str = sock_path.to_string_lossy().to_string();
         let listener = UnixListener::bind(&sock_path).unwrap();
 
