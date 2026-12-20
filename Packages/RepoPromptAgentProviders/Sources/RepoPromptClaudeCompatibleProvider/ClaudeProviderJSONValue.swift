@@ -15,13 +15,21 @@ enum ClaudeProviderJSONBool {
     }
 
     static func isBoolean(_ number: NSNumber) -> Bool {
-        #if canImport(CoreFoundation)
-            if CFGetTypeID(number) == CFBooleanGetTypeID() {
-                return true
-            }
+        #if os(Windows)
+            // Windows Foundation reports CFBoolean type IDs for small integers
+            // 0/1 as well, so the CF check cannot discriminate there; the
+            // NSNumber encoding does ("c"/"B" for Bool, integer codes else).
+            let objCType = String(cString: number.objCType)
+            return objCType == "c" || objCType == "B"
+        #else
+            #if canImport(CoreFoundation)
+                if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                    return true
+                }
+            #endif
+            let objCType = String(cString: number.objCType)
+            return objCType == "c" || objCType == "B"
         #endif
-        let objCType = String(cString: number.objCType)
-        return objCType == "c" || objCType == "B"
     }
 }
 
@@ -37,23 +45,45 @@ public enum ClaudeProviderJSONValue: Sendable, Equatable, Codable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
-        if container.decodeNil() {
-            self = .null
-        } else if let value = try? container.decode(Bool.self) {
-            self = .bool(value)
-        } else if let value = try? container.decode(Int.self) {
-            self = .integer(value)
-        } else if let value = try? container.decode(Double.self) {
-            self = .double(value)
-        } else if let value = try? container.decode(String.self) {
-            self = .string(value)
-        } else if let value = try? container.decode([ClaudeProviderJSONValue].self) {
-            self = .array(value)
-        } else if let value = try? container.decode([String: ClaudeProviderJSONValue].self) {
-            self = .object(value)
-        } else {
-            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unsupported JSON value")
-        }
+        #if os(Windows)
+            // Windows Foundation JSONDecoder leniently decodes Bool from
+            // numeric 0/1, so numbers must be attempted before Bool there.
+            if container.decodeNil() {
+                self = .null
+            } else if let value = try? container.decode(Int.self) {
+                self = .integer(value)
+            } else if let value = try? container.decode(Double.self) {
+                self = .double(value)
+            } else if let value = try? container.decode(Bool.self) {
+                self = .bool(value)
+            } else if let value = try? container.decode(String.self) {
+                self = .string(value)
+            } else if let value = try? container.decode([ClaudeProviderJSONValue].self) {
+                self = .array(value)
+            } else if let value = try? container.decode([String: ClaudeProviderJSONValue].self) {
+                self = .object(value)
+            } else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unsupported JSON value")
+            }
+        #else
+            if container.decodeNil() {
+                self = .null
+            } else if let value = try? container.decode(Bool.self) {
+                self = .bool(value)
+            } else if let value = try? container.decode(Int.self) {
+                self = .integer(value)
+            } else if let value = try? container.decode(Double.self) {
+                self = .double(value)
+            } else if let value = try? container.decode(String.self) {
+                self = .string(value)
+            } else if let value = try? container.decode([ClaudeProviderJSONValue].self) {
+                self = .array(value)
+            } else if let value = try? container.decode([String: ClaudeProviderJSONValue].self) {
+                self = .object(value)
+            } else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unsupported JSON value")
+            }
+        #endif
     }
 
     public func encode(to encoder: Encoder) throws {
