@@ -402,8 +402,6 @@ package enum AntigravityPermissionLevel: String, CaseIterable, Hashable {
     }
 }
 
-/// Top-level `devin --permission-mode` permission levels.
-
 /// Muse permission levels map 1:1 onto Muse's native ACP session modes
 /// (`onRequest`, `promptUnmatched`, `allowAll`). Raw values ARE the mode IDs
 /// Muse advertises in `session/new`, so a stored level can be sent verbatim
@@ -456,6 +454,7 @@ package enum MuseCodePermissionLevel: String, CaseIterable, Hashable {
     }
 }
 
+/// Top-level `devin --permission-mode` permission levels.
 package enum DevinPermissionLevel: String, CaseIterable, Hashable {
     package static let permissionModeArgumentName = "--permission-mode"
 
