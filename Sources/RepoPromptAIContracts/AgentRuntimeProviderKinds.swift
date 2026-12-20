@@ -30,6 +30,7 @@ package enum AgentProviderKind: String, CaseIterable, Hashable {
     case piAgent
     case antigravity
     case devin
+    case museCode
     case claudeCodeGLM
     case kimiCode
     case customClaudeCompatible
@@ -59,6 +60,8 @@ package enum AgentProviderKind: String, CaseIterable, Hashable {
             "agy_acp_server.par"
         case .devin:
             "devin"
+        case .museCode:
+            "muse"
         }
     }
 
@@ -76,6 +79,8 @@ package enum AgentProviderKind: String, CaseIterable, Hashable {
             .antigravity
         case .devin:
             .devin
+        case .museCode:
+            .museCode
         case .claudeCode, .codexExec, .claudeCodeGLM, .kimiCode, .customClaudeCompatible:
             nil
         }
@@ -85,7 +90,7 @@ package enum AgentProviderKind: String, CaseIterable, Hashable {
         switch self {
         case .claudeCode, .claudeCodeGLM, .kimiCode, .customClaudeCompatible:
             true
-        case .codexExec, .openCode, .cursor, .grokBuild, .piAgent, .antigravity, .devin:
+        case .codexExec, .openCode, .cursor, .grokBuild, .piAgent, .antigravity, .devin, .museCode:
             false
         }
     }
@@ -108,14 +113,14 @@ package enum AgentProviderKind: String, CaseIterable, Hashable {
 
     package var requiresExpectedPIDOwnedAgentModeMCPRouting: Bool {
         switch self {
-        case .claudeCode, .codexExec, .openCode, .cursor, .grokBuild, .piAgent, .antigravity, .devin, .claudeCodeGLM, .kimiCode, .customClaudeCompatible:
+        case .claudeCode, .codexExec, .openCode, .cursor, .grokBuild, .piAgent, .antigravity, .devin, .museCode, .claudeCodeGLM, .kimiCode, .customClaudeCompatible:
             true
         }
     }
 
     package var requiresPrePromptAgentModeMCPRouting: Bool {
         switch self {
-        case .cursor, .grokBuild, .antigravity:
+        case .cursor, .grokBuild, .antigravity, .museCode:
             false
         case .claudeCode, .codexExec, .openCode, .piAgent, .devin, .claudeCodeGLM, .kimiCode, .customClaudeCompatible:
             true
@@ -141,6 +146,8 @@ package enum AgentProviderKind: String, CaseIterable, Hashable {
             "pi_rpc"
         case .devin:
             "devin_acp"
+        case .museCode:
+            "muse_acp"
         }
     }
 
@@ -154,7 +161,7 @@ package enum AgentProviderKind: String, CaseIterable, Hashable {
             .kimi
         case .customClaudeCompatible:
             .customCompatible
-        case .codexExec, .openCode, .cursor, .grokBuild, .piAgent, .antigravity, .devin:
+        case .codexExec, .openCode, .cursor, .grokBuild, .piAgent, .antigravity, .devin, .museCode:
             nil
         }
     }

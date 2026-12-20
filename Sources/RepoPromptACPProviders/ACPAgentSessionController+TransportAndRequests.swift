@@ -716,7 +716,7 @@ extension ACPAgentSessionController {
         case .grokBuild:
             normalizedPermissionOptionValue(preferredAllowOptionID(for: options, sessionScoped: true)) == "allow-edits-session"
                 ? .editsSession : .oneTime
-        case .cursor, .devin, .openCode:
+        case .cursor, .devin, .openCode, .museCode:
             nil
         }
         let approvalID = UUID().uuidString

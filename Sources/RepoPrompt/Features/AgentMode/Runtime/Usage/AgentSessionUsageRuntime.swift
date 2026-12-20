@@ -47,7 +47,7 @@ final class AgentSessionUsageRuntime {
         switch agent {
         case .claudeCode, .claudeCodeGLM, .kimiCode, .customClaudeCompatible:
             claudeContextUsageEstimator
-        case .openCode, .cursor, .grokBuild, .antigravity, .devin:
+        case .openCode, .cursor, .grokBuild, .antigravity, .devin, .museCode:
             acpContextUsageEstimator
         case .piAgent:
             claudeContextUsageEstimator

@@ -470,7 +470,7 @@ extension AgentModelCatalog {
             availability.kimiConfigured
         case .customClaudeCompatible:
             availability.customClaudeCompatibleConfigured
-        case .claudeCode, .codexExec, .openCode, .cursor, .grokBuild, .piAgent, .antigravity, .devin:
+        case .claudeCode, .codexExec, .openCode, .cursor, .grokBuild, .piAgent, .antigravity, .devin, .museCode:
             true
         }
     }

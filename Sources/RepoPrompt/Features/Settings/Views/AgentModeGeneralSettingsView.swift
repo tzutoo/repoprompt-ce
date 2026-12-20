@@ -739,6 +739,8 @@ struct AgentModeGeneralSettingsView: View {
         case .pi: apiSettingsVM.isPiConnected
         // Devin owns its own auth, so the installed CLI is the connection.
         case .devin: apiSettingsVM.isDevinRuntimeInstalled
+        // Muse owns its sign-in (`muse login`), so the installed CLI is the connection.
+        case .museCode: apiSettingsVM.isMuseCodeInstalled
         }
     }
 

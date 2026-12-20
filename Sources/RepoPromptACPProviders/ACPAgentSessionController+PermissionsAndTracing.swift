@@ -376,10 +376,11 @@ extension ACPAgentSessionController {
             // Revocation reaches the committed permission before the actor processes its mode update.
             guard let optionID = oneTimeAllowOptionID(for: options), antigravityFullAccessIsCurrent else { return nil }
             return optionID
-        case .openCode, .grokBuild, .devin:
-            // Grok full access is provider-native (`grok agent --always-approve stdio`) and
-            // Devin's is a launch-time `--permission-mode`; the controller never
-            // auto-selects permission options for either.
+        case .openCode, .grokBuild, .devin, .museCode:
+            // Grok full access is provider-native (`grok agent --always-approve stdio`),
+            // Devin's is a launch-time `--permission-mode`, and Muse's is the native
+            // `allowAll` session mode; the controller never auto-selects permission
+            // options for any of them.
             return nil
         }
     }
@@ -565,6 +566,8 @@ extension ACPAgentSessionController {
                 "RP_ANTIGRAVITY_ACP_RAW_CAPTURE_PATH"
             case .devin:
                 "RP_DEVIN_ACP_RAW_CAPTURE_PATH"
+            case .museCode:
+                "RP_MUSE_CODE_ACP_RAW_CAPTURE_PATH"
             }
             let customPath = providerSpecificKey.flatMap { key in
                 env[key]?.trimmingCharacters(in: .whitespacesAndNewlines)

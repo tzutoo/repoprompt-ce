@@ -51,6 +51,8 @@ enum ACPAgentProviderFactory {
             )
         case .antigravity:
             AntigravityACPAgentProvider()
+        case .museCode:
+            MuseCodeACPAgentProvider()
         case .devin:
             // No permission input here: the per-run `ACPRunRequest.launchPermissionMode`
             // already reflects the effective profile and is authoritative.

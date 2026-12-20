@@ -47,7 +47,7 @@ enum AgentModeMCPToolPolicy {
             codexNativeGrantedTools
         case .claudeCode, .claudeCodeGLM, .kimiCode, .customClaudeCompatible:
             claudeNativeGrantedTools
-        case .openCode, .antigravity:
+        case .openCode, .antigravity, .museCode:
             openCodeGrantedTools
         case .cursor:
             cursorGrantedTools

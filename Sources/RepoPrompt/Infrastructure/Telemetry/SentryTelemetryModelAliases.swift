@@ -50,6 +50,8 @@ extension SentryTelemetryModel.ProviderKind {
             self = .antigravity
         case .devin:
             self = .devin
+        case .museCode:
+            self = .museCode
         case .claudeCodeGLM:
             self = .claudeCodeGLM
         case .kimiCode:

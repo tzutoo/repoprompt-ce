@@ -150,6 +150,8 @@ final class AgentRuntimeProviderService {
             return PiExecAgentProvider(config: config, expectedPID: expectedPID)
         case .antigravity:
             return AntigravityACPHeadlessAgentProvider(modelString: modelString)
+        case .museCode:
+            return MuseCodeACPHeadlessAgentProvider(modelString: modelString)
         case .devin:
             return DevinACPHeadlessAgentProvider(
                 config: DevinAgentConfig(

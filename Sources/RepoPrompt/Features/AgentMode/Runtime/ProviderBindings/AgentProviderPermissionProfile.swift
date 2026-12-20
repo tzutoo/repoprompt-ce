@@ -214,10 +214,31 @@ extension AgentProviderPermissionProfile {
         }
     }
 
+    func museCodePermissionLevel(
+        userConfigured: MuseCodeAgentToolPreferences.PermissionLevel = MuseCodeAgentToolPreferences.permissionLevel()
+    ) -> MuseCodeAgentToolPreferences.PermissionLevel {
+        museCodePermissionLevel(loadUserConfigured: { userConfigured })
+    }
+
+    func museCodePermissionLevel(loadUserConfigured: () -> MuseCodeAgentToolPreferences.PermissionLevel) -> MuseCodeAgentToolPreferences.PermissionLevel {
+        switch self {
+        case .userConfigured: loadUserConfigured()
+        case .mcpSafeDefaults: .onRequest
+        case let .providerOverride(.museCode(level)): level
+        case .providerOverride: .onRequest
+        }
+    }
+
+    var museCodeSessionModeID: String {
+        museCodePermissionLevel().sessionModeID
+    }
+
     func acpSessionModeID(for agent: AgentProviderKind) -> String? {
         switch agent {
         case .openCode:
             openCodeSessionModeID
+        case .museCode:
+            museCodeSessionModeID
         case .cursor, .grokBuild, .antigravity, .devin:
             nil
         case .piAgent:

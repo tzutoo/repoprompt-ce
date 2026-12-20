@@ -107,6 +107,7 @@ struct CLIProvidersSettingsView: View {
     @State var isPiExpanded: Bool = false
     @State var isLoadingPi = false
     @State var isDevinExpanded: Bool = false
+    @State var isMuseCodeExpanded: Bool = false
 
     // Per-backend secret text entry buffers (GLM uses viewModel.zaiApiKey directly).
     // SEARCH-HELPER: Claude-Compatible Backends settings, Kimi API key entry, Custom backend key entry
@@ -154,7 +155,7 @@ struct CLIProvidersSettingsView: View {
                         .font(.title2)
                         .fontWeight(.semibold)
 
-                    Text("Primary way to add Agent Mode model support. Connect Claude Code, Codex, OpenCode, Cursor, or Devin to leverage your existing subscriptions — OpenCode can also proxy any API key.")
+                    Text("Primary way to add Agent Mode model support. Connect Claude Code, Codex, OpenCode, Cursor, Devin, or Muse Code to leverage your existing subscriptions — OpenCode can also proxy any API key.")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -186,6 +187,7 @@ struct CLIProvidersSettingsView: View {
                 piCard
                 antigravityCard
                 devinCard
+                museCodeCard
             }
             .padding(16)
         }

@@ -670,6 +670,7 @@ extension AgentModeViewModel {
         updateCursorModelPolling(startPolling: startCursorPolling)
         updateGrokBuildModelPolling(startPolling: startCursorPolling)
         updateAntigravityModelPolling(startPolling: startCursorPolling)
+        updateMuseCodeModelPolling(startPolling: startCursorPolling)
     }
 
     func updateCodexModelPolling() {
@@ -912,6 +913,18 @@ extension AgentModeViewModel {
     private func stopGrokBuildModelsSubscription() {
         grokBuildModelsSubscriptionTask?.cancel()
         grokBuildModelsSubscriptionTask = nil
+    }
+
+    private func updateMuseCodeModelPolling(startPolling: Bool = true) {
+        guard selectedAgent == .museCode else { museCodeModelsSubscriptionTask?.cancel()
+            museCodeModelsSubscriptionTask = nil
+            return
+        }
+        guard startPolling, AgentModelCatalog.isAgentAvailable(.museCode, availability: agentAvailabilityContext) else { return }
+        guard museCodeModelsSubscriptionTask == nil else { return }
+        museCodeModelsSubscriptionTask = makeACPModelsSubscription(for: .museCode) { workspacePath in
+            await MuseCodeACPModelPollingService.shared.subscribe(workspacePath: workspacePath)
+        }
     }
 
     private func updateAntigravityModelPolling(startPolling: Bool = true) {

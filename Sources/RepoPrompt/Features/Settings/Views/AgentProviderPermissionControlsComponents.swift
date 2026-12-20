@@ -89,7 +89,7 @@ struct AgentProviderPermissionLevelSection: View {
     private func permissionLevelLabel(for providerID: AgentProviderBindingID) -> String {
         switch providerID {
         case .codex, .claude: "Permission Level"
-        case .openCode, .antigravity: "ACP Session Mode"
+        case .openCode, .antigravity, .museCode: "ACP Session Mode"
         case .cursor: "ACP Auto-Approve"
         case .grokBuild: "Always-Approve Launch"
         case .pi: "Launch Tool Surface"
@@ -144,7 +144,7 @@ struct AgentProviderToolsRuntimeDisclosure: View {
         switch providerID {
         case .codex: binding.codexTools != nil
         case .claude: binding.claudeTools != nil
-        case .openCode, .cursor, .grokBuild, .pi, .antigravity, .devin: false
+        case .openCode, .cursor, .grokBuild, .pi, .antigravity, .devin, .museCode: false
         }
     }
 }
@@ -172,7 +172,7 @@ struct AgentProviderToolsRuntimeControls: View {
                         onApplyMutation: onApplyClaudeToolSettingMutation
                     )
                 }
-            case .openCode, .cursor, .grokBuild, .pi, .antigravity, .devin:
+            case .openCode, .cursor, .grokBuild, .pi, .antigravity, .devin, .museCode:
                 EmptyView()
             }
         }

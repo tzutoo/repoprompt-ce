@@ -1538,6 +1538,9 @@ private enum AppSettingsMCPRegistry {
         case .piAgent:
             // pi app-settings candidates arrive with the pi settings slice.
             nil
+        case .museCode:
+            // Muse has no RepoPrompt-managed API credential; sign-in is owned by `muse login`.
+            nil
         }
     }
 

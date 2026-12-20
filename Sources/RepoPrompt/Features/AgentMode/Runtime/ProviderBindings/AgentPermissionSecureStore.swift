@@ -16,6 +16,7 @@ enum AgentPermissionSecureDomain: String, CaseIterable, Hashable {
     case antigravity
     case devin
     case pi
+    case museCode
 
     var secureStorageAccount: SecureStorageAccount {
         switch self {
@@ -37,6 +38,8 @@ enum AgentPermissionSecureDomain: String, CaseIterable, Hashable {
             .agentPermissionDevinDocument
         case .pi:
             .agentPermissionPiDocument
+        case .museCode:
+            .agentPermissionMuseCodeDocument
         }
     }
 
@@ -406,6 +409,32 @@ struct SecureAntigravityPermissionDocument: Codable, Equatable {
     }
 }
 
+struct SecureMuseCodePermissionDocument: Codable, Equatable {
+    static let currentSchemaVersion = 1
+
+    var schemaVersion: Int
+    var updatedAt: Date
+    var permissionLevelRaw: String?
+
+    init(
+        schemaVersion: Int = currentSchemaVersion,
+        updatedAt: Date = Date(),
+        permissionLevelRaw: String? = MuseCodeAgentToolPreferences.PermissionLevel.onRequest.rawValue
+    ) {
+        self.schemaVersion = schemaVersion
+        self.updatedAt = updatedAt
+        self.permissionLevelRaw = permissionLevelRaw
+    }
+
+    static func failClosedDocument(now: Date = Date()) -> SecureMuseCodePermissionDocument {
+        SecureMuseCodePermissionDocument(updatedAt: now)
+    }
+
+    func permissionLevel() -> MuseCodeAgentToolPreferences.PermissionLevel {
+        MuseCodeAgentToolPreferences.PermissionLevel.from(rawValue: permissionLevelRaw)
+    }
+}
+
 /// Backend access, document caches, and diagnostics are serialized by lock.
 /// Presentation uses its own short lock, which is never held during backend access.
 final class AgentPermissionSecureStore: @unchecked Sendable {
@@ -427,6 +456,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
         var antigravity: SecureAntigravityPermissionDocument?
         var devin: SecureDevinPermissionDocument?
         var pi: SecurePiPermissionDocument?
+        var museCode: SecureMuseCodePermissionDocument?
 
         func contains(_ providerID: AgentProviderBindingID) -> Bool {
             switch providerID {
@@ -438,6 +468,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
             case .antigravity: antigravity != nil
             case .devin: devin != nil
             case .pi: pi != nil
+            case .museCode: museCode != nil
             }
         }
     }
@@ -451,6 +482,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
     private var antigravityCache: SecureAntigravityPermissionDocument?
     private var devinCache: SecureDevinPermissionDocument?
     private var piCache: SecurePiPermissionDocument?
+    private var museCodeCache: SecureMuseCodePermissionDocument?
     private var operationDepth = 0
     private let presentationLock = NSLock()
     private var presentedDocuments = Documents()
@@ -507,6 +539,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
             antigravityCache = nil
             devinCache = nil
             piCache = nil
+            museCodeCache = nil
         }
     }
 
@@ -551,6 +584,7 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
         case .antigravity: _ = loadAntigravityPermissionsLocked(deferred: &effects)
         case .devin: _ = loadDevinPermissionsLocked(deferred: &effects)
         case .pi: _ = loadPiPermissionsLocked(deferred: &effects)
+        case .museCode: _ = loadMuseCodePermissionsLocked(deferred: &effects)
         }
     }
 
@@ -613,6 +647,10 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
             var pi = SecurePiPermissionDocument.failClosedDocument(now: resetDate)
             _ = normalizePi(&pi)
             record(.pi, saveLocked(pi, domain: .pi, cache: &piCache, deferred: &effects, deleteOnFailure: true))
+
+            var museCode = SecureMuseCodePermissionDocument.failClosedDocument(now: resetDate)
+            _ = normalizeMuseCode(&museCode)
+            record(.museCode, saveLocked(museCode, domain: .museCode, cache: &museCodeCache, deferred: &effects, deleteOnFailure: true))
 
             return AgentPermissionStorageResetResult(
                 succeededDomains: succeededDomains,
@@ -682,6 +720,12 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
     func piPermissions() -> SecurePiPermissionDocument {
         withLockAndDeferredSideEffects { effects in
             loadPiPermissionsLocked(deferred: &effects)
+        }
+    }
+
+    func museCodePermissions() -> SecureMuseCodePermissionDocument {
+        withLockAndDeferredSideEffects { effects in
+            loadMuseCodePermissionsLocked(deferred: &effects)
         }
     }
 
@@ -844,6 +888,24 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
         }
     }
 
+    @discardableResult
+    func updateMuseCodePermissions(_ mutation: (inout SecureMuseCodePermissionDocument) -> Void) -> Bool {
+        withLockAndDeferredSideEffects { effects in
+            var document = loadMuseCodePermissionsLocked(deferred: &effects)
+            mutation(&document)
+            normalizeMuseCode(&document)
+            document.updatedAt = now()
+            return saveLocked(document, domain: .museCode, cache: &museCodeCache, deferred: &effects)
+        }
+    }
+
+    @discardableResult
+    func setMuseCodePermissionLevel(_ level: MuseCodeAgentToolPreferences.PermissionLevel) -> Bool {
+        updateMuseCodePermissions { document in
+            document.permissionLevelRaw = level.rawValue
+        }
+    }
+
     // MARK: - Locked loads
 
     private func loadSubagentPermissionsLocked(deferred effects: inout DeferredSideEffects) -> SecureSubagentPermissionDocument {
@@ -923,6 +985,16 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
             cache: &antigravityCache,
             failClosedDocument: SecureAntigravityPermissionDocument.failClosedDocument(now: now()),
             normalize: normalizeAntigravity,
+            deferred: &effects
+        )
+    }
+
+    private func loadMuseCodePermissionsLocked(deferred effects: inout DeferredSideEffects) -> SecureMuseCodePermissionDocument {
+        loadLocked(
+            domain: .museCode,
+            cache: &museCodeCache,
+            failClosedDocument: SecureMuseCodePermissionDocument.failClosedDocument(now: now()),
+            normalize: normalizeMuseCode,
             deferred: &effects
         )
     }
@@ -1284,6 +1356,21 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
     }
 
     @discardableResult
+    private func normalizeMuseCode(_ document: inout SecureMuseCodePermissionDocument) -> Bool {
+        var changed = false
+        if document.schemaVersion != SecureMuseCodePermissionDocument.currentSchemaVersion {
+            document.schemaVersion = SecureMuseCodePermissionDocument.currentSchemaVersion
+            changed = true
+        }
+        let level = MuseCodeAgentToolPreferences.PermissionLevel.from(rawValue: document.permissionLevelRaw)
+        if document.permissionLevelRaw != level.rawValue {
+            document.permissionLevelRaw = level.rawValue
+            changed = true
+        }
+        return changed
+    }
+
+    @discardableResult
     private func normalizeDevin(_ document: inout SecureDevinPermissionDocument) -> Bool {
         var changed = false
         if document.schemaVersion != SecureDevinPermissionDocument.currentSchemaVersion {
@@ -1318,6 +1405,8 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
             SecureAntigravityPermissionDocument.currentSchemaVersion
         case _ as SecureDevinPermissionDocument:
             SecureDevinPermissionDocument.currentSchemaVersion
+        case _ as SecureMuseCodePermissionDocument:
+            SecureMuseCodePermissionDocument.currentSchemaVersion
         default:
             1
         }
@@ -1340,6 +1429,8 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
         case let value as SecureAntigravityPermissionDocument:
             value.schemaVersion
         case let value as SecureDevinPermissionDocument:
+            value.schemaVersion
+        case let value as SecureMuseCodePermissionDocument:
             value.schemaVersion
         default:
             1
@@ -1366,6 +1457,8 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
             SecureDevinPermissionDocument.failClosedDocument(now: now())
         case .pi:
             SecurePiPermissionDocument.failClosedDocument(now: now())
+        case .museCode:
+            SecureMuseCodePermissionDocument.failClosedDocument(now: now())
         }
     }
 
@@ -1498,7 +1591,8 @@ final class AgentPermissionSecureStore: @unchecked Sendable {
                 grokBuild: grokBuildCache,
                 antigravity: antigravityCache,
                 devin: devinCache,
-                pi: piCache
+                pi: piCache,
+                museCode: museCodeCache
             )
             let presentationChanged = presentationLock.withLock {
                 if let providerID {

@@ -713,6 +713,45 @@ extension APISettingsViewModel {
         await updateAvailableModels()
     }
 
+    func testMuseCodeConnection() async {
+        guard !isTestingMuseCode else { return }
+        setIsTestingMuseCode(true)
+        defer { setIsTestingMuseCode(false) }
+        await refreshDirectCLIProviderConnectionState()
+        guard !Task.isCancelled, !hasPreparedForWindowClose else { return }
+        guard isMuseCodeInstalled else {
+            setMuseCodeError("Install Muse Code (`muse`), then run `muse login` in Terminal.")
+            return
+        }
+        setMuseCodeError(nil)
+        let outcome = await MuseCodeACPModelPollingService.shared.refreshNow(workspacePath: nil)
+        guard !Task.isCancelled, !hasPreparedForWindowClose else { return }
+        switch outcome {
+        case .cancelled:
+            return
+        case .connected:
+            startMuseCodeModelsSubscriptionIfNeeded()
+        case .noModels, .signInRequired, .failed:
+            setMuseCodeError(outcome.connectionError)
+        }
+        await updateAvailableModels()
+    }
+
+    func startMuseCodeModelsSubscriptionIfNeeded() {
+        // Poll only after the user connects or opens an Agent Mode session.
+        guard isMuseCodeInstalled, museCodeModelsTask == nil else { return }
+        museCodeModelsTask = Task { [weak self] in
+            let snapshots = await MuseCodeACPModelPollingService.shared.subscribe(workspacePath: nil)
+            for await snapshot in snapshots {
+                guard let self, !Task.isCancelled, !hasPreparedForWindowClose else { return }
+                if snapshot.isLiveDiscovery {
+                    setMuseCodeError(nil)
+                }
+                await updateAvailableModels()
+            }
+        }
+    }
+
     func startAntigravityModelsSubscriptionIfNeeded() {
         // The managed legacy runtime can launch OAuth in a browser. Poll it only after
         // the user connects or opens an Agent Mode session.

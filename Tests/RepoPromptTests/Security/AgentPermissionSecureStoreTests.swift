@@ -433,6 +433,64 @@ final class AgentPermissionSecureStoreTests: XCTestCase {
         XCTAssertEqual(saved.permissionLevel(), .yolo)
     }
 
+    func testMuseCodeSecurePreferencesRoundTripAndFailClosed() throws {
+        let secureStrings = FakeSecurePlainStringStore()
+        let notificationCenter = NotificationCenter()
+        let store = makeStore(secureStrings: secureStrings, notificationCenter: notificationCenter)
+
+        XCTAssertEqual(store.museCodePermissions().permissionLevel(), .onRequest)
+
+        let changed = expectation(
+            forNotification: .agentPermissionSecureStoreDidChange,
+            object: store,
+            notificationCenter: notificationCenter
+        ) { notification in
+            XCTAssertEqual(
+                notification.userInfo?[AgentPermissionSecureStoreNotificationKey.domain] as? String,
+                AgentPermissionSecureDomain.museCode.rawValue
+            )
+            return true
+        }
+
+        MuseCodeAgentToolPreferences.setPermissionLevel(.allowAll, defaults: .standard, secureStore: store)
+        wait(for: [changed], timeout: 1)
+
+        XCTAssertEqual(store.museCodePermissions().permissionLevel(), .allowAll)
+        // Regression: the presented snapshot must publish the Muse document, or
+        // settings bindings stay in "Loading provider permissions…" forever.
+        XCTAssertTrue(store.presentationDocuments(for: .museCode).contains(.museCode))
+        let saved = try decode(
+            SecureMuseCodePermissionDocument.self,
+            from: secureStrings.plainValues[AgentPermissionSecureDomain.museCode.storageKey]
+        )
+        XCTAssertEqual(saved.permissionLevel(), .allowAll)
+    }
+
+    func testMalformedMuseCodeDocumentFailsClosed() {
+        let secureStrings = FakeSecurePlainStringStore()
+        secureStrings.plainValues[AgentPermissionSecureDomain.museCode.storageKey] = "{not-json"
+        let store = makeStore(secureStrings: secureStrings)
+
+        XCTAssertEqual(store.museCodePermissions().permissionLevel(), .onRequest)
+        XCTAssertEqual(store.diagnostic(for: .museCode)?.kind, .decodeFailed)
+        XCTAssertTrue(secureStrings.savedPlainValues.isEmpty)
+    }
+
+    func testResetIncludesMuseCodeAndPersistsSafeDefault() {
+        let secureStrings = FakeSecurePlainStringStore()
+        let store = makeStore(secureStrings: secureStrings)
+        XCTAssertTrue(store.setMuseCodePermissionLevel(.allowAll))
+
+        let result = store.resetAgentPermissionsToSafeDefaults()
+
+        XCTAssertTrue(result.succeeded)
+        XCTAssertTrue(result.succeededDomains.contains(.museCode))
+        XCTAssertEqual(store.museCodePermissions().permissionLevel(), .onRequest)
+
+        let restartedStore = makeStore(secureStrings: secureStrings)
+        XCTAssertEqual(restartedStore.museCodePermissions().permissionLevel(), .onRequest)
+    }
+
     func testMalformedAntigravityDocumentFailsClosed() {
         let secureStrings = FakeSecurePlainStringStore()
         secureStrings.plainValues[AgentPermissionSecureDomain.antigravity.storageKey] = "{not-json"
