@@ -1,8 +1,15 @@
 #include "RepoPromptTestSandboxPreflight.h"
 
 #include <stdio.h>
-#include <sysexits.h>
-#include <unistd.h>
+#ifndef _WIN32
+    #include <sysexits.h>
+    #include <unistd.h>
+#else
+    #include <stdlib.h>
+#endif
+#ifndef EX_CONFIG
+    #define EX_CONFIG 78
+#endif
 
 #if !defined(__APPLE__)
     #include <stdlib.h>
@@ -42,11 +49,20 @@ bool rp_test_sandbox_preflight_passed(void) {
 }
 
 // Discovery also loads the bundle and can run code before XCTest setUp.
-__attribute__((constructor))
-static void rp_test_sandbox_preflight(void) {
+#if defined(_WIN32)
+    #define RP_TEST_CONSTRUCTOR_FN
+#else
+    #define RP_TEST_CONSTRUCTOR_FN __attribute__((constructor))
+#endif
+RP_TEST_CONSTRUCTOR_FN static void rp_test_sandbox_preflight(void) {
     if (!rp_test_install_defaults()) {
         fputs("RepoPromptTests refused to start: cannot isolate standard preferences.\n", stderr);
         _exit(EX_CONFIG);
     }
     gPreflightPassed = true;
 }
+
+#if defined(_WIN32)
+    #pragma section(".CRT$XCU", read)
+    __declspec(allocate(".CRT$XCU")) static void (*rp_test_preflight_ctor)(void) = rp_test_sandbox_preflight;
+#endif
