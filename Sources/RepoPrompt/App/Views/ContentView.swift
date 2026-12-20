@@ -5,7 +5,6 @@ import SwiftUI
 
 struct ContentView: View {
     @StateObject private var viewModel: ContentViewModel
-    @StateObject private var workspaceApprovalManager = WorkspaceApprovalManager.shared
 
     @State private var showWorkspaceSetup = false
 
@@ -30,8 +29,8 @@ struct ContentView: View {
     var body: some View {
         ContentRootShellView(
             viewModel: viewModel,
-            workspaceApprovalManager: workspaceApprovalManager,
-            showWorkspaceSwitchOverlay: $showWorkspaceSwitchOverlay
+            showWorkspaceSwitchOverlay: $showWorkspaceSwitchOverlay,
+            onWorkspaceApproval: closeAllSheets
         )
         .toolbar {
             ContentViewToolbarContent(
@@ -47,19 +46,23 @@ struct ContentView: View {
             // Evaluate initial route (workspace entry vs main) and auto-onboarding
             viewModel.evaluateInitialRouteIfNeeded()
 
-            // Initialize recommendation wizard view model
+            // Defer recommendation wizard initialization past the initial frame so
+            // provider status evaluation does not compete with first-window presentation.
             if recommendationWizardViewModel == nil {
-                let engine = AutoRecommendationEngine(
-                    settingsStore: GlobalSettingsStore.shared,
-                    profileSettingsManager: GlobalSettingsStore.shared,
-                    apiSettingsViewModel: viewModel.apiSettingsViewModel
-                )
-                recommendationWizardViewModel = RecommendationWizardViewModel(
-                    engine: engine,
-                    settingsStore: GlobalSettingsStore.shared,
-                    workspaceManager: viewModel.workspaceManager,
-                    windowID: viewModel.state.windowID
-                )
+                Task { @MainActor in
+                    guard !viewModel.state.isClosing, recommendationWizardViewModel == nil else { return }
+                    let engine = AutoRecommendationEngine(
+                        settingsStore: GlobalSettingsStore.shared,
+                        profileSettingsManager: GlobalSettingsStore.shared,
+                        apiSettingsViewModel: viewModel.apiSettingsViewModel
+                    )
+                    recommendationWizardViewModel = RecommendationWizardViewModel(
+                        engine: engine,
+                        settingsStore: GlobalSettingsStore.shared,
+                        workspaceManager: viewModel.workspaceManager,
+                        windowID: viewModel.state.windowID
+                    )
+                }
             }
         }
         .onReceive(
@@ -85,7 +88,11 @@ struct ContentView: View {
             onShowWizard: { viewModel.presentSetupGuide() },
             onShowMCPPopover: { showMCPServerPopover = true },
             onShowCreatePresetSheet: { showCreatePresetSheet = true },
-            onShowMCPStatusSheet: { showMCPStatusSheet = true },
+            onShowMCPStatusSheet: {
+                if !viewModel.isMCPApprovalPresentedHere {
+                    showMCPStatusSheet = true
+                }
+            },
             onShowRecommendationWizard: {
                 recommendationWizardViewModel?.refresh(navigation: .resetToIntro)
                 showRecommendationsPopover = true
@@ -93,32 +100,16 @@ struct ContentView: View {
             onAppWillRestartForUpdate: { closeAllSheets() }
         ))
         // Close all sheets when a connection approval request comes in
-        .onChange(of: viewModel.state.mcpServer.isApprovalOverlayVisible) { _, isVisible in
+        .onChange(of: viewModel.isMCPApprovalPresentedHere, initial: true) { _, isVisible in
             if isVisible {
-                closeAllSheets()
-            }
-        }
-        // Close all sheets when a workspace approval request comes in for this window
-        .onChange(of: isWorkspaceApprovalPresentedHere) { _, isPresented in
-            if isPresented {
                 closeAllSheets()
             }
         }
         .environmentObject(viewModel.workspaceManager)
     }
 
-    /// Mirrors the shell's presentation scope so an approval targeted at another
-    /// window does not dismiss this window's sheets.
-    private var isWorkspaceApprovalPresentedHere: Bool {
-        workspaceApprovalManager.isApprovalOverlayVisible
-            && workspaceApprovalManager.pendingRequest != nil
-            && WorkspaceApprovalPresentationPolicy.shouldPresent(
-                targetWindowID: workspaceApprovalManager.presentedTargetWindowID,
-                inWindowID: viewModel.state.windowID
-            )
-    }
-
     private func closeAllSheets() {
+        guard showWorkspaceSetup || showCreatePresetSheet || showMCPStatusSheet else { return }
         withAnimation {
             showWorkspaceSetup = false
             showCreatePresetSheet = false

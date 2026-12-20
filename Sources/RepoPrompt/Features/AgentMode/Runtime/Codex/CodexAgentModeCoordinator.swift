@@ -164,7 +164,7 @@ final class CodexAgentModeCoordinator: AgentRunInteractionStateObserving {
     private(set) var attachmentRuntime: AgentSessionAttachmentRuntime?
     private(set) var mcpRuntime: AgentSessionMCPRuntime?
     private(set) var terminalCommitBarrier: AgentRunTerminalCommitBarrier?
-    private(set) var terminalSessionBinder: (@MainActor (AgentTabSession) -> AgentRunTerminalSessionBinding)?
+    private(set) var terminalSessionBinder: (@MainActor (AgentTabSession) -> any AgentRunTerminalSessionBinding)?
     #if DEBUG
         var testWorkspaceResolutionFailurePublicationGate: (@Sendable () async -> Void)?
     #endif
@@ -213,6 +213,7 @@ final class CodexAgentModeCoordinator: AgentRunInteractionStateObserving {
     var codexRecoveryAttemptKeys: Set<CodexRecoveryAttemptKey> = []
     var codexActiveReattachAttemptKeys: Set<CodexRecoveryAttemptKey> = []
     var codexReattachReconciliationsByTabID: [UUID: CodexReattachReconciliation] = [:]
+    var earlyCompletionsByDispatchOwner: [UUID: EarlyCompletion] = [:]
     var codexAuthRecoveryAttemptedRunIDs: Set<UUID> = []
     var pendingCodexThreadNameSyncByTabID: [UUID: PendingCodexThreadNameSync] = [:]
     var codexThreadNameSyncTaskByTabID: [UUID: (generation: UUID, task: Task<Void, Never>)] = [:]
@@ -388,7 +389,7 @@ final class CodexAgentModeCoordinator: AgentRunInteractionStateObserving {
 
     func installTerminalCommitBarrier(
         _ barrier: AgentRunTerminalCommitBarrier,
-        terminalSessionBinder: @escaping @MainActor (AgentTabSession) -> AgentRunTerminalSessionBinding
+        terminalSessionBinder: @escaping @MainActor (AgentTabSession) -> any AgentRunTerminalSessionBinding
     ) {
         terminalCommitBarrier = barrier
         self.terminalSessionBinder = terminalSessionBinder

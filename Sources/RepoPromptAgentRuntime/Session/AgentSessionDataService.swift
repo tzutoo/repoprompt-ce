@@ -38,10 +38,10 @@ package actor AgentSessionDataService {
 
     private nonisolated let restorePerfRecorderSlot = WorkspaceRestorePerfRecorderBox()
     private nonisolated let perfRecorderSlot = AgentModePerfRecorderBox()
-    private let runtimeHooksOverride: AgentSessionDataServiceRuntimeHooks?
+    private let runtimeDelegateOverride: (any AgentSessionDataServiceRuntimeDelegate)?
 
-    var resolvedRuntimeHooks: AgentSessionDataServiceRuntimeHooks {
-        runtimeHooksOverride ?? AgentSessionDataServiceRuntimeHooks.current
+    var resolvedRuntimeDelegate: any AgentSessionDataServiceRuntimeDelegate {
+        runtimeDelegateOverride ?? AgentSessionDataServiceRuntimeRegistry.current
     }
 
     package nonisolated func installPerfRecorder(_ recorder: any AgentModePerfRecording) {
@@ -83,15 +83,16 @@ package actor AgentSessionDataService {
 
     var metadataIndexUpdateTasksByFolder: [URL: MetadataIndexUpdateTask] = [:]
     var metadataIndexCacheByFolder: [URL: AgentSessionMetadataIndex] = [:]
+    var metadataLocationsByFolder: [URL: WorkspaceSessionLocation] = [:]
 
     /// A nil delay retains synchronous index publication for standalone service consumers.
     /// App composition supplies the bounded coalescing window; tests can gate that same path.
     package init(
         metadataIndexUpdateDelay: (@Sendable () async throws -> Void)? = nil,
-        runtimeHooks: AgentSessionDataServiceRuntimeHooks? = nil
+        runtimeDelegate: (any AgentSessionDataServiceRuntimeDelegate)? = nil
     ) {
         self.metadataIndexUpdateDelay = metadataIndexUpdateDelay
-        runtimeHooksOverride = runtimeHooks
+        runtimeDelegateOverride = runtimeDelegate
     }
 
     struct MetadataPublication {
@@ -176,6 +177,9 @@ package actor AgentSessionDataService {
             throw StrictSaveError.accountBindingNotWritable
         }
         if durability == .requireOwnCommit { try Task.checkCancellation() }
+        let location = WorkspaceSessionLocation(workspace, root: workspaceRootURL())
+        guard session.workspaceID == nil || session.workspaceID == workspace.id else { throw WorkspaceSessionLocation.Failure.unavailable }
+        try location.validateAgent(session.id)
         let agentSessionsFolder = try ensureAgentSessionsFolder(for: workspace)
 
         let filename = "AgentSession-\(session.id.uuidString).json"
@@ -199,6 +203,7 @@ package actor AgentSessionDataService {
             fileURL: fileURL,
             folder: agentSessionsFolder,
             isLoadRepair: false,
+            location: location,
             durability: durability
         )
         if durability == .requireOwnCommit { try Task.checkCancellation() }
@@ -233,16 +238,28 @@ package actor AgentSessionDataService {
 
     /// Point read for explicit removal classification, using the same qualified sidecar location.
     package func readSavedConversation(id: UUID, for workspace: some AgentSessionWorkspaceTarget) throws -> AgentSession? {
-        try readSavedConversation(id: id, workspaceID: workspace.id, directory: resolvedWorkspaceFolderURL(for: workspace))
+        try savedConversationRecord(id: id, for: workspace)?.session
     }
 
-    /// Recheck the bound file in an already-qualified workspace directory. Existing entries
-    /// and other lookup errors cannot establish absence.
-    package nonisolated func confirmsMissingSavedConversation(id: UUID, directory: URL) -> Bool {
-        guard directory.isFileURL else { return false }
-        let folder = directory.appendingPathComponent("AgentSessions", isDirectory: true).standardizedFileURL
+    private func savedConversationRecord(id: UUID, for workspace: some AgentSessionWorkspaceTarget) throws -> (session: AgentSession, fileURL: URL)? {
+        let location = WorkspaceSessionLocation(workspace, root: workspaceRootURL())
+        try location.validateAgent(id)
+        return try savedConversationRecord(id: id, workspaceID: workspace.id, directory: location.directory)
+    }
+
+    /// Export the same cold transcript as hydration, without running any repair or metadata writes.
+    package func readSavedConversationProjection(id: UUID, for workspace: some AgentSessionWorkspaceTarget) throws -> AgentSession? {
+        guard let record = try savedConversationRecord(id: id, for: workspace) else { return nil }
+        return normalizedRuntimeSession(record.session, fileURL: record.fileURL)
+    }
+
+    /// Recheck both the registered file and any newly appeared historical conflict at removal.
+    package nonisolated func confirmsMissingSavedConversation(id: UUID, location: WorkspaceSessionLocation) -> Bool {
+        guard location.directory.isFileURL else { return false }
+        let folder = location.directory.appendingPathComponent("AgentSessions", isDirectory: true).standardizedFileURL
         let fileURL = folder.appendingPathComponent(agentSessionFilename(for: id))
         do {
+            try location.validateAgent(id)
             try AppProfileLocations.current.validateMetadataFile(fileURL)
         } catch {
             return false
@@ -256,6 +273,10 @@ package actor AgentSessionDataService {
     /// Read-only history presentation. Unlike runtime restoration this must not repair the
     /// payload/index, reconcile worktrees, allocate a writer, or create missing storage.
     package func readSavedConversation(id: UUID, workspaceID: UUID, directory: URL) throws -> AgentSession? {
+        try savedConversationRecord(id: id, workspaceID: workspaceID, directory: directory)?.session
+    }
+
+    private func savedConversationRecord(id: UUID, workspaceID: UUID, directory: URL) throws -> (session: AgentSession, fileURL: URL)? {
         try Task.checkCancellation()
         let folder = directory.appendingPathComponent("AgentSessions")
         let fileURL = folder.appendingPathComponent(agentSessionFilename(for: id)).standardizedFileURL
@@ -270,14 +291,22 @@ package actor AgentSessionDataService {
             throw AgentSessionDataError.invalidFilename(fileURL.lastPathComponent)
         }
         try Task.checkCancellation()
-        return session
+        return (session, fileURL)
     }
 
     /// Load an AgentSession from disk.
     package func loadAgentSession(from fileURL: URL) async throws -> AgentSession {
+        try await loadAgentSession(from: fileURL, location: nil)
+    }
+
+    private func loadAgentSession(from fileURL: URL, location: WorkspaceSessionLocation?) async throws -> AgentSession {
         let data = try validatedSessionData(from: fileURL)
         do {
             let session = try decoder.decode(AgentSession.self, from: data)
+            if let location {
+                guard session.workspaceID == nil || session.workspaceID == location.workspaceID,
+                      agentSessionFilename(for: session.id) == fileURL.lastPathComponent else { throw WorkspaceSessionLocation.Failure.unavailable }
+            }
             // Keep managed and unsupported envelopes byte-preserved while the adapter is dark.
             if session.subscriptionAccountBinding.blocksProviderOperations {
                 return normalizeLoadedSession(session, fileURL: fileURL).runtimeSession
@@ -301,6 +330,7 @@ package actor AgentSessionDataService {
                     trustedCanonicalItemCount: runtimeSession.itemCount
                 )
             }
+            try location?.validateAgent(session.id)
             if let persistedSession = persistedSessionToRewrite {
                 let encoded = try encoder.encode(persistedSession)
                 try await persistSessionAndMetadata(
@@ -308,11 +338,14 @@ package actor AgentSessionDataService {
                     encodedData: encoded,
                     fileURL: fileURL,
                     folder: fileURL.deletingLastPathComponent(),
-                    isLoadRepair: true
+                    isLoadRepair: true,
+                    location: location,
+                    repairSource: data
                 )
             } else {
-                try await persistLoadedMetadataIfIndexPresent(runtimeSession, fileURL: fileURL, observedData: data)
+                try await persistLoadedMetadataIfIndexPresent(runtimeSession, fileURL: fileURL, observedData: data, location: location)
             }
+            try location?.validateAgent(session.id)
             return runtimeSession
         } catch {
             throw AgentSessionDataError.loadFailed(error)
@@ -521,24 +554,14 @@ package actor AgentSessionDataService {
         reference: String,
         for workspace: some AgentSessionWorkspaceTarget
     ) async throws -> UUID? {
-        let trimmed = reference.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        guard let uuid = UUID(uuidString: trimmed) else { return nil }
-        return try await loadAgentSession(id: uuid, for: workspace) != nil ? uuid : nil
-    }
-
-    package func loadAgentSession(
-        reference: String,
-        for workspace: some AgentSessionWorkspaceTarget
-    ) async throws -> AgentSession? {
-        guard let sessionID = try await resolveAgentSessionID(reference: reference, for: workspace) else {
-            return nil
-        }
-        return try await loadAgentSession(id: sessionID, for: workspace)
+        guard let id = UUID(uuidString: reference.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        return try readSavedConversation(id: id, for: workspace)?.id
     }
 
     /// Load an agent session by ID without scanning the session directory.
     package func loadAgentSession(id: UUID, for workspace: some AgentSessionWorkspaceTarget) async throws -> AgentSession? {
+        let location = WorkspaceSessionLocation(workspace, root: workspaceRootURL())
+        try location.validateAgent(id)
         guard let agentSessionsFolder = try existingAgentSessionsFolder(for: workspace) else { return nil }
         let filename = "AgentSession-\(id.uuidString).json"
         let fileURL = agentSessionsFolder.appendingPathComponent(filename)
@@ -547,7 +570,7 @@ package actor AgentSessionDataService {
             return nil
         }
 
-        return try await loadAgentSession(from: fileURL)
+        return try await loadAgentSession(from: fileURL, location: location)
     }
 
     // Delete a particular agent session file.
@@ -676,8 +699,11 @@ package actor AgentSessionDataService {
 
     /// Reads and deletion of an absent history must not create folders or an empty index.
     package func existingAgentSessionsFolder(for workspace: some AgentSessionWorkspaceTarget) throws -> URL? {
+        let location = WorkspaceSessionLocation(workspace, root: workspaceRootURL())
+        try location.validate(folder: "AgentSessions")
         let folder = resolvedWorkspaceFolderURL(for: workspace).appendingPathComponent("AgentSessions")
         try AppProfileLocations.current.validateMetadataFile(folder)
+        bindMetadataLocation(location, folder: folder)
         return FileManager.default.fileExists(atPath: folder.path) ? folder : nil
     }
 
@@ -711,6 +737,7 @@ package actor AgentSessionDataService {
 
     /// Return the main folder for the workspace.
     package func workspaceFolderURL(for workspace: some AgentSessionWorkspaceTarget) throws -> URL {
+        try WorkspaceSessionLocation(workspace, root: workspaceRootURL()).validate(folder: "AgentSessions")
         let workspaceDir = resolvedWorkspaceFolderURL(for: workspace)
         try AppProfileLocations.current.validateMetadataFile(workspaceDir)
         if !FileManager.default.fileExists(atPath: workspaceDir.path) {

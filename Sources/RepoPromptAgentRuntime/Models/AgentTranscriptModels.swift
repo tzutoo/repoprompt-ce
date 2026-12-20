@@ -106,6 +106,11 @@ public struct AgentTranscriptActivity: Codable, Identifiable, Sendable, Equatabl
     public var userInputOrigin: AgentUserInputOrigin?
     public var delegationDecisionBatch: AgentDelegationDecisionBatch?
     public var crossSessionAttribution: AgentCrossSessionAttribution?
+    public var externalInputMetadata: AgentExternalInputMetadata?
+    public var hasNonLocalProvenance: Bool {
+        crossSessionAttribution != nil || externalInputMetadata != nil
+    }
+
     /// Local-display lane labels for an accepted `.system` lane-update row.
     ///
     /// Carried for the same reason as `crossSessionAttribution`: this is the carrier every retained
@@ -139,6 +144,7 @@ public struct AgentTranscriptActivity: Codable, Identifiable, Sendable, Equatabl
         userInputOrigin: AgentUserInputOrigin? = nil,
         delegationDecisionBatch: AgentDelegationDecisionBatch? = nil,
         crossSessionAttribution: AgentCrossSessionAttribution? = nil,
+        externalInputMetadata: AgentExternalInputMetadata? = nil,
         laneUpdateDisplayAttribution: AgentLaneUpdateDisplayAttribution? = nil,
         recoveryDiagnostic: AgentTranscriptRecoveryDiagnostic? = nil,
         quietCheckInWakeID: UUID? = nil
@@ -162,6 +168,7 @@ public struct AgentTranscriptActivity: Codable, Identifiable, Sendable, Equatabl
         self.userInputOrigin = userInputOrigin
         self.delegationDecisionBatch = delegationDecisionBatch
         self.crossSessionAttribution = crossSessionAttribution
+        self.externalInputMetadata = externalInputMetadata
         self.laneUpdateDisplayAttribution = laneUpdateDisplayAttribution?.validated
         self.recoveryDiagnostic = recoveryDiagnostic
         self.quietCheckInWakeID = quietCheckInWakeID
@@ -187,6 +194,7 @@ public struct AgentTranscriptActivity: Codable, Identifiable, Sendable, Equatabl
         userInputOrigin = item.userInputOrigin
         delegationDecisionBatch = item.delegationDecisionBatch
         crossSessionAttribution = item.crossSessionAttribution
+        externalInputMetadata = item.externalInputMetadata
         laneUpdateDisplayAttribution = item.laneUpdateDisplayAttribution?.validated
         recoveryDiagnostic = item.recoveryDiagnostic
         quietCheckInWakeID = item.quietCheckInWakeID
@@ -217,6 +225,7 @@ public struct AgentTranscriptActivity: Codable, Identifiable, Sendable, Equatabl
             userInputOrigin: userInputOrigin,
             delegationDecisionBatch: delegationDecisionBatch,
             crossSessionAttribution: crossSessionAttribution,
+            externalInputMetadata: externalInputMetadata,
             // Synthesized decoding cannot reject a malformed nested value without failing the whole
             // activity, so the drop happens here instead.
             laneUpdateDisplayAttribution: laneUpdateDisplayAttribution?.validated,
@@ -228,7 +237,7 @@ public struct AgentTranscriptActivity: Codable, Identifiable, Sendable, Equatabl
     private enum CodingKeys: String, CodingKey {
         case id, timestamp, sequenceIndex, role, itemKind, text, attachments, taggedFileAttachments
         case workflow, codexGoalMode, isLocalControlPlaneEcho, isStreaming, toolExecution, reasoning
-        case isSubstantiveAssistant, sealsAssistantBoundary, userInputOrigin, delegationDecisionBatch, crossSessionAttribution
+        case isSubstantiveAssistant, sealsAssistantBoundary, userInputOrigin, delegationDecisionBatch, crossSessionAttribution, externalInputMetadata
         case laneUpdateDisplayAttribution, recoveryDiagnostic, quietCheckInWakeID
     }
 
@@ -253,6 +262,7 @@ public struct AgentTranscriptActivity: Codable, Identifiable, Sendable, Equatabl
         userInputOrigin = AgentUserInputOrigin(rawValue: (try? c.decode(String.self, forKey: .userInputOrigin)) ?? "")
         delegationDecisionBatch = try? c.decodeIfPresent(AgentDelegationDecisionBatch.self, forKey: .delegationDecisionBatch)
         crossSessionAttribution = try c.decodeIfPresent(AgentCrossSessionAttribution.self, forKey: .crossSessionAttribution)
+        externalInputMetadata = AgentExternalInputMetadata.decode(from: c, forKey: .externalInputMetadata)
         laneUpdateDisplayAttribution = try c.decodeIfPresent(AgentLaneUpdateDisplayAttribution.self, forKey: .laneUpdateDisplayAttribution)?.validated
         recoveryDiagnostic = try c.decodeIfPresent(AgentTranscriptRecoveryDiagnostic.self, forKey: .recoveryDiagnostic)
         quietCheckInWakeID = try? c.decodeIfPresent(UUID.self, forKey: .quietCheckInWakeID)
@@ -327,6 +337,10 @@ public struct AgentTranscriptRequestAnchor: Codable, Identifiable, Sendable, Equ
     public var userInputOrigin: AgentUserInputOrigin?
     public var delegationDecisionBatch: AgentDelegationDecisionBatch?
     public var crossSessionAttribution: AgentCrossSessionAttribution?
+    public var externalInputMetadata: AgentExternalInputMetadata?
+    public var hasNonLocalProvenance: Bool {
+        crossSessionAttribution != nil || externalInputMetadata != nil
+    }
 
     public init(from item: AgentChatItem) {
         id = item.id
@@ -341,6 +355,7 @@ public struct AgentTranscriptRequestAnchor: Codable, Identifiable, Sendable, Equ
         userInputOrigin = item.userInputOrigin
         delegationDecisionBatch = item.delegationDecisionBatch
         crossSessionAttribution = item.crossSessionAttribution
+        externalInputMetadata = item.externalInputMetadata
     }
 
     public func toItem() -> AgentChatItem {
@@ -357,7 +372,8 @@ public struct AgentTranscriptRequestAnchor: Codable, Identifiable, Sendable, Equ
             isLocalControlPlaneEcho: isLocalControlPlaneEcho ?? false,
             userInputOrigin: userInputOrigin,
             delegationDecisionBatch: delegationDecisionBatch,
-            crossSessionAttribution: crossSessionAttribution
+            crossSessionAttribution: crossSessionAttribution,
+            externalInputMetadata: externalInputMetadata
         )
     }
 }
@@ -365,7 +381,7 @@ public struct AgentTranscriptRequestAnchor: Codable, Identifiable, Sendable, Equ
 extension AgentTranscriptRequestAnchor {
     private enum CodingKeys: String, CodingKey {
         case id, timestamp, sequenceIndex, text, attachments, taggedFileAttachments
-        case workflow, codexGoalMode, isLocalControlPlaneEcho, userInputOrigin, delegationDecisionBatch, crossSessionAttribution
+        case workflow, codexGoalMode, isLocalControlPlaneEcho, userInputOrigin, delegationDecisionBatch, crossSessionAttribution, externalInputMetadata
     }
 
     public init(from decoder: Decoder) throws {
@@ -382,6 +398,7 @@ extension AgentTranscriptRequestAnchor {
         userInputOrigin = AgentUserInputOrigin(rawValue: (try? c.decode(String.self, forKey: .userInputOrigin)) ?? "")
         delegationDecisionBatch = try? c.decodeIfPresent(AgentDelegationDecisionBatch.self, forKey: .delegationDecisionBatch)
         crossSessionAttribution = try c.decodeIfPresent(AgentCrossSessionAttribution.self, forKey: .crossSessionAttribution)
+        externalInputMetadata = AgentExternalInputMetadata.decode(from: c, forKey: .externalInputMetadata)
     }
 }
 
@@ -933,7 +950,7 @@ package struct DetachedViewportAuthority: Equatable {
     package let anchor: AgentTranscriptAnchor?
     package let sequenceIndex: Int?
     package let blockID: String?
-    package let viewportMinY: CGFloat?
+    package let viewportMinY: Double?
 
     package var family: AgentDetachedAuthorityFamily? {
         agentDetachedAuthorityFamily(for: anchor)
@@ -969,7 +986,7 @@ package struct DetachedViewportAuthority: Equatable {
         anchor: AgentTranscriptAnchor?,
         sequenceIndex: Int?,
         blockID: String?,
-        viewportMinY: CGFloat?
+        viewportMinY: Double?
     ) {
         self.targetID = targetID
         self.anchor = anchor
@@ -997,15 +1014,15 @@ package func preferredDetachedPersistenceAuthority(
 package struct AgentDetachedRebaseDecisionContext {
     package let storedFamily: AgentDetachedAuthorityFamily?
     package let liveFamily: AgentDetachedAuthorityFamily?
-    package let deltaY: CGFloat?
-    package let viewportHeight: CGFloat
+    package let deltaY: Double?
+    package let viewportHeight: Double
     package let missingLiveAuthorityCount: Int
 
     package init(
         storedFamily: AgentDetachedAuthorityFamily?,
         liveFamily: AgentDetachedAuthorityFamily?,
-        deltaY: CGFloat?,
-        viewportHeight: CGFloat,
+        deltaY: Double?,
+        viewportHeight: Double,
         missingLiveAuthorityCount: Int
     ) {
         self.storedFamily = storedFamily

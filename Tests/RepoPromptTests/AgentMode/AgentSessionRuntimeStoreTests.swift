@@ -1,10 +1,13 @@
 import Combine
+import Observation
+import os
 import RepoPromptACPProviders
 import RepoPromptAgentRuntime
 @testable import RepoPromptApp
 import RepoPromptDomainRuntime
 @testable import RepoPromptSecureStorage
 import RepoPromptSettingsCore
+import SwiftUI
 import XCTest
 
 @MainActor
@@ -14,8 +17,44 @@ enum AgentSessionHostDrainTestEffects {
     }
 }
 
+final class AgentSessionHostDrainTestOwner: AgentSessionDrainOwner {}
+
 @MainActor
 final class AgentSessionRuntimeStoreTests: XCTestCase {
+    func testRunningTranscriptSheetObservesPresentationAndDismissalOfTheSameWriter() {
+        let runtime = AgentSessionRuntimeStore()
+        let scope = runtime.makeScope()
+        let session = scope.makeSession(tabID: UUID())
+        let workspaceID = UUID(), sessionID = UUID()
+        session.installPersistentSessionBinding(.init(tabID: session.tabID, sessionID: sessionID, workspaceID: workspaceID))
+        session.recordRestorationAuthoritative(.persistedPayloadApplied)
+        scope.replaceSessions([session.tabID: session])
+        guard case let .unique(writer) = runtime.resolveWriter(workspaceID: workspaceID, sessionID: sessionID) else {
+            return XCTFail("Expected a unique runtime writer")
+        }
+        let transcript = AgentRunningSessionTranscript(writer: writer, title: "Running")
+        @Bindable var store = AgentRunningSessionTranscriptStore()
+        let selection = $store.transcript
+        let invalidations = OSAllocatedUnfairLock(initialState: 0)
+        @MainActor
+        func observeSelection() {
+            withObservationTracking {
+                _ = store.transcript
+            } onChange: {
+                invalidations.withLock { $0 += 1 }
+            }
+        }
+
+        observeSelection()
+        store.transcript = transcript
+        XCTAssertTrue(selection.wrappedValue === transcript)
+        XCTAssertEqual(invalidations.withLock { $0 }, 1)
+        observeSelection()
+        selection.wrappedValue = nil
+        XCTAssertNil(store.transcript)
+        XCTAssertEqual(invalidations.withLock { $0 }, 2)
+    }
+
     func testDrainRetainsHostThroughNonterminalEffectAndAcknowledgesDeallocation() async throws {
         let store = AgentSessionRuntimeStore()
         let scope = store.makeScope()
@@ -27,8 +66,8 @@ final class AgentSessionRuntimeStoreTests: XCTestCase {
         let releaseEntered = AgentSessionLinkStopSignal<Bool>()
         let releaseGate = AgentSessionLinkStopSignal<Bool>()
         var resourceReleases = 0
-        var owner: NSObject? = NSObject()
-        weak var weakOwner: NSObject?
+        var owner: AgentSessionHostDrainTestOwner? = AgentSessionHostDrainTestOwner()
+        weak var weakOwner: AgentSessionHostDrainTestOwner?
         weakOwner = owner
         let drain = try AgentSessionHostDrainRuntime.begin(scope: scope, owner: XCTUnwrap(owner), adapters: .init(
             managedInput: AgentSessionHostDrainTestEffects.empty, selfCompact: AgentSessionHostDrainTestEffects.empty,
@@ -74,7 +113,7 @@ final class AgentSessionRuntimeStoreTests: XCTestCase {
         let gate = AgentSessionLinkStopSignal<Void>()
         interactions.performEffect(for: session) { await gate.value() }
         scope.replaceSessions([:])
-        let drain = AgentSessionHostDrainRuntime.begin(scope: scope, owner: NSObject(), adapters: .init(
+        let drain = AgentSessionHostDrainRuntime.begin(scope: scope, owner: AgentSessionHostDrainTestOwner(), adapters: .init(
             managedInput: AgentSessionHostDrainTestEffects.empty, selfCompact: AgentSessionHostDrainTestEffects.empty,
             finishProvider: { _ in }, probe: { _, current in current() }
         ))
@@ -106,7 +145,7 @@ final class AgentSessionRuntimeStoreTests: XCTestCase {
         let saveID = UUID()
         XCTAssertTrue(scope.saveQueue.begin(sessionID: saveID))
         scope.replaceSessions([:])
-        let drain = AgentSessionHostDrainRuntime.begin(scope: scope, owner: NSObject(), adapters: .init(
+        let drain = AgentSessionHostDrainRuntime.begin(scope: scope, owner: AgentSessionHostDrainTestOwner(), adapters: .init(
             managedInput: AgentSessionHostDrainTestEffects.empty, selfCompact: AgentSessionHostDrainTestEffects.empty,
             finishProvider: { _ in XCTFail("No current participant") }, probe: { _, _ in false }
         ))
@@ -171,7 +210,14 @@ final class AgentSessionRuntimeStoreTests: XCTestCase {
     /// M9.4 phase 0 pins today's cancelling policy; later detach phases must flip this deliberately.
     func testLegacyWindowCloseCancelsOwnedRunBeforeDetachingPresentation() async {
         let (vm, session, ownership) = makeLegacyRunningFixture()
+        let local = AgentQueuedComposerTurn(displayText: "later", tags: [], workflow: nil, workflowGeneration: 0)
+        session.pendingInstructions = [
+            .providerOnly("private"),
+            .init(providerText: "expanded", localDraftText: "later", stopFence: .init(session: session), queuedTurn: local)
+        ]
         await vm.prepareForWindowClose()
+        XCTAssertTrue(session.pendingInstructions.isEmpty)
+        XCTAssertEqual(AgentSessionPayloadBuilder.queuedDrafts(session), [.init(text: "later", tags: [], workflow: nil)])
         XCTAssertEqual(session.runState, .cancelled)
         XCTAssertNil(session.activeRunOwnership)
         XCTAssertEqual(session.lastTerminalCommitRevision?.ownership, ownership)

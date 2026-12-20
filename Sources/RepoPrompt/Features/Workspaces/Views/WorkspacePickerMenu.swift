@@ -20,10 +20,7 @@ struct WorkspacePickerMenu<Label: View>: View {
     @ViewBuilder var label: () -> Label
 
     @State private var isPresented = false
-    @ObservedObject private var fontScale = FontScaleManager.shared
-    private var fontPreset: FontScalePreset {
-        fontScale.preset
-    }
+    @Environment(\.repoPromptFontScalePreset) private var fontPreset
 
     /// Popover metrics. Keep this close to the native workflow popover: enough
     /// breathing room for scaled fonts, but still compact for a picker menu.
@@ -91,6 +88,34 @@ struct WorkspacePickerMenu<Label: View>: View {
             workspaceList
 
             divider
+
+            if let workspace = workspaceManager.activeWorkspace,
+               let select = workspaceManager.activeWorkspaceColorAction(for: workspace.id)
+            {
+                Menu {
+                    WorkspaceColorMenuSection(selection: workspace.workspaceColor) { color in
+                        select(color)
+                        isPresented = false
+                    }
+                } label: {
+                    HStack(spacing: rowSpacing) {
+                        Group {
+                            if let color = workspace.workspaceColor {
+                                WorkspaceColorDot(color: color)
+                            } else {
+                                Color.clear
+                            }
+                        }
+                        .frame(width: checkmarkColumnWidth, height: 12)
+                        Text("Workspace Color")
+                            .font(fontPreset.swiftUIFont(sizeAtNormal: 13))
+                        Spacer()
+                    }
+                    .frame(minHeight: rowMinHeight)
+                }
+                .menuStyle(.borderlessButton)
+                .padding(.horizontal, rowHorizontalPadding)
+            }
 
             menuRow(title: "Manage Workspaces…", isSelected: false, isDisabled: false) {
                 isPresented = false

@@ -2,6 +2,7 @@ import Foundation
 import MCP
 import RepoPromptAgentRuntime
 import RepoPromptDomainRuntime
+import RepoPromptMCPToolOutput
 
 extension AgentRunHostAdmission {
     @MainActor
@@ -158,7 +159,7 @@ extension AgentRunHostAdmission {
             Self.allowsBoundStart(callerSessionID: creator, parentSessionID: parentSessionID)
         }
         func matchesCarrier(_ snapshot: DomainWorkspaceSnapshot) -> Bool {
-            guard let workspace = try? JSONDecoder().decode(WorkspaceModel.self, from: snapshot.document.documentBytes),
+            guard let workspace = try? WorkspaceModel.sessionWorkspace(from: snapshot.document),
                   workspace.id == workspaceID else { return false }
             let tabs = workspace.composeTabs.filter { $0.id == tabID }
             return tabs.count == 1 && tabs[0].activeAgentSessionID == sessionID
@@ -173,10 +174,10 @@ extension AgentRunHostAdmission {
         else { throw MCPError.internalError("The Agent session target is still provisional. Retry after it settles.") }
         defer { admissions.releaseProvisionalSession(workspaceID: workspaceID, sessionID: sessionID, ownerID: reservation) }
         let manager = WindowStatesManager.shared
-        manager.beginPreparedOversightPreparation(sessionID)
-        defer { manager.endPreparedOversightPreparation(sessionID) }
+        manager.sessionLinkHost.beginPreparedOversightPreparation(sessionID)
+        defer { manager.sessionLinkHost.endPreparedOversightPreparation(sessionID) }
         let environment = try captureContinuationProviderEnvironment()
-        let prepared = await manager.prepareSavedOversightTarget(
+        let prepared = await manager.sessionLinkHost.prepareSavedOversightTarget(
             sessionID, providerEnvironment: environment, workspaceID: workspaceID,
             allowsParent: allowsParent, isStillAuthorized: { sourceIsCurrent }
         )
@@ -268,7 +269,7 @@ extension AgentRunHostAdmission {
                let lease = admission?.stampLease, AgentSessionLinkRuntimeBridge.shared.delegationScopes.isCurrent(lease)
             {
                 let commit = try target.commitDelegationPlacement(organizationalParentID: creator, delegationScopeID: scopeID) { writer in
-                    manager.projectDelegationPlacement(writer)
+                    manager.sessionLinkHost.projectDelegationPlacement(writer)
                 }
                 try await commit.persisted()
             } else if adoptedParent, case let .failure(failure) = await writer.scope.persistence.flushSaveRequired(writer: writer) {

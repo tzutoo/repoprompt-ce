@@ -4,6 +4,7 @@
     import Glibc
 #endif
 import Foundation
+import os
 import RepoPromptPlatform
 
 struct DomainPendingSave: Codable {
@@ -17,7 +18,7 @@ struct DomainWorkingJournal: Codable {
     let version: Int
     let workspaceID: UUID
     let fileURL: URL
-    let revisions: DomainRevisionState
+    private(set) var revisions: DomainRevisionState
     let savedDigest: String
     let workingDocument: Data?
     let contextRevisions: [UUID: DomainRevisionState]
@@ -52,6 +53,34 @@ struct DomainWorkingJournal: Codable {
         self.operations = operations
         self.pendingSave = pendingSave
         self.updatedAt = updatedAt
+    }
+
+    /// A pending save is an intent until the document digest confirms it. Recovery
+    /// removes the pending marker only after matching the canonical bytes.
+    var committedOperations: [DomainRecordedOperation] {
+        guard let pendingSave else { return operations }
+        return operations.filter { $0.operationID != pendingSave.operationID }
+    }
+
+    /// A completed receipt can be durable before the actor has observed the commit.
+    func requireNewOperation(_ operation: DomainRecordedOperation?) throws {
+        if let id = operation?.operationID, pendingSave?.operationID != id,
+           let prior = operations.last(where: { $0.operationID == id })
+        {
+            throw DomainPersistenceError.operationAlreadyRecorded(prior)
+        }
+    }
+
+    /// Keep the dirty document and its identity intact. Only the saved baseline lagged.
+    func reconcilingSavedRevision(_ savedRevision: UInt64) -> Self {
+        guard savedRevision > revisions.savedRevision, savedRevision < revisions.workingRevision else { return self }
+        var journal = self
+        journal.revisions = DomainRevisionState(
+            workingRevision: revisions.workingRevision,
+            savedRevision: savedRevision,
+            dirtyRevision: revisions.dirtyRevision
+        )
+        return journal
     }
 }
 
@@ -197,7 +226,7 @@ enum DomainPersistenceError: Error, Equatable {
     case externalDocumentConflict
     case futureJournal(Int)
     case corruptJournal
-    case operationIDCollision
+    case operationAlreadyRecorded(DomainRecordedOperation)
     case invalidWorkspaceDocument
     case writeFailed(String)
     case lockTimedOut
@@ -231,12 +260,13 @@ package final class DomainBlockingCancellation: Sendable {
 
 package enum DomainBlockingIO {
     static func run<T: Sendable>(
+        qos: DispatchQoS.QoSClass = .utility,
         _ operation: @escaping @Sendable (DomainBlockingCancellation) throws -> T
     ) async throws -> T {
         let cancellation = DomainBlockingCancellation()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                DispatchQueue.global(qos: .utility).async {
+                DispatchQueue.global(qos: qos).async {
                     do {
                         try cancellation.check()
                         try continuation.resume(returning: operation(cancellation))
@@ -584,7 +614,7 @@ package struct DomainPersistenceCoordinator {
 
     func bootstrap() async -> DomainPersistenceBootstrap {
         do {
-            return try await DomainBlockingIO.run { cancellation in
+            return try await DomainBlockingIO.run(qos: .userInitiated) { cancellation in
                 try cancellation.check()
                 return blockingWorker(cancellation).bootstrapBlocking()
             }
@@ -605,7 +635,8 @@ package struct DomainPersistenceCoordinator {
     /// workspace decode only for missing/stale entries and self-healing the sidecar cache.
     func loadFastCatalogSummary() async -> DomainPersistenceFastCatalogSummary {
         do {
-            return try await DomainBlockingIO.run { cancellation in
+            // The first chooser waits for this summary before full bootstrap completes.
+            return try await DomainBlockingIO.run(qos: .userInitiated) { cancellation in
                 try cancellation.check()
                 return blockingWorker(cancellation).loadFastCatalogSummaryBlocking()
             }
@@ -864,7 +895,7 @@ package struct DomainPersistenceCoordinator {
         newRevision: DomainRevisionState,
         contextRevisions: [UUID: DomainRevisionState],
         contextTombstones: [UUID: UInt64],
-        operations: [DomainRecordedOperation],
+        operation: DomainRecordedOperation?,
         requiresMatchingConsolidationLifecycle: Bool = false,
         requiresMatchingSavedDigest: Bool = true,
         now: Date
@@ -876,7 +907,7 @@ package struct DomainPersistenceCoordinator {
                 newRevision: newRevision,
                 contextRevisions: contextRevisions,
                 contextTombstones: contextTombstones,
-                operations: operations,
+                operation: operation,
                 requiresMatchingConsolidationLifecycle: requiresMatchingConsolidationLifecycle,
                 requiresMatchingSavedDigest: requiresMatchingSavedDigest,
                 now: now
@@ -888,10 +919,9 @@ package struct DomainPersistenceCoordinator {
         document: DomainWorkspaceDocument,
         expectedWorkingRevision: UInt64,
         metadataBaseDigest: String? = nil,
-        operationID: UUID,
+        operation: DomainRecordedOperation,
         contextRevisions: [UUID: DomainRevisionState],
         contextTombstones: [UUID: UInt64],
-        operations: [DomainRecordedOperation],
         now: Date
     ) async throws -> DomainPersistenceSavedCommit {
         try await DomainBlockingIO.run { cancellation in
@@ -899,10 +929,9 @@ package struct DomainPersistenceCoordinator {
                 document: document,
                 expectedWorkingRevision: expectedWorkingRevision,
                 metadataBaseDigest: metadataBaseDigest,
-                operationID: operationID,
+                operation: operation,
                 contextRevisions: contextRevisions,
                 contextTombstones: contextTombstones,
-                operations: operations,
                 now: now
             )
         }
@@ -1179,24 +1208,64 @@ package struct DomainPersistenceCoordinator {
         if !duplicateWorkspaceIDs.isEmpty {
             globalHealth = .degradedReadOnly(reason: "duplicate_workspace_catalog_id")
         }
-        for entry in entries {
-            guard loadedIDs.insert(entry.workspaceID).inserted else { continue }
+        let uniqueEntries = entries.filter { loadedIDs.insert($0.workspaceID).inserted }
+        enum BootstrapEntryOutcome: Sendable {
+            case loaded(DomainPersistenceBootstrap.Workspace)
+            case unavailable(DomainPersistenceBootstrap.UnavailableWorkspace)
+        }
+        let outcomes = OSAllocatedUnfairLock(
+            initialState: [BootstrapEntryOutcome?](repeating: nil, count: uniqueEntries.count)
+        )
+        let loadEntry: @Sendable (Int) -> Void = { index in
+            let entry = uniqueEntries[index]
+            let outcome: BootstrapEntryOutcome
             if duplicateWorkspaceIDs.contains(entry.workspaceID) {
-                unavailable.append(.init(
+                outcome = .unavailable(.init(
                     workspaceID: entry.workspaceID,
                     fileURL: entry.fileURL,
                     reason: "duplicate_workspace_catalog_id",
-                    fileMetadata: fileMetadata(at: entry.fileURL)
+                    fileMetadata: self.fileMetadata(at: entry.fileURL)
                 ))
-            } else if let result = loadWorkspace(workspaceID: entry.workspaceID, fileURL: entry.fileURL) {
-                loaded.append(result.workspace)
+            } else if let result = self.loadWorkspace(workspaceID: entry.workspaceID, fileURL: entry.fileURL) {
+                outcome = .loaded(result.workspace)
             } else {
-                unavailable.append(.init(
+                outcome = .unavailable(.init(
                     workspaceID: entry.workspaceID,
                     fileURL: entry.fileURL,
                     reason: "workspace_document_unavailable",
-                    fileMetadata: fileMetadata(at: entry.fileURL)
+                    fileMetadata: self.fileMetadata(at: entry.fileURL)
                 ))
+            }
+            outcomes.withLock { $0[index] = outcome }
+        }
+        if uniqueEntries.count <= 1 {
+            for index in uniqueEntries.indices {
+                loadEntry(index)
+            }
+        } else {
+            // Bound startup decode concurrency so bootstrapping large workspace corpora uses
+            // multiple cores without starving the main thread during initial window layout.
+            let workerCount = min(
+                uniqueEntries.count,
+                min(max(2, ProcessInfo.processInfo.activeProcessorCount / 2), 6)
+            )
+            DispatchQueue.concurrentPerform(iterations: workerCount) { workerIndex in
+                var index = workerIndex
+                while index < uniqueEntries.count {
+                    loadEntry(index)
+                    index += workerCount
+                }
+            }
+        }
+        loaded.reserveCapacity(uniqueEntries.count)
+        for outcome in outcomes.withLock({ $0 }) {
+            switch outcome {
+            case let .loaded(workspace):
+                loaded.append(workspace)
+            case let .unavailable(item):
+                unavailable.append(item)
+            case nil:
+                break
             }
         }
 
@@ -1523,7 +1592,12 @@ package struct DomainPersistenceCoordinator {
         let savedBytes = try? Data(contentsOf: fileURL)
         let savedBytesDigest = savedBytes.map(DomainContentDigest.sha256)
         let savedDocument = savedBytes.flatMap {
-            decodeWorkspaceDocument($0, fileURL: fileURL, expectedWorkspaceID: workspaceID)
+            decodeWorkspaceDocument(
+                $0,
+                fileURL: fileURL,
+                expectedWorkspaceID: workspaceID,
+                precomputedContentDigest: savedBytesDigest
+            )
         }
         /// Metadata is only a trusted "no external change" fast-path baseline when the
         /// on-disk bytes still match the journal's saved digest. Otherwise the first
@@ -1551,7 +1625,7 @@ package struct DomainPersistenceCoordinator {
                     ($0.identity.contextID, revisions)
                 }),
                 contextTombstones: journal?.contextTombstones ?? [:],
-                operations: journal?.operations ?? [],
+                operations: journal?.committedOperations ?? [],
                 health: .degradedReadOnly(reason: reason),
                 fileMetadata: observedMetadata
             ), reason)
@@ -1596,7 +1670,7 @@ package struct DomainPersistenceCoordinator {
                     revisions: journal.revisions,
                     contextRevisions: journal.contextRevisions,
                     contextTombstones: journal.contextTombstones,
-                    operations: journal.operations,
+                    operations: journal.committedOperations,
                     health: .writable,
                     fileMetadata: trustedMetadata(matching: journal.savedDigest)
                 ), nil)
@@ -1608,7 +1682,7 @@ package struct DomainPersistenceCoordinator {
                 revisions: journal.revisions,
                 contextRevisions: journal.contextRevisions,
                 contextTombstones: journal.contextTombstones,
-                operations: journal.operations,
+                operations: journal.committedOperations,
                 health: .writable,
                 fileMetadata: trustedMetadata(matching: journal.savedDigest)
             ), nil)
@@ -1635,10 +1709,15 @@ package struct DomainPersistenceCoordinator {
     private func decodeWorkspaceDocument(
         _ bytes: Data,
         fileURL: URL,
-        expectedWorkspaceID: UUID
+        expectedWorkspaceID: UUID,
+        precomputedContentDigest: String? = nil
     ) -> DomainWorkspaceDocument? {
-        guard let document = try? DomainWorkspaceDocument.decode(documentBytes: bytes, fileURL: fileURL),
-              document.workspaceID == expectedWorkspaceID
+        guard let document = try? DomainWorkspaceDocument.decode(
+            documentBytes: bytes,
+            fileURL: fileURL,
+            precomputedContentDigest: precomputedContentDigest
+        ),
+            document.workspaceID == expectedWorkspaceID
         else { return nil }
         return document
     }
@@ -1805,6 +1884,7 @@ package struct DomainPersistenceCoordinator {
         try ensureLazyMigration(now: now)
         return try withExistingWorkspaceLocks(document: document, now: now) { catalogRevision in
             let durable = try readCurrentJournalOrSeed(document: document)
+            try durable.requireNewOperation(operation)
             guard durable.revisions.workingRevision == expectedRevision else {
                 throw DomainPersistenceError.stateConflict(
                     expected: expectedRevision,
@@ -1820,8 +1900,9 @@ package struct DomainPersistenceCoordinator {
                 contextRevisions: durable.contextRevisions,
                 contextDigests: durable.contextDigests,
                 contextTombstones: durable.contextTombstones,
-                operations: Self.trimmedOperations(durable.operations + [operation], now: now),
-                pendingSave: durable.pendingSave,
+                operations: Self.trimmedOperations(durable.committedOperations + [operation], now: now),
+                // An uncommitted intent must not hide a new receipt with the same ID.
+                pendingSave: durable.pendingSave?.operationID == operation.operationID ? nil : durable.pendingSave,
                 updatedAt: now
             )
             try atomicWrite(encoder.encode(journal), to: journalURL(document.workspaceID))
@@ -1841,7 +1922,7 @@ package struct DomainPersistenceCoordinator {
         newRevision: DomainRevisionState,
         contextRevisions: [UUID: DomainRevisionState],
         contextTombstones: [UUID: UInt64],
-        operations: [DomainRecordedOperation],
+        operation: DomainRecordedOperation?,
         requiresMatchingConsolidationLifecycle: Bool,
         requiresMatchingSavedDigest: Bool,
         now: Date
@@ -1852,6 +1933,7 @@ package struct DomainPersistenceCoordinator {
                 try DomainPersistenceRecoveryFaultsForTesting.check(.working)
             #endif
             let durable = try readCurrentJournalOrSeed(document: document)
+            try durable.requireNewOperation(operation)
             guard durable.revisions.workingRevision == expectedRevision else {
                 throw DomainPersistenceError.stateConflict(
                     expected: expectedRevision,
@@ -1865,7 +1947,31 @@ package struct DomainPersistenceCoordinator {
                     requiresMatchingSavedDigest: requiresMatchingSavedDigest
                 )
             }
-            let workingDocument = newRevision.dirtyRevision == nil ? nil : document.documentBytes
+            // A save may have committed at this same working revision while the caller was
+            // suspended. The locked journal owns both the saved baseline and retry history.
+            let effectiveRevisions = DomainRevisionState(
+                workingRevision: newRevision.workingRevision,
+                savedRevision: max(durable.revisions.savedRevision, newRevision.savedRevision),
+                dirtyRevision: newRevision.dirtyRevision
+            )
+            var effectiveContexts = contextRevisions
+            if durable.revisions.savedRevision > newRevision.savedRevision {
+                for (id, next) in contextRevisions {
+                    guard let saved = durable.contextRevisions[id], saved.savedRevision > next.savedRevision else { continue }
+                    effectiveContexts[id] = next.workingRevision == saved.workingRevision
+                        ? saved
+                        : DomainRevisionState(
+                            workingRevision: next.workingRevision,
+                            savedRevision: saved.savedRevision,
+                            dirtyRevision: next.dirtyRevision
+                        )
+                }
+            }
+            var operations = durable.committedOperations
+            if let operation {
+                operations.append(operation.recordingAfter(effectiveRevisions))
+            }
+            let workingDocument = effectiveRevisions.dirtyRevision == nil ? nil : document.documentBytes
             if durable.workingDocument != workingDocument {
                 try protectDurableReplacement(
                     workspaceID: document.workspaceID,
@@ -1878,10 +1984,10 @@ package struct DomainPersistenceCoordinator {
             let journal = DomainWorkingJournal(
                 workspaceID: document.workspaceID,
                 fileURL: document.fileURL,
-                revisions: newRevision,
+                revisions: effectiveRevisions,
                 savedDigest: durable.savedDigest,
                 workingDocument: workingDocument,
-                contextRevisions: contextRevisions,
+                contextRevisions: effectiveContexts,
                 contextDigests: Dictionary(uniqueKeysWithValues: document.metadata.contexts.map {
                     ($0.identity.contextID, $0.contentDigest)
                 }),
@@ -1934,15 +2040,15 @@ package struct DomainPersistenceCoordinator {
         document: DomainWorkspaceDocument,
         expectedWorkingRevision: UInt64,
         metadataBaseDigest: String?,
-        operationID: UUID,
+        operation: DomainRecordedOperation,
         contextRevisions: [UUID: DomainRevisionState],
         contextTombstones: [UUID: UInt64],
-        operations: [DomainRecordedOperation],
         now: Date
     ) throws -> DomainPersistenceSavedCommit {
         try ensureLazyMigration(now: now)
         return try withExistingWorkspaceLocks(document: document, now: now) { catalogRevision in
             let durable = try readCurrentJournalOrSeed(document: document)
+            try durable.requireNewOperation(operation)
             guard durable.revisions.workingRevision == expectedWorkingRevision else {
                 throw DomainPersistenceError.stateConflict(
                     expected: expectedWorkingRevision,
@@ -2011,6 +2117,7 @@ package struct DomainPersistenceCoordinator {
                 savedRevision: pendingRevisions.workingRevision,
                 dirtyRevision: nil
             )
+            let operations = Self.trimmedOperations(durable.committedOperations + [operation], now: now)
             let pendingJournal = DomainWorkingJournal(
                 workspaceID: document.workspaceID,
                 fileURL: document.fileURL,
@@ -2022,9 +2129,9 @@ package struct DomainPersistenceCoordinator {
                     ($0.identity.contextID, $0.contentDigest)
                 }),
                 contextTombstones: contextTombstones,
-                operations: Self.trimmedOperations(operations, now: now),
+                operations: operations,
                 pendingSave: DomainPendingSave(
-                    operationID: operationID,
+                    operationID: operation.operationID,
                     documentDigest: document.contentDigest
                 ),
                 updatedAt: now
@@ -2038,7 +2145,7 @@ package struct DomainPersistenceCoordinator {
                 workspaceID: document.workspaceID,
                 savedRevision: cleanRevisions.savedRevision,
                 documentDigest: document.contentDigest,
-                operationID: operationID,
+                operationID: operation.operationID,
                 updatedAt: now
             )
             let journal = DomainWorkingJournal(
@@ -2058,7 +2165,7 @@ package struct DomainPersistenceCoordinator {
                     ($0.identity.contextID, $0.contentDigest)
                 }),
                 contextTombstones: contextTombstones,
-                operations: Self.trimmedOperations(operations, now: now),
+                operations: operations,
                 updatedAt: now
             )
             // The saved document is the authority point. Final sidecars are recoverable from
@@ -2256,7 +2363,7 @@ package struct DomainPersistenceCoordinator {
                 let tombstone = DomainDeletionTombstone(
                     workspaceID: document.workspaceID,
                     fileURL: document.fileURL,
-                    retainedOperations: current.operations,
+                    retainedOperations: current.committedOperations,
                     operation: operation,
                     deletedAt: now
                 )
@@ -2519,19 +2626,31 @@ package struct DomainPersistenceCoordinator {
         guard fileManager.fileExists(atPath: url.path) else { return .success(nil) }
         do {
             let journal = try decoder.decode(DomainWorkingJournal.self, from: Data(contentsOf: url))
-            return .success(journal)
+            // Reject unknown schemas and identities in the caller before allowing any mutation.
+            guard journal.version == DomainWorkingJournal.schemaVersion,
+                  journal.workspaceID == workspaceID,
+                  journal.pendingSave == nil, journal.workingDocument != nil,
+                  journal.revisions.dirtyRevision != nil,
+                  let saved = savedRevisionRecord(workspaceID: workspaceID, digest: journal.savedDigest)
+            else { return .success(journal) }
+            return .success(journal.reconcilingSavedRevision(saved.savedRevision))
         } catch {
             return .failure(error)
         }
     }
 
-    private func loadSavedRevision(workspaceID: UUID, digest: String) -> DomainRevisionState {
+    private func savedRevisionRecord(workspaceID: UUID, digest: String) -> DomainSavedRevisionRecord? {
         let url = revisionURL(workspaceID)
         guard let data = try? Data(contentsOf: url),
               let record = try? decoder.decode(DomainSavedRevisionRecord.self, from: data),
-              record.version <= DomainSavedRevisionRecord.schemaVersion,
-              record.documentDigest == digest
-        else { return .initial }
+              record.version == DomainSavedRevisionRecord.schemaVersion,
+              record.workspaceID == workspaceID, record.documentDigest == digest
+        else { return nil }
+        return record
+    }
+
+    private func loadSavedRevision(workspaceID: UUID, digest: String) -> DomainRevisionState {
+        guard let record = savedRevisionRecord(workspaceID: workspaceID, digest: digest) else { return .initial }
         return DomainRevisionState(
             workingRevision: record.savedRevision,
             savedRevision: record.savedRevision,

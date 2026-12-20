@@ -12,13 +12,14 @@ struct AgentContextDrawerPromptTab: View, AgentContextDrawerModelRefreshing {
     let renderSnapshot: AgentContextExportRenderSnapshot
     let isSwitchBlankingSelectedFiles: Bool
 
-    @ObservedObject private var fontScale = FontScaleManager.shared
+    @Environment(\.repoPromptFontScalePreset) private var fontPreset
     @State private var copyStatus: CopyStatus = .idle
     @State private var fullContextCopyGeneration: UInt = 0
     @State private var showCopyError = false
     @State private var showCopyPresetPopover = false
     @State private var showFileTreePopover = false
     @State private var showCodeMapPopover = false
+    @State private var showCodeMapButtons = OptionalToolbarButton.codeMaps.isVisible(in: GlobalSettingsStore.shared.shownOptionalToolbarButtons)
     @State private var showGitPopover = false
     @State private var showPromptsPopover = false
     @State private var storedPromptEditorMode: AgentContextStoredPromptEditorMode?
@@ -64,10 +65,6 @@ struct AgentContextDrawerPromptTab: View, AgentContextDrawerModelRefreshing {
         PresetPresentation(id: BuiltInCopyPresets.manual.id, label: "Manual", icon: "slider.horizontal.3")
     ]
 
-    private var fontPreset: FontScalePreset {
-        fontScale.preset
-    }
-
     var body: some View {
         let state = makeRenderState()
 
@@ -85,6 +82,7 @@ struct AgentContextDrawerPromptTab: View, AgentContextDrawerModelRefreshing {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .onAppear {
+            updateCodeMapButtonVisibility(GlobalSettingsStore.shared.shownOptionalToolbarButtons)
             refreshIfNeeded()
         }
         .onDisappear {
@@ -92,6 +90,7 @@ struct AgentContextDrawerPromptTab: View, AgentContextDrawerModelRefreshing {
                 modelCoordinator.cancelLoading(keepLoadedModel: true)
             }
         }
+        .onReceive(GlobalSettingsStore.shared.optionalToolbarButtonChanges, perform: updateCodeMapButtonVisibility)
         .onReceive(exportContext.selectionChangesPublisher) { change in
             guard !isSwitchBlankingSelectedFiles else { return }
             guard !exportContext.promptManager.isSwitchingComposeTab else { return }
@@ -133,6 +132,15 @@ struct AgentContextDrawerPromptTab: View, AgentContextDrawerModelRefreshing {
                     return result
                 }
             )
+        }
+    }
+
+    private func updateCodeMapButtonVisibility(_ buttons: Set<OptionalToolbarButton>) {
+        let shown = OptionalToolbarButton.codeMaps.isVisible(in: buttons)
+        guard showCodeMapButtons != shown else { return }
+        showCodeMapButtons = shown
+        if !shown {
+            showCodeMapPopover = false
         }
     }
 
@@ -212,7 +220,9 @@ struct AgentContextDrawerPromptTab: View, AgentContextDrawerModelRefreshing {
                 copyPresetButton(state)
                 promptsButton(state)
                 fileTreeButton(state)
-                codeMapButton(state)
+                if showCodeMapButtons {
+                    codeMapButton(state)
+                }
                 gitButton(state)
                 copyButtonGridCell(state)
             }
@@ -592,7 +602,7 @@ struct AgentContextDrawerPromptTab: View, AgentContextDrawerModelRefreshing {
         case .some(.codeReview):
             "Review handoff with selected git diff context."
         case .some(.manual):
-            "Use the current manual File Tree, Code Map, Git, and Prompt controls."
+            "Use the current manual File Tree, Code Map, Git, and Prompt settings."
         case .some(.diffFollowUp):
             "Git-focused follow-up context."
         case nil:

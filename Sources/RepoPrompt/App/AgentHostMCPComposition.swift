@@ -3,13 +3,30 @@ import MCP
 import RepoPromptAgentRuntime
 import RepoPromptDomainRuntime
 import RepoPromptMCPServer
+import RepoPromptMCPToolOutput
 import RepoPromptSettingsCore
+
+private extension MCPIndependentHostCapabilities.HostAgentManageOperation {
+    @MainActor
+    static func prepared(_ args: [String: Value]) async throws -> Self {
+        guard let raw = AgentMCPToolHelpers.normalizedString(args["op"]),
+              let operation = Self(rawValue: raw.lowercased())
+        else {
+            throw MCPError.invalidRequest("This independent Agent route requires agent_manage op list_agents or list_workflows")
+        }
+        if operation == .listWorkflows { try await AgentWorkflowReference.prepareCatalog() }
+        return operation
+    }
+}
 
 extension AgentSessionRuntimeHost {
     /// Install the route's catalog independently of session startup. An activation contributes
     /// its exact root lease; two activations sharing a route can reuse the same catalog, never
     /// each other's lease or run adapter.
     func registerHostCatalog(service: MCPService) async throws {
+        // An independent host can start before global registration. Recheck its lease after the wait.
+        await MCPCanonicalToolSchemaCache.prepareForUse()
+        try Task.checkCancellation()
         guard let activation = workspaceActivation, activation.owns(scope: scope, route: route),
               let workspaceID = activation.key.owner.workspaceID, activation.workspaceLease?.rootsAreCurrent == true
         else { throw AgentHostWorkspaceResources.Failure.authorityUnavailable }
@@ -21,30 +38,6 @@ extension AgentSessionRuntimeHost {
 }
 
 extension MCPHostRouteResources {
-    struct HostInvocation {
-        let host: AgentSessionRuntimeHost
-        let command: AgentSessionRuntimeStore.Command
-    }
-
-    /// A connection's immutable writer receipt, not the presentation or a tab-only lookup,
-    /// identifies the activation. A same-ID replacement cannot use the old registration.
-    func canonicalHostInvocation(_ metadata: MCPRequestMetadata) -> HostInvocation? {
-        guard let (host, connection) = canonicalHostConnection(metadata),
-              let command = host.hostFileCommand(connection) else { return nil }
-        return .init(host: host, command: command)
-    }
-
-    private func canonicalHostConnection(_ metadata: MCPRequestMetadata) -> (AgentSessionRuntimeHost, FileReadConnection)? {
-        guard identity.kind == .independent, let connection = try? fileReadConnection(metadata: metadata),
-              let original = connection.writerAtBinding,
-              case let .unique(writer) = AgentSessionRuntimeStore.shared.resolveWriter(
-                  sessionID: original.sessionID, expectedWorkspaceID: original.workspaceID
-              ), writer.identity == original,
-              let host = writer.scope.executableHost, host.route === self
-        else { return nil }
-        return (host, connection)
-    }
-
     func registerHostCapabilities(service: MCPService, workspaceID: UUID) async throws {
         guard identity.kind == .independent,
               await ensureRegistered(workspaceID: workspaceID, contextID: nil, revision: 0) != nil
@@ -69,7 +62,10 @@ extension MCPHostRouteResources {
                 let session = origin.command.writer.session
                 guard let endpoint = origin.host.scope.linkExecution?.agentSessionLinkObserverEndpoint(tabID: session.tabID),
                       let runID = session.runID, let attemptID = session.activeRunAttemptID else { return nil }
-                return .init(endpoint: endpoint, runID: runID, runAttemptID: attemptID)
+                return .init(
+                    endpoint: endpoint, runID: runID, runAttemptID: attemptID,
+                    wakeAdmission: invocation.toolName == MCPWindowToolName.selfConfigureWake ? .init(session: session) : nil
+                )
             }, captureIndependentWaitInput: { endpoint in
                 AgentSessionLinkRuntimeBridge.shared.captureWaitInput(for: endpoint)
             }, windowExecution: { _, _, _, _ in throw MCPError.invalidRequest("This Agent route has no presenter") }
@@ -130,6 +126,10 @@ extension MCPHostRouteResources {
                     return try await host.executeHostSelf(args, invocation: invocation)
                 case .selfNoop:
                     return await host.executeHostSelfNoop(args, invocation: invocation)
+                case .selfConfigureWake:
+                    return try await host.executeHostSelfConfigureWake(args, invocation: invocation)
+                case .setStatus:
+                    return try await host.executeHostSetStatus(args, invocation: invocation)
                 case .agentSessionLink:
                     return try await host.executeHostSessionLink(args, invocation: invocation)
                 case .becomeOverseer:
@@ -169,8 +169,7 @@ extension MCPHostRouteResources {
             _ = try await registerCatalog(MCPAppToolCatalogRegistration(
                 windowID: identity.routeID, routeToolSupport: MCPIndependentHostCapabilities.independentRouteToolSupport, providers: [], sharedBindings: bindings, runtime: binder,
                 hostInteractionAdapter: interactions, hostTransport: service, hostModelEndpoint: { [weak self] metadata in
-                    guard let (host, connection) = self?.canonicalHostConnection(metadata) else { return nil }
-                    return host.hostCatalogObserver(connection)
+                    self?.canonicalHostCatalogObserver(metadata)
                 }
             ))
         } catch RegistrationFailure.differentCatalog {
@@ -208,11 +207,7 @@ extension AgentSessionRuntimeHost {
     }
 
     func executeHostAgentManage(_ args: [String: Value], invocation: ToolInvocationContext) async throws -> Value {
-        guard let raw = AgentMCPToolHelpers.normalizedString(args["op"]),
-              let operation = MCPIndependentHostCapabilities.HostAgentManageOperation(rawValue: raw.lowercased())
-        else {
-            throw MCPError.invalidRequest("This independent Agent route requires agent_manage op list_agents or list_workflows")
-        }
+        let operation = try await MCPIndependentHostCapabilities.HostAgentManageOperation.prepared(args)
         guard let command = await hostInteractionCommand(invocation.metadata) else { throw MCPFileToolAuthorityFailure.superseded }
         switch operation {
         case .listWorkflows:
@@ -278,6 +273,114 @@ extension AgentSessionRuntimeHost {
         return AgentSelfNoopTool.acknowledgement
     }
 
+    func executeHostSelfConfigureWake(_ args: [String: Value], invocation: ToolInvocationContext) async throws -> Value {
+        try await AgentSelfMCPToolService.configureWake(
+            args: args,
+            captureCallOrigin: { AgentSelfMCPCallOrigin.current },
+            captureRequestMetadata: { invocation.metadata },
+            resolveWakeRoute: { [weak self] metadata, origin in
+                guard let self, !route.isClosing, let links = scope.linkExecution,
+                      let connectionID = metadata.connectionID,
+                      let token = await ServerNetworkManager.shared.authoritativeRunCatalogRouteToken(
+                          runID: origin.runID, windowID: origin.endpoint.windowID, tabID: origin.endpoint.tabID
+                      ), token.connectionID == connectionID, token.observerEndpoint == origin.endpoint,
+                      routeID == origin.endpoint.windowID,
+                      workspaceActivation?.isCurrent == true
+                else { return nil }
+                return .init { [weak self] patch, settings, outbound in
+                    await links.agentSelfConfigureWake(
+                        patch: patch, origin: origin, settings: settings, outbound: outbound
+                    ) { [weak self] in
+                        guard let self else { return false }
+                        return !route.isClosing && workspaceActivation?.isCurrent == true
+                            && route.runRouteBindings.hasCurrentCatalogRouteToken(token, expectedTabID: origin.endpoint.tabID)
+                    }
+                }
+            },
+            authority: AgentSessionLinkRuntimeBridge.sharedLinkAuthority
+        )
+    }
+
+    func executeHostSetStatus(_ args: [String: Value], invocation: ToolInvocationContext) async throws -> Value {
+        guard let connectionID = invocation.metadata.connectionID,
+              await ServerNetworkManager.shared.runPurpose(for: connectionID) == .agentModeRun,
+              let connection = try? route.fileReadConnection(metadata: invocation.metadata),
+              let command = hostFileCommand(connection),
+              let activation = workspaceActivation
+        else {
+            throw MCPFileToolAuthorityFailure.superseded
+        }
+        let session = command.writer.session
+        if session.subscriptionAccountBinding.blocksProviderOperations {
+            throw MCPError.invalidParams(AgentSessionSubscriptionBinding.notRunnableMessage)
+        }
+        let rawName = args["session_name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let requestedName: String? = if let rawName, !rawName.isEmpty {
+            AgentSession.validatedName(rawName)
+        } else {
+            nil
+        }
+        let tabID = session.tabID
+        let validatesOrigin: @MainActor @Sendable () async -> Bool = { [weak self] in
+            guard let self,
+                  await ServerNetworkManager.shared.validateToolInvocationContext(
+                      invocation, expectedWindowID: routeID, expectedServerViewModelIdentity: ObjectIdentifier(route)
+                  )
+            else { return false }
+            return !Task.isCancelled && hostFileCommand(connection)?.identity == command.identity
+                && command.isCurrent && workspaceActivation === activation
+                && activation.owns(scope: scope, route: route)
+        }
+        guard await validatesOrigin() else {
+            throw MCPFileToolAuthorityFailure.superseded
+        }
+
+        var appliedName: String?
+        if let requestedName {
+            let outcome = try await activation.commitHostTabNameIfDefault(
+                requestedName,
+                command: command,
+                connectionID: connectionID,
+                validatesOrigin: validatesOrigin
+            )
+            switch outcome {
+            case .unchanged:
+                break
+            case let .applied(snapshot, name):
+                appliedName = name
+                if let snapshot {
+                    WindowStatesManager.shared.sessionLinkHost.publishCanonicalOversightMetadata([snapshot])
+                } else if let endpoint = scope.linkExecution?.agentSessionLinkObserverEndpoint(tabID: tabID) {
+                    AgentSessionLinkRuntimeBridge.shared.noteCanonicalOversightTitlesChanged([endpoint])
+                }
+                // A committed rename survives a rebind. Do not enqueue side effects on a successor.
+                guard command.isCurrent, workspaceActivation === activation,
+                      activation.owns(scope: scope, route: route),
+                      hostFileCommand(connection)?.identity == command.identity
+                else { throw MCPFileToolAuthorityFailure.superseded }
+                session.isDirty = true
+                scope.persistence.scheduleSave(for: tabID)
+                scope.mcp.handleObservedMCPStateChange(for: session)
+                codexCoordinator.scheduleCodexThreadNameSyncIfPossible(
+                    for: session,
+                    name: name,
+                    explicitThreadID: session.codexConversationID,
+                    source: "executeHostSetStatus"
+                )
+            }
+        }
+
+        var result: [String: Value] = [
+            "ok": .bool(true),
+            "context_id": .string(tabID.uuidString),
+            "session_name_applied": .bool(appliedName != nil)
+        ]
+        if let appliedName {
+            result["session_name"] = .string(appliedName)
+        }
+        return .object(result)
+    }
+
     func executeHostSelf(_ args: [String: Value], invocation: ToolInvocationContext) async throws -> Value {
         try await AgentSelfMCPToolService.execute(
             args: args, isEnabled: { ToolAvailabilityStore.shared.isEnabled(MCPWindowToolName.agentSelf) }
@@ -319,8 +422,44 @@ extension AgentSessionRuntimeHost {
             requireTargetWindow: { throw SessionAdminMCPToolService.unavailableError },
             resolveObserverEndpoint: { _, _ in nil }, scopes: { bridge.delegationScopes },
             administration: { bridge.sessionAdministrationFrontDoor },
+            openWorkspace: { [self] selector, endpoint, _, metadata in
+                guard let opener = workspaceOpener(invocation) else { return OverseerWorkspaceOpen.ineligible }
+                return try await opener.execute(selector: selector, endpoint: endpoint, metadata: metadata)
+            },
             resolveCanonicalObserverEndpoint: { [weak self] in await self?.hostObserverEndpoint($0) }
         ).execute(args: args)
+    }
+
+    private func workspaceOpener(_ invocation: ToolInvocationContext) -> OverseerWorkspaceOpen? {
+        guard let ownsOrigin = route.captureWorkspaceOpenOrigin(invocation),
+              let origin = route.canonicalHostInvocation(invocation.metadata), origin.host === self,
+              let activation = workspaceActivation, let attempt = origin.command.writer.session.activeRunAttemptID
+        else { return nil }
+        let session = origin.command.writer.session
+        let stopGeneration = session.stopState.cancellationGeneration
+        let attachment = scope.presentation.admissionAttachment(for: session)
+        let window = attachment.flatMap { attachment in
+            WindowStatesManager.shared.allWindows.first {
+                !$0.isClosing && $0.nsWindow != nil && $0.agentModeViewModel.presentsRuntimeScope(scope)
+                    && $0.agentModeViewModel.runPresentationAttachments[ObjectIdentifier(session)] == attachment
+            }
+        }
+        return OverseerWorkspaceOpen(
+            route: route, window: window, client: activation.authority,
+            callerIsCurrent: { [self] endpoint in
+                !scope.isRetiring && route.hasCurrentModelCatalogRoute && ownsOrigin(endpoint)
+                    && scope.sessions[endpoint.tabID] === session && scope.executableHost === self
+                    && session.activeRunAttemptID == attempt && session.runState.isActive
+                    && session.stopState.cancellationGeneration == stopGeneration
+                    && !session.stopState.isStopping(binding: session.persistentSessionBindingIdentity)
+            },
+            presentationIsCurrent: { [self] in
+                guard let window, let attachment else { return false }
+                return window.agentModeViewModel.presentsRuntimeScope(scope)
+                    && window.agentModeViewModel.runPresentationAttachments[ObjectIdentifier(session)] == attachment
+                    && scope.presentation.admissionAttachment(for: session) == attachment
+            }
+        )
     }
 
     private func hostObserverEndpoint(_ metadata: MCPRequestMetadata) async -> DomainAgentSessionLinkEndpointIdentity? {
@@ -345,7 +484,8 @@ extension AgentSessionRuntimeHost {
                     connectionID: connectionID, tool: tool, stage: stage, message: message,
                     invocation: invocation, operation: operation
                 )
-            }, resolveCanonicalObserverEndpoint: resolve, resolveModelObserverEndpoint: resolve
+            }, resolveCanonicalObserverEndpoint: resolve, resolveModelObserverEndpoint: resolve,
+            captureMessageOrigin: { [route] in route.captureOverseerMessageOrigin(invocation) }
         ).execute(args: args)
     }
 }

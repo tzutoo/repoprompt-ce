@@ -68,6 +68,64 @@ struct TranscriptBottomReveal<Scope: Equatable, EntryID: Equatable> {
         case tail(TranscriptBottomRevealFrame)
     }
 
+    /// A lazy stack can report a visible row during its estimated layout, then
+    /// move it offscreen before settling. For restores, hold that witness until
+    /// the existing reveal task fires. Never extend the request deadline.
+    struct RestoreLayout {
+        private var readyID: UUID?
+        private var earlyRow: TranscriptBottomRevealFrame?
+        private var earlyTail: TranscriptBottomRevealFrame?
+        private var placedWitnessID: UUID?
+
+        enum Landing: Equatable {
+            case place, wait, finish, finishInPlace
+        }
+
+        /// A visible row is an invitation to scroll, not evidence that the
+        /// bottom stayed put. Keep the original deadline (and cancellation)
+        /// through lazy height corrections. Place at most once per witness
+        /// before that deadline. Ordinary scrolling never enters this path.
+        mutating func landing(for event: Event, witnessID: UUID, measuredAtBottom: Bool) -> Landing {
+            if case .deadline = event {
+                return placedWitnessID == witnessID && measuredAtBottom ? .finishInPlace : .finish
+            }
+            guard placedWitnessID != witnessID else { return .wait }
+            placedWitnessID = witnessID
+            return .place
+        }
+
+        mutating func resolve(_ action: Action, for event: Event, revision: Int) -> Action {
+            switch (action, event) {
+            case let (.finish, .row(frame, _)):
+                if readyID == frame.requestID { return .finish }
+                earlyRow = frame
+                return .ignore
+            case let (.finish, .tail(frame)):
+                if readyID == frame.requestID { return .finish }
+                earlyTail = frame
+                return .ignore
+            case let (.ignore, .row(frame, _)):
+                if earlyRow?.requestID == frame.requestID, frame.presentationRevision == revision {
+                    earlyRow = nil
+                }
+                return .ignore
+            case let (.ignore, .tail(frame)):
+                if earlyTail?.requestID == frame.requestID, frame.presentationRevision == revision {
+                    earlyTail = nil
+                }
+                return .ignore
+            case let (.reveal, .reveal(id)):
+                readyID = id
+                let witnessed = [earlyRow, earlyTail].contains {
+                    $0?.requestID == id && $0?.presentationRevision == revision
+                }
+                return witnessed ? .finish : .reveal
+            default:
+                return action
+            }
+        }
+    }
+
     enum Action: Equatable {
         case ignore, cancel, reveal, finish
     }

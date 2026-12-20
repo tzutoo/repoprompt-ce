@@ -1,10 +1,20 @@
 import Foundation
+import OSLog
+import RepoPromptACPProviders
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
 
-@MainActor
+private let quietWakeLogger = Logger(subsystem: "com.repoprompt.agents", category: "AntigravityQuietWake")
+
 package extension AgentTabSession {
+    /// Claude can signal the next turn while the previous one is still publishing.
+    /// The barrier already marks the session busy. Writing true again would revoke its dequeue.
+    func markClaudeProviderTurnPending() {
+        guard runLifecycle.queuedFollowUpReservation == nil else { return }
+        mcpFollowUpRunPending = true
+    }
+
     func installRunAttemptTerminalResources(
         ownership: AgentRunOwnership,
         prepare: @escaping AgentRunAttemptTerminalResources.Prepare
@@ -35,6 +45,8 @@ package extension AgentTabSession {
         claudeProviderOutputBoundary = nil
         claudeLiveSuccessorTurnIDs.removeAll()
         claudeAcceptedHostTurnIDs.removeAll()
+        claudeLegacyHostTurnIDs.removeAll()
+        clearClaudeCooperativeSettlementHolds()
         let baseline = currentQuietBaseline()
         // Host-specific responsibilities stay here: Codex routing resets and
         // exactly-once MCP prepared-epoch consumption. The neutral attempt
@@ -191,21 +203,21 @@ package extension AgentTabSession {
         if kind == .toolActivity || kind == .interaction || stage == .waitingForInteraction
             || stage == .retrying || stage == .cancelling || retryIntent != .none
         {
-            quietLedger.noteOccurrence(owner: snapshot.ownership)
+            quietLedger.noteOccurrence(owner: snapshot.ownership, reason: .progress)
         }
     }
 
     /// Accepted synchronous task boundary only, never called by an unqualified provider callback.
     func noteAcceptedTaskInput() {
         guard let owner = activeRunOwnership, isCurrentRunAttemptForCurrentBinding(owner) else { return }
-        quietLedger.noteOccurrence(owner: owner)
+        quietLedger.noteOccurrence(owner: owner, reason: .taskInput)
     }
 
     /// Correlation owners call before a heuristic join can acquire an apparently exact UUID.
     /// Uses the existing irreversible attempt veto; diagnostic attribution is not authority.
     func noteUncertainToolCorrelation() {
         guard let owner = activeRunOwnership, isCurrentRunAttemptForCurrentBinding(owner) else { return }
-        quietLedger.noteOccurrence(owner: owner)
+        quietLedger.noteOccurrence(owner: owner, reason: .correlation)
     }
 
     var hasOwnPendingQuietInteraction: Bool {
@@ -222,6 +234,10 @@ package extension AgentTabSession {
         guard isCurrentRunAttemptForCurrentBinding(owner) else { return }
         if result.type == "content" || result.type == "final_content" {
             quietLedger.noteDeclarationAssistantText(owner: owner, text: result.text ?? "")
+        }
+        if quietLedger.quietMode(owner: owner) == .exactZeroToolToken {
+            quietLedger.noteAcceptedStream(result, owner: owner)
+            return
         }
         if result.type == "tool_call" || result.type == "tool_result",
            selectedAgent == .claudeCode,
@@ -249,7 +265,7 @@ package extension AgentTabSession {
             test_observeQuietSealEligibility?(normal)
         #endif
         guard isCurrentRunAttemptForCurrentBinding(owner) else { return }
-        if hasOwnPendingQuietInteraction { quietLedger.noteOccurrence(owner: owner) }
+        if hasOwnPendingQuietInteraction { quietLedger.noteOccurrence(owner: owner, reason: .interaction) }
         // Only positively routine candidates need a range. No history materialization or stored
         // array offset: binary-search the already ordered live suffix. Missing retained rows fail open.
         let start = normal && terminalState == .completed && !hasSuccessor ? quietLedger.candidateStartKey(owner: owner) : nil
@@ -272,14 +288,33 @@ package extension AgentTabSession {
             certified = stampQuietCheckInMembers(
                 members.map { (index: $0, id: rows[$0].id) }, wakeID: wakeID,
                 turnID: baseline.turnID, baseline: baseline.local, expectedSourceRevision: revision,
-                examinedRows: members.map { rows[$0] }
+                examinedRows: members.map { rows[$0] },
+                beforeSourceChange: {
+                    self.quietLedger.settle(
+                        owner: owner, terminalState: terminalState, classifiesQuietCheckIn: true,
+                        hasSuccessor: hasSuccessor, endKey: self.nextSequenceIndex - 1,
+                        rangeIsComplete: start != nil, rows: rows
+                    )?.isQuiet == true
+                }
             )
         }
-        quietLedger.settle(
-            owner: owner, terminalState: terminalState, classifiesQuietCheckIn: certified,
-            hasSuccessor: hasSuccessor, endKey: nextSequenceIndex - 1,
-            rangeIsComplete: start != nil, rows: rows
-        )
+        if !certified {
+            // The saved canonical reply alone cannot distinguish a withheld hint from a failed seal.
+            if terminalState == .completed, selectedAgent == .antigravity,
+               let last = items.last, last.kind == .assistant,
+               let firstKey = quietLedger.startKey(owner: owner), last.sequenceIndex >= firstKey,
+               last.text == AgentQuietCheckInMode.exactToken,
+               let evidence = quietLedger.tokenEvidenceSummary(owner: owner)
+            {
+                let inventory = acpController?.antigravityToolInventory
+                quietWakeLogger.notice("Uncertified token \(evidence, privacy: .public) inventoryPresent=\(inventory != nil) inventoryEmpty=\(inventory == .empty) inventoryUncertain=\(inventory == .uncertain) normal=\(normal) successor=\(hasSuccessor)")
+            }
+            quietLedger.settle(
+                owner: owner, terminalState: terminalState, classifiesQuietCheckIn: false,
+                hasSuccessor: hasSuccessor, endKey: nextSequenceIndex - 1,
+                rangeIsComplete: start != nil, rows: rows
+            )
+        }
         quietDisplayMaskDidChange(since: maskRevision)
     }
 
@@ -303,8 +338,10 @@ package extension AgentTabSession {
         // Callback membership belongs to the already-quiet wake, not a later claim's qualification.
         // Attention or claim-cache loss may make this producer ordinary while it can still accept
         // the old wake's marker. Only creating a new cohort requires routine qualification.
-        if let lifetime = attempt.quietMarkerProducerLifetime { return lifetime }
-        guard claim.routineQuietCheckIn else { return nil }
+        if let lifetime = attempt.quietMarkerProducerLifetime {
+            return lifetime
+        }
+        guard claim.routineQuietMode != nil else { return nil }
         let lifetime = AgentQuietMarkerProducerLifetime(wakeID: wakeID, binding: binding, session: self)
         attempt.quietMarkerProducerLifetime = lifetime
         oversight.pendingAutoWake = attempt

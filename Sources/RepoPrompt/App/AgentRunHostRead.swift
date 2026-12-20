@@ -3,6 +3,7 @@ import MCP
 import RepoPromptAgentRuntime
 import RepoPromptDomainRuntime
 import RepoPromptMCPServer
+import RepoPromptMCPToolOutput
 
 extension AgentRunHostAdmission {
     /// One read's exact target. Epochs can advance within the captured registration, but a
@@ -202,7 +203,8 @@ extension AgentRunHostAdmission {
             let current = try await captureExpiredRead(sessionID: target.entry.id, operation: operation)
             guard current.tab.id == target.tab.id, current.stashedTabID == target.stashedTabID,
                   current.entry.parentSessionID == target.entry.parentSessionID,
-                  current.workspace.customStoragePath == target.workspace.customStoragePath
+                  current.workspace.customStoragePath == target.workspace.customStoragePath,
+                  current.workspace.registeredDocumentURL == target.workspace.registeredDocumentURL
             else { throw AgentSessionTargetOperationGuard.denialError(sessionID: target.entry.id) }
         }
         // Qualify every carrier against the same final authority snapshot. A prior sidecar
@@ -210,7 +212,7 @@ extension AgentRunHostAdmission {
         let finalSnapshot = try await canonicalSnapshot()
         try validateReadTargets(targets, operation: operation, snapshot: finalSnapshot)
         if !expired.isEmpty {
-            let workspace = try JSONDecoder().decode(WorkspaceModel.self, from: finalSnapshot.document.documentBytes)
+            let workspace = try WorkspaceModel.sessionWorkspace(from: finalSnapshot.document)
             for target in expired {
                 guard target.carrier(in: workspace) != nil else {
                     throw AgentSessionTargetOperationGuard.denialError(sessionID: target.entry.id)
@@ -248,7 +250,7 @@ extension AgentRunHostAdmission {
         }
         let tools = makeHostToolService()
         let interactionID = try tools.requireUUID(args["interaction_id"], name: "interaction_id")
-        let workflow = try tools.resolveWorkflow(args: args)
+        let workflow = try AgentWorkflowReference.resolve(args: args)
         let payload = try AgentRunMCPToolService.parseResponsePayload(args: args)
         try await requireReadTargets(targets, operation: .runRespond)
         let delivery = try await interactions.resolveMCPResponse(command: target.command, interactionID: interactionID, payload: payload) { text in
@@ -335,10 +337,10 @@ extension AgentRunHostAdmission {
         let sessionID = try Self.controlSessionID(Self.requireControlSessionReference(args))
         let tools = makeHostToolService()
         let text = try tools.resolveMessage(args["message"], name: "message")
-        let workflow = try tools.resolveWorkflow(args: args)
+        let workflow = try AgentWorkflowReference.resolve(args: args)
         let manager = WindowStatesManager.shared
         var holdingPreparation = false
-        defer { if holdingPreparation { manager.endPreparedOversightPreparation(sessionID) } }
+        defer { if holdingPreparation { manager.sessionLinkHost.endPreparedOversightPreparation(sessionID) } }
         let initial: ReadTarget
         switch AgentSessionRuntimeStore.shared.resolveWriter(sessionID: sessionID) {
         case let .unique(writer):
@@ -365,10 +367,10 @@ extension AgentRunHostAdmission {
                 try await requireCurrent()
                 return try await host.forwardHostAgentRunSteer(args, invocation: invocation)
             }
-            manager.beginPreparedOversightPreparation(sessionID)
+            manager.sessionLinkHost.beginPreparedOversightPreparation(sessionID)
             holdingPreparation = true
             let environment = try captureContinuationProviderEnvironment()
-            let prepared = await manager.prepareSavedOversightTarget(
+            let prepared = await manager.sessionLinkHost.prepareSavedOversightTarget(
                 sessionID, providerEnvironment: environment, workspaceID: workspaceID, isStillAuthorized: { sourceIsCurrent }
             )
             let restored: AgentSessionRuntimeStore.Writer
@@ -440,7 +442,7 @@ extension AgentRunHostAdmission {
         }
         guard let qualified else { return tools.decoratedRunValue(snapshot: AgentRunMCPToolService.agentRunExpiredSnapshot(sessionID: sessionID), workflow: workflow, delivery: delivery) }
         if let targetHost = qualified.command.writer.scope.executableHost {
-            manager.retainChildControl(qualified.command, host: targetHost)
+            manager.sessionLinkHost.retainChildControl(qualified.command, host: targetHost)
         }
         let access = readAccess(for: [qualified], operation: .runSteer)
         let snapshot = await access.snapshot(sessionID)
@@ -486,7 +488,7 @@ extension AgentRunHostAdmission {
             let restored = try await requireSingleSteerTarget(original.sessionID)
             guard restored.command.identity == original.command.identity, restored.registration == context.registration,
                   restored.controlActivationID == context.activationID else { throw MCPFileToolAuthorityFailure.superseded }
-            WindowStatesManager.shared.retainChildControl(restored.command, host: targetHost)
+            WindowStatesManager.shared.sessionLinkHost.retainChildControl(restored.command, host: targetHost)
             return (restored, context)
         } catch {
             if session.mcpControlContext == context {

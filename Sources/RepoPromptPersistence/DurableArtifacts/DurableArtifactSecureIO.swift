@@ -101,6 +101,9 @@ package struct DurableArtifactStoreHooks: @unchecked Sendable {
     package static let live = DurableArtifactStoreHooks(
         now: { UInt64(max(0, Date().timeIntervalSince1970)) },
         randomBytes: { count in
+            guard count >= 0 else {
+                throw DurableArtifactStoreError.ioFailure(operation: "secure-random", code: EINVAL)
+            }
             do {
                 return try PlatformCrypto.randomBytes(count: count)
             } catch let PlatformCryptoError.entropyUnavailable(code) {

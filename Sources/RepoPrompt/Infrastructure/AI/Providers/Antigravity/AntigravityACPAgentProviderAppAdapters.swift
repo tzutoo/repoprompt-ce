@@ -7,7 +7,7 @@ import RepoPromptProcess
 import RepoPromptSettingsCore
 
 typealias AntigravityCLILocator = RepoPromptACPProviders.AntigravityCLILocator
-typealias AntigravityIsolatedProfile = RepoPromptACPProviders.AntigravityIsolatedProfile
+typealias AntigravityTemporaryWorkspace = RepoPromptACPProviders.AntigravityTemporaryWorkspace
 typealias AntigravityAgentToolPreferences = RepoPromptACPProviders.AntigravityAgentToolPreferences
 typealias AntigravityACPControllerModelDiscoveryClient = RepoPromptACPProviders.AntigravityACPControllerModelDiscoveryClient
 typealias AntigravityACPHeadlessAgentProvider = RepoPromptACPProviders.AntigravityACPHeadlessAgentProvider
@@ -17,9 +17,7 @@ extension AntigravityACPAgentProvider {
     init(
         executablePath: String = "agy_acp_server.par",
         harnessPath: String? = nil,
-        includeRepoPromptMCPServer: Bool = true,
-        isolatedProfile: URL? = nil,
-        customAgentName: String? = nil
+        operation: Operation = .agentMode
     ) {
         self.init(
             executablePath: executablePath,
@@ -33,9 +31,7 @@ extension AntigravityACPAgentProvider {
             },
             toolNames: ACPAppToolNameResolution.current,
             installedCLI: { AntigravityCLILocator.installedCommand() },
-            includeRepoPromptMCPServer: includeRepoPromptMCPServer,
-            isolatedProfile: isolatedProfile,
-            customAgentName: customAgentName
+            operation: operation
         )
     }
 }
@@ -86,17 +82,18 @@ extension AntigravityAgentToolPreferences {
 }
 
 extension AntigravityACPHeadlessAgentProvider {
-    convenience init(modelString: String?) {
+    convenience init(
+        modelString: String?,
+        workspace: AntigravityTemporaryWorkspace = AntigravityTemporaryWorkspace(),
+        makeProvider: @escaping @Sendable () async throws -> AntigravityACPAgentProvider = {
+            AntigravityACPAgentProvider(operation: .contextBuilder)
+        }
+    ) {
         self.init(
             modelString: modelString,
+            workspace: workspace,
             hostFactory: { ACPAgentSessionAppHost(allowsModelCatalogPublication: false) },
-            providerFactory: { profile in
-                AntigravityACPAgentProvider(
-                    includeRepoPromptMCPServer: true,
-                    isolatedProfile: profile.url,
-                    customAgentName: profile.agentName
-                )
-            }
+            makeProvider: makeProvider
         )
     }
 }
@@ -106,13 +103,7 @@ extension AntigravityChatProvider {
         self.init(
             hostFactory: { ACPAgentSessionAppHost(allowsModelCatalogPublication: false) },
             modelNameResolver: { $0.modelName },
-            providerFactory: { profile in
-                AntigravityACPAgentProvider(
-                    includeRepoPromptMCPServer: false,
-                    isolatedProfile: profile.url,
-                    customAgentName: profile.agentName
-                )
-            }
+            providerFactory: { AntigravityACPAgentProvider(operation: .chat) }
         )
     }
 }

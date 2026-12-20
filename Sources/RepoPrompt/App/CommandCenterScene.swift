@@ -36,16 +36,40 @@ final class CommandCenterWindowOpener {
     }
 }
 
-struct CommandCenterCommands: Commands {
+/// Keep unrelated settings and shortcut edits out of the Window command group.
+@MainActor
+final class CommandCenterMenuItem: ObservableObject {
+    static let shared = CommandCenterMenuItem(settings: .shared, display: GlobalKeyboardShortcutsCoordinator.shared.bindingDisplay)
+    @Published private(set) var title: String?
+    private var observation: AnyCancellable?
+
+    init(settings: GlobalSettingsStore, display: KeyboardShortcutBindingDisplay) {
+        func currentTitle() -> String? {
+            settings.experimentalCommandCenter() ? display.title("Command Center", for: .showCommandCenter) : nil
+        }
+        title = currentTitle()
+        observation = settings.objectWillChange
+            .merge(with: display.objectWillChange)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                let updated = currentTitle()
+                if self?.title != updated { self?.title = updated }
+            }
+    }
+}
+
+struct WindowMenuCommands: Commands {
     @Environment(\.openWindow) private var openWindow
-    @ObservedObject private var display = GlobalKeyboardShortcutsCoordinator.shared.bindingDisplay
-    @ObservedObject private var settings = GlobalSettingsStore.shared
+    @ObservedObject private var commandCenter = CommandCenterMenuItem.shared
 
     var body: some Commands {
         CommandGroup(before: .windowList) {
-            if settings.experimentalCommandCenter() {
-                Button(display.title("Command Center", for: .showCommandCenter)) {
-                    guard settings.experimentalCommandCenter() else { return }
+            Button("MCP Connections…") {
+                MCPBackgroundModeCoordinator.shared.showConnectionsDashboard()
+            }
+            if let title = commandCenter.title {
+                Button(title) {
+                    guard GlobalSettingsStore.shared.experimentalCommandCenter() else { return }
                     openWindow(id: "command-center")
                 }
             }
@@ -65,7 +89,8 @@ enum CommandCenterConversationHost {
     /// own catalog; this never substitutes for the canonical live-owner validation below.
     static func load(
         _ row: CommandCenterSessionRow, isEnabled: @escaping @MainActor () -> Bool,
-        workspaceStore: DomainWorkspaceStore? = nil
+        workspaceStore: DomainWorkspaceStore? = nil,
+        sessionData: AgentSessionDataService = .shared
     ) async -> CommandCenterConversationModel.LoadResult {
         let manager = WindowStatesManager.shared
         guard isEnabled(), !Task.isCancelled, !manager.isTerminating else {
@@ -91,15 +116,16 @@ enum CommandCenterConversationHost {
         case .absent:
             break
         }
-        guard !manager.hasPreparedRuntime(row.sessionID) else {
+        guard !manager.sessionLinkHost.hasPreparedRuntime(row.sessionID) else {
             return .unavailable("This session's runtime moved or is being prepared. Select it again after the transition completes.")
         }
         // Browsing history must not materialize a runtime, even when its workspace is open.
-        return await loadSaved(row, isEnabled: isEnabled, store: workspaceStore ?? AppDomainRuntimeComposition.shared.runtime.workspaceStore)
+        return await loadSaved(row, isEnabled: isEnabled, store: workspaceStore ?? AppDomainRuntimeComposition.shared.runtime.workspaceStore, sessionData: sessionData)
     }
 
     private static func loadSaved(
-        _ row: CommandCenterSessionRow, isEnabled: @escaping @MainActor () -> Bool, store: DomainWorkspaceStore
+        _ row: CommandCenterSessionRow, isEnabled: @escaping @MainActor () -> Bool, store: DomainWorkspaceStore,
+        sessionData: AgentSessionDataService
     ) async -> CommandCenterConversationModel.LoadResult {
         let catalog = await store.snapshot()
         guard isEnabled(), !Task.isCancelled, !WindowStatesManager.shared.isTerminating,
@@ -107,8 +133,9 @@ enum CommandCenterConversationHost {
               let document = catalog.workspaces.first(where: { $0.document.workspaceID == row.workspaceID })?.document
         else { return .unavailable("This project's saved history is unavailable.") }
         do {
-            guard let session = try await AgentSessionDataService.shared.readSavedConversation(
-                id: row.sessionID, workspaceID: row.workspaceID, directory: document.fileURL.deletingLastPathComponent()
+            let workspace = try WorkspaceModel.sessionWorkspace(from: document)
+            guard let session = try await sessionData.readSavedConversation(
+                id: row.sessionID, for: workspace
             ) else { return .unavailable("This saved conversation no longer exists.") }
             let current = await store.snapshot()
             guard isEnabled(), !Task.isCancelled, !WindowStatesManager.shared.isTerminating,
@@ -138,7 +165,7 @@ enum CommandCenterConversationHost {
             case .absent:
                 break
             }
-            guard !WindowStatesManager.shared.hasPreparedRuntime(row.sessionID) else {
+            guard !WindowStatesManager.shared.sessionLinkHost.hasPreparedRuntime(row.sessionID) else {
                 return .unavailable("This session's runtime moved or is being prepared. Select it again after the transition completes.")
             }
             return .saved(session, isCurrent: {
@@ -149,7 +176,7 @@ enum CommandCenterConversationHost {
                 guard case .unavailable(.absent) = AgentSessionRuntimeStore.shared.resolveWriter(sessionID: row.sessionID) else {
                     return false
                 }
-                return !manager.hasPreparedRuntime(row.sessionID)
+                return !manager.sessionLinkHost.hasPreparedRuntime(row.sessionID)
                     && current.uniqueRuntimeOwners[row.sessionID] == nil
                     && current.agrees(sessionID: row.sessionID, workspaceID: row.workspaceID)
             })

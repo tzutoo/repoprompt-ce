@@ -484,7 +484,7 @@ final class AgentModelsSettingsViewModel: ObservableObject {
         settingsManager.setWorkspaceAgentModelsInheritanceMode(workspaceID: workspaceID, mode: mode)
         reloadScopedState()
         refresh()
-        postShouldRefresh(reason: "agent_models.inheritance_mode")
+        postShouldRefresh(reason: "agent_models.inheritance_mode", scope: .workspace(workspaceID))
     }
 
     // MARK: - Refresh
@@ -614,7 +614,7 @@ final class AgentModelsSettingsViewModel: ObservableObject {
         settingsManager.copyAgentModelsProfile(from: .global, to: .workspace(workspaceID))
         reloadScopedState()
         refresh()
-        postShouldRefresh(reason: "agent_models.copy_global_to_workspace")
+        postShouldRefresh(reason: "agent_models.copy_global_to_workspace", scope: .workspace(workspaceID))
     }
 
     func copyWorkspaceSettingsToGlobal() {
@@ -622,7 +622,7 @@ final class AgentModelsSettingsViewModel: ObservableObject {
         settingsManager.copyAgentModelsProfile(from: .workspace(workspaceID), to: .global)
         reloadScopedState()
         refresh()
-        postShouldRefresh(reason: "agent_models.copy_workspace_to_global")
+        postShouldRefresh(reason: "agent_models.copy_workspace_to_global", scope: .global)
     }
 
     // MARK: - Row-level Apply
@@ -754,7 +754,7 @@ final class AgentModelsSettingsViewModel: ObservableObject {
         )
         reloadScopedState()
         refresh()
-        postShouldRefresh(reason: "agent_models.context_builder_model_parameter")
+        postShouldRefresh(reason: "agent_models.context_builder_model_parameter", scope: expectedScope)
     }
 
     /// The saved `.thinking` pin value for the current Context Builder selection, if any.
@@ -792,7 +792,8 @@ final class AgentModelsSettingsViewModel: ObservableObject {
 
     func applyAllRecommendations(includePresetExposure: Bool = false) {
         guard showsRecommendationActions else { return }
-        guard workspaceID != nil else { return }
+        guard let workspaceID else { return }
+        let scope = editingScope
         isApplyingAll = true
 
         // Resolve every recommendation up front, then apply them to the live base inside one
@@ -841,10 +842,18 @@ final class AgentModelsSettingsViewModel: ObservableObject {
             refresh()
         }
 
-        if includePresetExposure, let presetExposure = recommendations.mcpPresetExposure {
+        // Use the global preset state refreshed by the guarded write, even after a workspace edit.
+        let presetExposure = includePresetExposure ? recommendations.mcpPresetExposure : nil
+        if let presetExposure {
             engine.applyMCPPresetExposure(presetExposure)
         }
-        postRecommendationsDidApply(reason: "agent_models.apply_all_recommendations")
+        RecommendationApplyNotification.post(
+            sourceWorkspaceID: workspaceID,
+            agentModelsScope: mutatesProfile ? scope : nil,
+            includesPresetExposure: presetExposure != nil,
+            reason: "agent_models.apply_all_recommendations",
+            notificationCenter: notificationCenter
+        )
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
             self?.isApplyingAll = false
         }
@@ -875,7 +884,7 @@ final class AgentModelsSettingsViewModel: ObservableObject {
                     )
                     reloadScopedState()
                     refresh()
-                    postShouldRefresh(reason: "agent_models.context_builder_model_parameter")
+                    postShouldRefresh(reason: "agent_models.context_builder_model_parameter", scope: expectedScope)
                 },
                 onClearCursorParameter: { [weak self] option, identity in
                     guard let self else { return }
@@ -890,7 +899,7 @@ final class AgentModelsSettingsViewModel: ObservableObject {
                     )
                     reloadScopedState()
                     refresh()
-                    postShouldRefresh(reason: "agent_models.context_builder_model_parameter")
+                    postShouldRefresh(reason: "agent_models.context_builder_model_parameter", scope: expectedScope)
                 }
             ) { [weak self] selectedAgent, selectedOption in
                 self?.setContextBuilderSelection(agent: selectedAgent, modelRaw: selectedOption.rawValue)
@@ -1127,18 +1136,30 @@ final class AgentModelsSettingsViewModel: ObservableObject {
         var profile = live.profile
         mutation(&profile)
 
+        // A store without the application bridge still needs the queued refresh as a fallback.
+        let store = settingsManager.globalSettingsStore
+        let expected = AgentModelsSettingsNotification.userInfo(scope: liveScope) as NSDictionary
+        var deliveredStore: ObjectIdentifier?
+        let delivery = notificationCenter.publisher(for: .agentModelsSettingsDidChange).sink { notice in
+            guard notice.object as? GlobalSettingsStore === store,
+                  let info = notice.userInfo,
+                  expected.isEqual(to: info)
+            else { return }
+            deliveredStore = ObjectIdentifier(store)
+        }
         switch liveScope {
         case .global:
-            guard settingsManager.globalSettingsStore.setGlobalAgentModelsProfileWithDeferredSave(
+            guard store.setGlobalAgentModelsProfileWithDeferredSave(
                 profile,
                 contextBuilderWriteIntent: contextBuilderWriteIntent
             ) else { return false }
         case let .workspace(workspaceID):
             settingsManager.setWorkspaceAgentModelsProfile(workspaceID: workspaceID, profile: profile)
         }
+        delivery.cancel()
         reloadScopedState()
         refresh()
-        postShouldRefresh(reason: reason)
+        postShouldRefresh(reason: reason, scope: liveScope, deliveredStore: deliveredStore)
         return true
     }
 
@@ -1150,15 +1171,11 @@ final class AgentModelsSettingsViewModel: ObservableObject {
     /// erase a pin written by the role-defaults popover.
     @discardableResult
     private func updateRoleDefaultOverrides(_ edit: (inout [String: String]) -> Void) -> Bool {
-        let committed = updateSelectedProfile(reason: "agent_models.role_defaults") { profile in
+        updateSelectedProfile(reason: "agent_models.role_defaults") { profile in
             var overrides = profile.mcpAgentRoleOverrides ?? [:]
             edit(&overrides)
             profile.mcpAgentRoleOverrides = overrides.isEmpty ? nil : overrides
         }
-        if committed {
-            postAgentRoleDefaultsChanged()
-        }
-        return committed
     }
 
     private func setContextBuilderSelection(agent: AgentProviderKind, modelRaw: String) {
@@ -1171,13 +1188,21 @@ final class AgentModelsSettingsViewModel: ObservableObject {
         }
     }
 
-    private func postShouldRefresh(reason: String) {
+    private func postShouldRefresh(
+        reason: String,
+        scope: AgentModelsEditingScope,
+        deliveredStore: ObjectIdentifier? = nil
+    ) {
+        // A workspace switch before delivery must not redirect the accepted edit.
+        let sourceWorkspaceID = workspaceID
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            var userInfo: [String: Any] = ["reason": reason]
-            if let workspaceID {
-                userInfo["workspaceID"] = workspaceID
-            }
+            var userInfo = AgentModelsSettingsNotification.userInfo(
+                scope: scope,
+                sourceWorkspaceID: sourceWorkspaceID
+            )
+            userInfo["reason"] = reason
+            userInfo[AgentModelsSettingsNotification.deliveredStoreKey] = deliveredStore
             notificationCenter.post(
                 name: .recommendationsShouldRefresh,
                 object: nil,

@@ -112,17 +112,17 @@ final class MCPHostRouteResourceTests: XCTestCase {
         XCTAssertEqual(renewedReceipts?.count, 1)
         XCTAssertNotEqual(renewedReceipts?.last?.policyID, firstReceipt.policyID)
         let oldExecution = UUID(), newExecution = UUID(), localExecution = UUID()
-        var oldCancellationCount = 0
-        var newCancellationCount = 0
-        var localCancellationCount = 0
+        let oldCancellationCount = OSAllocatedUnfairLock(initialState: 0)
+        let newCancellationCount = OSAllocatedUnfairLock(initialState: 0)
+        let localCancellationCount = OSAllocatedUnfairLock(initialState: 0)
         try route.toolExecutionRuntime.registerToolExecution(
             executionID: oldExecution, runID: runID, connectionID: nil, toolName: "old-policy",
             runRoutingRegistrationID: XCTUnwrap(renewedReceipts?.last).policyID,
-            cancel: { oldCancellationCount += 1 }
+            cancel: { oldCancellationCount.withLock { $0 += 1 } }
         )
         route.toolExecutionRuntime.registerToolExecution(
             executionID: localExecution, runID: runID, connectionID: nil, toolName: "trusted-local",
-            cancel: { localCancellationCount += 1 }
+            cancel: { localCancellationCount.withLock { $0 += 1 } }
         )
         await manager.cleanupRunRoutingState(ownedBy: firstReceipt)
         let waiterAfterRepeatedProcessCleanup = await MCPRoutingWaiter.generation(runID: runID)
@@ -139,7 +139,7 @@ final class MCPHostRouteResourceTests: XCTestCase {
         try route.toolExecutionRuntime.registerToolExecution(
             executionID: newExecution, runID: runID, connectionID: nil, toolName: "successor-policy",
             runRoutingRegistrationID: XCTUnwrap(replacementReceipts?.last).policyID,
-            cancel: { newCancellationCount += 1 }
+            cancel: { newCancellationCount.withLock { $0 += 1 } }
         )
         originalCommandIsCurrent.withLock { $0 = false }
         let cancelledWaiter = Task { await original.cancelAndCleanup() }
@@ -150,9 +150,9 @@ final class MCPHostRouteResourceTests: XCTestCase {
         let waiterAfterOldCleanup = await MCPRoutingWaiter.generation(runID: runID)
         XCTAssertNotNil(policyAfterOldCleanup)
         XCTAssertEqual(waiterAfterOldCleanup, replacementGeneration)
-        XCTAssertEqual(oldCancellationCount, 1)
-        XCTAssertEqual(newCancellationCount, 0)
-        XCTAssertEqual(localCancellationCount, 0)
+        XCTAssertEqual(oldCancellationCount.withLock { $0 }, 1)
+        XCTAssertEqual(newCancellationCount.withLock { $0 }, 0)
+        XCTAssertEqual(localCancellationCount.withLock { $0 }, 0)
         XCTAssertFalse(route.toolExecutionRuntime.containsExecution(oldExecution))
         XCTAssertTrue(route.toolExecutionRuntime.containsExecution(newExecution))
         let oldOutcome = await original.currentRoutingTerminalOutcome()
@@ -162,8 +162,8 @@ final class MCPHostRouteResourceTests: XCTestCase {
         let finalWaiter = await MCPRoutingWaiter.generation(runID: runID)
         XCTAssertNil(finalPolicy)
         XCTAssertNil(finalWaiter)
-        XCTAssertEqual(newCancellationCount, 1)
-        XCTAssertEqual(localCancellationCount, 0, "An unqualified invocation is not owned by a provider registration")
+        XCTAssertEqual(newCancellationCount.withLock { $0 }, 1)
+        XCTAssertEqual(localCancellationCount.withLock { $0 }, 0, "An unqualified invocation is not owned by a provider registration")
         route.toolExecutionRuntime.unregisterToolExecution(executionID: localExecution)
         await route.close()
     }
@@ -375,15 +375,15 @@ final class MCPHostRouteResourceTests: XCTestCase {
         let owner = MCPHostRouteResources(identity: MCPRouteIdentityAllocator.allocateHost(), coordinator: nil)
         let run = UUID(), connection = UUID(), execution = UUID()
         let pending = try XCTUnwrap(owner.runRouteBindings.beginPendingPolicy(connectionID: connection, runID: run, windowID: owner.identity.routeID))
-        var cancellations = 0
-        owner.toolExecutionRuntime.registerToolExecution(executionID: execution, runID: run, connectionID: connection, toolName: "read_file") { cancellations += 1 }
+        let cancellations = OSAllocatedUnfairLock(initialState: 0)
+        owner.toolExecutionRuntime.registerToolExecution(executionID: execution, runID: run, connectionID: connection, toolName: "read_file") { cancellations.withLock { $0 += 1 } }
         owner.closeDomainAdmission()
         XCTAssertTrue(owner.runRouteBindings.isCurrent(pending), "Legacy domain close must not withdraw the run's mapping owner before drain")
         await owner.close()
         XCTAssertFalse(owner.runRouteBindings.hasCurrentMapping(runID: run, connectionID: connection))
         XCTAssertEqual(owner.runRouteBindings.register(connectionID: UUID(), runID: run, windowID: owner.identity.routeID), .refusedOwnerUnavailable)
         XCTAssertNil(owner.runRouteBindings.beginPendingPolicy(connectionID: UUID(), runID: run, windowID: owner.identity.routeID))
-        XCTAssertEqual(cancellations, 0)
+        XCTAssertEqual(cancellations.withLock { $0 }, 0)
         XCTAssertTrue(owner.toolExecutionRuntime.containsExecution(execution))
         XCTAssertTrue(owner.runRouteBindings.rollback(pending, removingContext: {}))
         owner.toolExecutionRuntime.unregisterToolExecution(executionID: execution)
@@ -561,10 +561,10 @@ final class MCPHostRouteResourceTests: XCTestCase {
             _ = owner.runRouteBindings.register(
                 connectionID: connection, runID: run, windowID: routeID, cleanupReceipt: receipt
             )
-            var cancellations = 0
+            let cancellations = OSAllocatedUnfairLock(initialState: 0)
             owner.toolExecutionRuntime.registerToolExecution(
                 executionID: execution, runID: run, connectionID: connection, toolName: "read_file"
-            ) { cancellations += 1 }
+            ) { cancellations.withLock { $0 += 1 } }
 
             XCTAssertNil(WindowStatesManager.shared.window(withID: routeID))
             let resolvedRoute = await manager.windowIDForRunID(run)
@@ -594,15 +594,15 @@ final class MCPHostRouteResourceTests: XCTestCase {
             WindowStatesManager.shared.registerWindowState(window)
             let windowRuntime = window.mcpServer.routeResources.toolExecutionRuntime
             let windowExecution = UUID()
-            var windowCancellations = 0
+            let windowCancellations = OSAllocatedUnfairLock(initialState: 0)
             windowRuntime.registerToolExecution(
                 executionID: windowExecution, runID: run, connectionID: connection, toolName: "read_file"
-            ) { windowCancellations += 1 }
+            ) { windowCancellations.withLock { $0 += 1 } }
             let cancelled = await manager.debugCancelActiveToolsOwnedByConnection(connection)
             XCTAssertEqual(cancelled, 2)
-            XCTAssertEqual(windowCancellations, 1)
+            XCTAssertEqual(windowCancellations.withLock { $0 }, 1)
             XCTAssertFalse(windowRuntime.containsExecution(windowExecution))
-            XCTAssertEqual(cancellations, 1)
+            XCTAssertEqual(cancellations.withLock { $0 }, 1)
             XCTAssertFalse(owner.toolExecutionRuntime.containsExecution(execution))
 
             WindowStatesManager.shared.unregisterWindowState(window)
@@ -692,7 +692,7 @@ final class MCPHostRouteResourceTests: XCTestCase {
             let executions = owner.toolExecutionRuntime
             let definition = try XCTUnwrap(MCPDomainCanonicalToolDefinitions.definition(named: "read_file"))
             let binding = MCPDomainToolBinding(definition: definition) { _ in
-                await .bool(executions.activeExecutionCount == 1)
+                .bool(executions.activeExecutionCount == 1)
             }
             let binder = MCPAppToolBinder(windowID: routeID) { name, _, arguments, implementation in
                 let invocation = MCPAppToolInvocation(toolName: name, windowID: routeID, context: .trustedLocal(
@@ -746,7 +746,7 @@ final class MCPHostRouteResourceTests: XCTestCase {
                     )),
                     ownerIdentity: ObjectIdentifier(owner), indexedRunID: rejectedRun,
                     validateInvocation: { _, _, _ in await !owner.isClosing },
-                    presentation: .init(registered: { _, _ in owner.closeDomainAdmission() })
+                    presentation: .init(didStart: { _, _ in owner.closeDomainAdmission() }, finished: { _ in })
                 ) { XCTFail("A retired route cannot dispatch its provider")
                     return false
                 }
@@ -1587,6 +1587,62 @@ final class ContextBuilderSelectionTransactionTests: XCTestCase {
         XCTAssertEqual(result.committedTab?.tab.selection, discoveredSelection)
     }
 
+    func testOwnedRetryRestoresDetachedSelectionOnRollbackAndCommitsOnlyTheLastChild() async throws {
+        try await checkOwnedRetryRollback(detachFirst: true)
+    }
+
+    func testOwnedRetryPreservesLiveSelectionWithoutRevivingDisplacedAuthority() async throws {
+        try await checkOwnedRetryRollback(detachFirst: false)
+    }
+
+    private func checkOwnedRetryRollback(detachFirst: Bool) async throws {
+        let fixture = try await makeFixture(name: "owned-discovery-retry")
+        defer { fixture.cleanup() }
+        let initial = StoredSelection(selectedPaths: [fixture.fileA.path])
+        try await fixture.seedCanonical(initial)
+        let server = fixture.window.mcpServer
+        let route = server.routeResources
+        let routing = server.makeRunRouting(route: route)
+        let bindings = route.runRouteBindings
+        let runID = fixture.runID
+        let name = "retry-\(runID)"
+        func receipt() -> MCPRunRoutingCleanupReceipt {
+            MCPRunRoutingCleanupReceipt(
+                managerIdentity: ObjectIdentifier(ServerNetworkManager.shared), policyID: UUID(),
+                runID: runID, routeID: fixture.window.windowID, routingAuthorityGeneration: 1,
+                routingWaitGeneration: UUID(), routeOwner: route
+            )
+        }
+        let context = try fixture.makeContext(selection: initial)
+        server.installFrozenTabContext(route: route, clientID: nil, clientName: name, context: context)
+        let first = fixture.connectionID
+        _ = try XCTUnwrap(routing.install(route, receipt(), first, name, nil))
+        let discovered = StoredSelection(selectedPaths: [fixture.fileB.path])
+        bindings.tabContextByConnectionID[first]?.selection = discovered
+        if detachFirst {
+            XCTAssertTrue(server.detachContextBuilderTabContextForDiscoveryTeardown(route: route, connectionID: first, runID: runID))
+        }
+        XCTAssertNil(routing.install(route, receipt(), UUID(), name, UUID()))
+        let failed = UUID()
+        let pending = try XCTUnwrap(routing.install(route, receipt(), failed, name, nil))
+        XCTAssertEqual(bindings.tabContextByConnectionID[failed]?.selection, discovered)
+        XCTAssertEqual(routing.rollback(route, pending.token, name, nil), .restored)
+        XCTAssertEqual(server.contextBuilderFinalContextConnectionID(route: route, runID: runID), first)
+        XCTAssertFalse(bindings.hasCurrentMapping(runID: runID, connectionID: first))
+        let last = UUID()
+        _ = try XCTUnwrap(routing.install(route, receipt(), last, name, context.tabID))
+        XCTAssertEqual(bindings.tabContextByConnectionID[last]?.selection, discovered)
+        let final = StoredSelection(selectedPaths: [fixture.fileC.path])
+        bindings.tabContextByConnectionID[last]?.selection = final
+        XCTAssertTrue(server.detachContextBuilderTabContextForDiscoveryTeardown(route: route, connectionID: last, runID: runID))
+        XCTAssertEqual(server.contextBuilderFinalContextConnectionID(route: route, runID: runID), last)
+        let result = await server.commitContextBuilderTabContext(
+            route: route, connectionID: last, expectedRunID: runID, isStillCurrent: { true }
+        )
+        XCTAssertEqual(result.outcome, .committed)
+        XCTAssertEqual(result.committedTab?.tab.selection, final)
+    }
+
     func testRolledBackPendingPolicyReplacementKeepsDisplacedDiscoveryContext() async throws {
         let storageRoot = try makeTestDirectory(name: "DiscoveryHandoffRollback")
         let runtime = MCPDomainRuntime(configuration: .init(
@@ -1894,7 +1950,7 @@ private actor PolicyRefreshConnection: MCPServerConnection {
         nil
     }
 
-    func start(approvalHandler: @escaping (MCP.Client.Info) async -> Bool) async throws {}
+    func start(approvalHandler: @escaping @Sendable (MCP.Client.Info) async -> Bool) async throws {}
     func stop() async {}
     func abortForExecutionWatchdog(context: MCPExecutionWatchdogTerminalContext) async {}
     func notifyToolListChanged() async {}

@@ -4,6 +4,7 @@ import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
+import RepoPromptMCPToolOutput
 import RepoPromptSettingsCore
 import RepoPromptShared
 import RepoPromptVCS
@@ -600,16 +601,6 @@ extension AgentRunMCPToolService {
             throw MCPError.invalidParams("Session '\(reference)' was not found in the active workspace.")
         }
         return sessionID
-    }
-
-    /// Parses and resolves in one step, which is all `agent_run` ever needs: it has no ledger to
-    /// consult between the two halves, so nothing here may observe them apart.
-    func resolveWorkflow(args: [String: Value]) throws -> AgentWorkflowDefinition? {
-        guard let reference = try AgentWorkflowReference.parse(args: args) else { return nil }
-        guard let workflow = reference.resolved() else {
-            throw MCPError.invalidParams(reference.notFoundMessage)
-        }
-        return workflow
     }
 
     func resolveMessage(_ value: Value?, name: String) throws -> String {

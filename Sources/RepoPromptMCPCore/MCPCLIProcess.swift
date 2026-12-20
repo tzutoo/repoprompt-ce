@@ -1082,12 +1082,16 @@ actor BootstrapSocketProxy {
     // MARK: - Handshake
 
     private func sendHandshakeRequest() throws {
+        let runBindingTicket = ProcessInfo.processInfo.environment[MCPBootstrapProtocol.runBindingTicketEnvironmentKey]
         let request = MCPBootstrapRequest(
             sessionToken: sessionToken,
             clientPid: Int(getpid()),
             clientName: clientName ?? ProcessInfo.processInfo.processName,
-            protocolVersion: kBootstrapProtocolVersion
+            runBindingTicket: runBindingTicket
         )
+        guard request.hasValidRunBinding else {
+            throw SocketProxyError.handshakeFailed(reason: "Invalid run binding")
+        }
 
         guard let jsonData = try? JSONEncoder().encode(request) else {
             throw SocketProxyError.handshakeFailed(reason: "Failed to encode request")
@@ -2635,6 +2639,8 @@ package enum CLIMode {
     case exec(ExecOptions)
     case policyAdministration([String])
     case daemon([String])
+    case agentsMapSend(validArguments: Bool)
+    case externalClientSend(validArguments: Bool)
 }
 
 private func parseToolTimeoutSeconds(_ raw: String) -> Double? {
@@ -2647,13 +2653,27 @@ private func parseToolTimeoutSeconds(_ raw: String) -> Double? {
 /// Parses command line arguments to determine CLI mode
 package func parseCLIMode(arguments: [String] = CommandLine.arguments) -> CLIMode {
     let args = arguments.dropFirst() // Skip executable name
-    var hasNonBackendUserArgs = false
+    if args.contains("--external-client-send") {
+        let flags = Array(args)
+        let valid = flags == ["--external-client-send"]
+            || flags == ["--backend", "app", "--external-client-send"]
+            || flags == ["--external-client-send", "--backend", "app"]
+        return .externalClientSend(validArguments: valid)
+    }
+    if args.contains("--agents-map-send") {
+        let flags = Array(args)
+        let valid = flags == ["--agents-map-send"]
+            || flags == ["--backend", "app", "--agents-map-send"]
+            || flags == ["--agents-map-send", "--backend", "app"]
+        return .agentsMapSend(validArguments: valid)
+    }
     if args.first == "policy" {
         return .policyAdministration(Array(args.dropFirst()))
     }
     if args.first == "daemon" {
         return .daemon(Array(args.dropFirst()))
     }
+    var hasNonBackendUserArgs = false
     var interactiveOptions = InteractiveOptions()
     var execOptions = ExecOptions()
     var isInteractive = false

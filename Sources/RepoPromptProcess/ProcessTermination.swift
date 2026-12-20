@@ -5,6 +5,7 @@
 #endif
 import Dispatch
 import Foundation
+import os
 import RepoPromptC
 
 /// Detailed child termination outcome preserving the exited-vs-signaled
@@ -314,18 +315,13 @@ package enum ProcessTermination {
     private static let appTerminationSigtermGracePeriod: TimeInterval = 0.2
     private static let appTerminationSigkillGracePeriod: TimeInterval = 0.2
     private static let appTerminationCooperativeWaitTimeout: TimeInterval = 0.75
-    private static let terminationModeLock = NSLock()
-    private static var appTerminationFastPathEnabled = false
+    private static let appTerminationFastPathEnabled = OSAllocatedUnfairLock(initialState: false)
     package static func beginAppTerminationFastPath() {
-        terminationModeLock.lock()
-        appTerminationFastPathEnabled = true
-        terminationModeLock.unlock()
+        appTerminationFastPathEnabled.withLock { $0 = true }
     }
 
     package static func resetAppTerminationFastPath() {
-        terminationModeLock.lock()
-        appTerminationFastPathEnabled = false
-        terminationModeLock.unlock()
+        appTerminationFastPathEnabled.withLock { $0 = false }
     }
 
     static func cooperativeCancellationWaitTimeout() -> TimeInterval {
@@ -369,9 +365,7 @@ package enum ProcessTermination {
     }
 
     private static func currentTiming() -> TerminationTiming {
-        terminationModeLock.lock()
-        let fastPathEnabled = appTerminationFastPathEnabled
-        terminationModeLock.unlock()
+        let fastPathEnabled = appTerminationFastPathEnabled.withLock { $0 }
 
         if fastPathEnabled {
             return TerminationTiming(

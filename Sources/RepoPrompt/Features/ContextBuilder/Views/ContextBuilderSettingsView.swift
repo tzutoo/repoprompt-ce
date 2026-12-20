@@ -27,10 +27,7 @@ struct ContextBuilderSettingsView: View {
     let windowID: Int
     var onNavigate: ((SettingsTab) -> Void)?
 
-    @ObservedObject private var fontScale = FontScaleManager.shared
-    private var fontPreset: FontScalePreset {
-        fontScale.preset
-    }
+    @Environment(\.repoPromptFontScalePreset) private var fontPreset
 
     private var selectedModelContextWindowTokens: Int {
         ContextBuilderBudgetResolver.contextWindowTokens(

@@ -43,7 +43,6 @@
         "RepoPromptACPProviders",
         "RepoPromptCodexProvider",
         "RepoPromptAIContracts",
-        "CCodexZstdDecoder",
         "CSwiftPCRE2",
         "Cuchardet",
         "UniversalCharsetDetection",
@@ -221,6 +220,7 @@
     "RepoPromptCodexProvider": {
       "source_root": "Sources/RepoPromptCodexProvider",
       "allowed_dependencies": [
+        "CCodexZstdDecoder",
         "RepoPromptAIContracts",
         "RepoPromptDomainRuntime",
         "RepoPromptMCPCore",
@@ -255,7 +255,8 @@
         "RepoPromptPlatform",
         "RepoPromptProcess",
         "RepoPromptSecureStorage",
-        "RepoPromptSettingsCore"
+        "RepoPromptSettingsCore",
+        "RepoPromptShared"
       ],
       "test_target": "RepoPromptACPProvidersTests",
       "app_free_tests": true
@@ -463,6 +464,7 @@
         "RepoPromptDomainRuntime",
         "RepoPromptMCPCore",
         "RepoPromptShared",
+        "RepoPromptTestSandboxPreflight",
         "RepoPromptTestSupport",
         "RepoPromptVCS"
       ]
@@ -595,6 +597,10 @@
         "RepoPromptPlatform"
       ]
     },
+    "RepoPromptTestSandboxPreflight": {
+      "source_root": "Tests/RepoPromptTestSandboxPreflight",
+      "allowed_dependencies": []
+    },
     "RepoPromptTestSupport": {
       "source_root": "Tests/RepoPromptTestSupport",
       "allowed_dependencies": []
@@ -634,6 +640,7 @@
         "RepoPromptSettingsCore",
         "RepoPromptProviderQuota",
         "RepoPromptShared",
+        "RepoPromptTestSandboxPreflight",
         "RepoPromptTestSupport",
         "RepoPromptWorkspaceCore",
         "RepoPromptWorkspaceContext",
@@ -801,6 +808,7 @@
       "source_root": "Sources/RepoPromptMCPToolOutput",
       "allowed_dependencies": [
         "RepoPromptACPProviders",
+        "RepoPromptAgentRuntime",
         "RepoPromptAIContracts",
         "RepoPromptDomainRuntime",
         "RepoPromptFileSystem",
@@ -816,6 +824,9 @@
       "source_root": "Tests/RepoPromptMCPToolOutputTests",
       "allowed_dependencies": [
         "RepoPromptMCPToolOutput",
+        "RepoPromptACPProviders",
+        "RepoPromptAgentRuntime",
+        "RepoPromptAIContracts",
         "RepoPromptDomainRuntime",
         "RepoPromptFileSystem",
         "RepoPromptFoundation",
@@ -1453,7 +1464,9 @@
         "Sources/RepoPrompt/Features/AgentMode/Runtime/AgentSessionHostDrainRuntime.swift",
         "Sources/RepoPrompt/Features/AgentMode/Runtime/AgentSessionRunContinuationRuntime.swift",
         "Sources/RepoPrompt/Features/AgentMode/Runtime/Usage/Claude/ClaudeWakeContextPressure.swift",
-        "Sources/RepoPrompt/Features/AgentMode/Runtime/SessionLinks/AgentSessionOversightLaunchCoordinator.swift"
+        "Sources/RepoPrompt/Features/AgentMode/Runtime/SessionLinks/AgentSessionOversightLaunchCoordinator.swift",
+        "Sources/RepoPrompt/Features/AgentMode/Runtime/SessionLinks/AgentSessionLinkToolPolicy.swift",
+        "Sources/RepoPrompt/Features/AgentMode/Runtime/SessionLinks/AgentTabSession+OverseerMessageExclusion.swift"
       ]
     },
     "DesignSystemUI": {
@@ -1615,6 +1628,24 @@
         "Sources/RepoPrompt/Infrastructure/AI/Providers/Antigravity/AntigravityACPControllerModelDiscoveryClient.swift",
         "Sources/RepoPrompt/Infrastructure/AI/Providers/Antigravity/AntigravityChatProvider.swift"
       ]
+    }
+  },
+  "frozen_app_directories": {
+    "Sources/RepoPrompt/Features/AgentMode/Runtime/SessionLinks": {
+      "owner": "RepoPromptAgentRuntime",
+      "reason": "Session-link and oversight runtime logic belongs in RepoPromptAgentRuntime or RepoPromptDomainRuntime, not new RepoPromptApp bridge files."
+    },
+    "Sources/RepoPrompt/Infrastructure/AI/Providers/Codex": {
+      "owner": "RepoPromptCodexProvider",
+      "reason": "New Codex provider runtime code belongs in RepoPromptCodexProvider, not legacy RepoPromptApp adapters."
+    },
+    "Sources/RepoPrompt/Infrastructure/MCP/Agent": {
+      "owner": "RepoPromptDomainRuntime",
+      "reason": "New MCP agent tool logic belongs in RepoPromptDomainRuntime or RepoPromptMCPToolOutput, not RepoPromptApp."
+    },
+    "Sources/RepoPrompt/Infrastructure/MCP/WindowTools": {
+      "owner": "RepoPromptDomainRuntime",
+      "reason": "New MCP tool logic belongs in RepoPromptDomainRuntime or RepoPromptMCPServer, not legacy WindowTools."
     }
   }
 }

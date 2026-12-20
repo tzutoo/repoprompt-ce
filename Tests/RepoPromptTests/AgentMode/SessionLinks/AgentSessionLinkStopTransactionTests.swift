@@ -292,7 +292,7 @@ final class AgentSessionLinkStopTransactionTests: XCTestCase {
     func testManagedStopGateSuppressesPublishedSendReadiness() throws {
         let fixture = try makeFixture()
         func snapshot() -> DomainAgentSessionObservationSnapshot {
-            AgentModeViewModel.observationSnapshot(
+            AgentSessionLinkObservationProjection.observationSnapshot(
                 for: fixture.session, candidate: fixture.candidate, subagentCounts: (running: 0, finished: 0)
             )
         }
@@ -647,9 +647,9 @@ final class AgentSessionLinkStopTransactionTests: XCTestCase {
         }
         XCTAssertNil(fixture.session.stopState.activeManagedStopBinding)
         XCTAssertTrue(AgentRunStartStopFence(session: fixture.session).permitsStart(of: fixture.session))
-        XCTAssertTrue(AgentModeViewModel.sendBlockers(AgentModeViewModel.sendReadinessInputs(
+        XCTAssertTrue(AgentSessionLinkObservationProjection.sendBlockers(AgentSessionLinkObservationProjection.sendReadinessInputs(
             session: fixture.session, candidate: fixture.candidate,
-            status: AgentModeViewModel.linkStatus(for: fixture.session, pendingInteraction: nil)
+            status: AgentSessionLinkObservationProjection.linkStatus(for: fixture.session, pendingInteraction: nil)
         )).isEmpty)
 
         fixture.session.mcpFollowUpRunPending = true
@@ -1038,9 +1038,12 @@ final class AgentSessionLinkStopTransactionTests: XCTestCase {
         )
         fixture.session.installPersistentSessionBinding(replacementBinding)
         fixture.viewModel.storeDraftText(for: fixture.tabID, "replacement draft")
+        let replacement = AgentFileAttachment(source: .url("https://example.invalid/new-draft.png"))
+        fixture.session.pendingFileAttachments = [replacement]
         releaseRestart.finish(())
         await finishedRestart.value()
         XCTAssertEqual(fixture.viewModel.draftRuntime.text(for: fixture.tabID), "replacement draft")
+        XCTAssertEqual(fixture.session.pendingFileAttachments, [replacement])
         XCTAssertNotEqual(fixture.session.runState, .running)
     }
 

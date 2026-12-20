@@ -132,6 +132,9 @@ final class WindowRemoteAgentControlService: RemoteAgentControlService {
                 throw RemoteAgentControlServiceError.unsupportedProtocol(request.protocolVersion)
             }
 
+            if request.operation == .startRun, request.workflowID != nil {
+                await AgentWorkflowStore.shared.waitForRefresh()
+            }
             try authorizeDispatch()
             let startWorkflow = request.operation == .startRun ? try resolveStartWorkflow(request.workflowID) : nil
             let files: [RemoteAttachmentUploads.File]
@@ -621,6 +624,9 @@ final class WindowRemoteAgentControlService: RemoteAgentControlService {
                 "The workspace is still opening on the Mac. Try again once it is open."
             )
         }
+        if request.operation == .startRun, request.workflowID != nil {
+            await AgentWorkflowStore.shared.waitForRefresh()
+        }
         try authorizeDispatch()
         do {
             switch request.operation {
@@ -734,7 +740,13 @@ final class WindowRemoteAgentControlService: RemoteAgentControlService {
         try context.agentMode.requireCurrentMCPWorkspaceTarget(
             target, expectedWorkspaceID: expectedWorkspaceID
         )
-        guard let interaction = context.agentMode.mcpRuntime.mcpPendingInteraction(for: session),
+        let exactApproval = session.pendingApproval(matching: interactionID)
+        let interaction: AgentRunMCPSnapshot.Interaction? = if let exactApproval {
+            context.agentMode.mcpRuntime.mcpApprovalInteraction(for: exactApproval, session: session)
+        } else {
+            context.agentMode.mcpRuntime.mcpPendingInteraction(for: session)
+        }
+        guard let interaction,
               interaction.id == interactionID,
               interaction.kind != .instruction
         else {
@@ -743,7 +755,7 @@ final class WindowRemoteAgentControlService: RemoteAgentControlService {
         let summary = AgentModeRemoteSessionQueryService.projectInteraction(
             interaction,
             createdAt: session.lastActivityAt,
-            supportsPlainApproval: session.pendingApproval?.supportsPlainApprove ?? true,
+            supportsPlainApproval: exactApproval?.supportsPlainApprove ?? session.pendingApproval?.supportsPlainApprove ?? true,
             macOnlyApprovalID: session.pendingWorktreeMergeReview?.id ?? session.pendingPermissionsRequest?.id,
             requiresLocalUserInput: session.pendingUserInputRequest?.questions.contains(where: \.isLegacyMCPToolApproval) == true
         )

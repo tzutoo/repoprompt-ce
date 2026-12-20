@@ -11,6 +11,8 @@ enum MCPIndependentHostCapabilities {
         case askUser = "ask_user"
         case agentSelf = "self_compact"
         case selfNoop = "self_noop"
+        case selfConfigureWake = "self_configure_wake"
+        case setStatus = "set_status"
         case agentSessionLink = "agent_session_link"
         case becomeOverseer = "become_overseer"
         case agentManage = "agent_manage"
@@ -31,6 +33,7 @@ enum MCPIndependentHostCapabilities {
         supportedToolNames: hostTools.union(fileTools).union([MCPWindowToolName.history]),
         projections: [
             HostTool.fileActions.rawValue: .init(operations: ["create", "move", "delete"]),
+            HostTool.sessionAdmin.rawValue: .init(operations: MCPDomainSessionAdminToolDefinition.implementedOperations),
             HostTool.agentManage.rawValue: .init(operations: Set(HostAgentManageOperation.allCases.map(\.rawValue)), allowedParameters: ["op", "roles_only"])
         ],
         contextBuilderCapabilities: .init(responseTypes: [.clarify, .plan, .question, .review], supportsExport: true)

@@ -3,6 +3,7 @@ import OSLog
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
 import RepoPromptSettingsCore
+import RepoPromptShared
 import RepoPromptWorkspaceContext
 import RepoPromptWorkspaceCore
 
@@ -123,8 +124,19 @@ struct ComposeTabState: Codable, Identifiable, Equatable {
     var sidebarGroup: String?
     /// Order of `sidebarGroup` among the workspace's groups, mirrored on every tab in the group.
     var sidebarGroupOrder: Int?
+    /// User-chosen sidebar colour id for this tab's Agent session (`WorkspaceColor` ids); nil means
+    /// None. Stored raw, so an id unknown to this build survives a re-save. Render through
+    /// `sessionColor`.
+    var color: String?
     var activeChatSessionID: UUID?
-    var activeAgentSessionID: UUID?
+    /// Only New Session creates this unbound draft. Ordinary compose tabs, copies
+    /// and provisional handoff carriers must never acquire first-send privileges.
+    var isForegroundAgentDraft = false
+    var activeAgentSessionID: UUID? {
+        didSet {
+            if activeAgentSessionID != nil { isForegroundAgentDraft = false }
+        }
+    }
 
     var selection: StoredSelection
     var expandedFolders: [String]
@@ -158,14 +170,24 @@ struct ComposeTabState: Codable, Identifiable, Equatable {
         return title.isEmpty ? nil : String(title.prefix(80))
     }
 
-    /// Matches empty, chat-placeholder and T-number titles eligible for automatic naming.
-    var hasDefaultName: Bool {
+    /// Matches empty, placeholder, and T-number titles eligible for automatic naming.
+    static func isDefaultName(_ name: String) -> Bool {
         if ChatSession.isPlaceholderName(name) { return true }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowered = trimmed.lowercased()
+        if lowered == "agent session" || lowered == "new session" { return true }
         guard trimmed.count >= 2 else { return false }
         let prefix = trimmed.prefix(1)
         guard prefix == "T" || prefix == "t" else { return false }
         return Int(trimmed.dropFirst()) != nil
+    }
+
+    var hasDefaultName: Bool {
+        Self.isDefaultName(name)
+    }
+
+    var sessionColor: WorkspaceColor? {
+        WorkspaceColor.resolve(color)
     }
 
     init(
@@ -176,6 +198,7 @@ struct ComposeTabState: Codable, Identifiable, Equatable {
         pinnedOrder: Int? = nil,
         sidebarGroup: String? = nil,
         sidebarGroupOrder: Int? = nil,
+        color: String? = nil,
         activeChatSessionID: UUID? = nil,
         activeAgentSessionID: UUID? = nil,
         selection: StoredSelection = .init(),
@@ -193,6 +216,7 @@ struct ComposeTabState: Codable, Identifiable, Equatable {
         self.pinnedOrder = pinnedOrder
         self.sidebarGroup = sidebarGroup
         self.sidebarGroupOrder = sidebarGroupOrder
+        self.color = WorkspaceColor.normalizedID(color)
         self.activeChatSessionID = activeChatSessionID
         self.activeAgentSessionID = activeAgentSessionID
         self.selection = selection
@@ -216,8 +240,11 @@ struct ComposeTabState: Codable, Identifiable, Equatable {
         sidebarGroup = (try? c.decode(String.self, forKey: .sidebarGroup))
             .flatMap(DomainAgentSessionSidebarGroup.normalizedName)
         sidebarGroupOrder = sidebarGroup == nil ? nil : try? c.decode(Int.self, forKey: .sidebarGroupOrder)
+        // Additive and optional: absent or malformed values decode as None.
+        color = WorkspaceColor.normalizedID(try? c.decode(String.self, forKey: .color))
         activeChatSessionID = try c.decodeIfPresent(UUID.self, forKey: .activeChatSessionID)
         activeAgentSessionID = try c.decodeIfPresent(UUID.self, forKey: .activeAgentSessionID)
+        isForegroundAgentDraft = activeAgentSessionID == nil && (try? c.decode(Bool.self, forKey: .isForegroundAgentDraft)) == true
         selection = (try? c.decodeIfPresent(StoredSelection.self, forKey: .selection)) ?? .init()
         expandedFolders = try c.decodeIfPresent([String].self, forKey: .expandedFolders) ?? []
         promptText = try c.decodeIfPresent(String.self, forKey: .promptText) ?? ""
@@ -236,8 +263,12 @@ struct ComposeTabState: Codable, Identifiable, Equatable {
         try c.encodeIfPresent(pinnedOrder, forKey: .pinnedOrder)
         try c.encodeIfPresent(sidebarGroup, forKey: .sidebarGroup)
         try c.encodeIfPresent(sidebarGroupOrder, forKey: .sidebarGroupOrder)
+        try c.encodeIfPresent(color, forKey: .color)
         try c.encodeIfPresent(activeChatSessionID, forKey: .activeChatSessionID)
         try c.encodeIfPresent(activeAgentSessionID, forKey: .activeAgentSessionID)
+        if isForegroundAgentDraft, activeAgentSessionID == nil {
+            try c.encode(true, forKey: .isForegroundAgentDraft)
+        }
         try c.encode(selection, forKey: .selection)
         try c.encode(expandedFolders, forKey: .expandedFolders)
         try c.encode(promptText, forKey: .promptText)
@@ -255,8 +286,10 @@ struct ComposeTabState: Codable, Identifiable, Equatable {
         case pinnedOrder
         case sidebarGroup
         case sidebarGroupOrder
+        case color
         case activeChatSessionID
         case activeAgentSessionID
+        case isForegroundAgentDraft
         case selection
         case expandedFolders
         case promptText
@@ -274,6 +307,34 @@ struct WorkspaceModel: Codable, Identifiable, Equatable {
     var schemaVersion: Int
     var dateModified: Date
     var customStoragePath: URL?
+
+    /// Runtime-only witness supplied by the authority, never decoded from workspace bytes.
+    private(set) var registeredDocumentURL: URL?
+    private(set) var registeredStorageRoot: URL?
+
+    func registered(at document: URL) -> Self {
+        var copy = self
+        copy.registeredDocumentURL = document.standardizedFileURL
+        copy.registeredStorageRoot = Self.registeredStorageRoot(for: document, customStoragePath: customStoragePath)
+        return copy
+    }
+
+    static func registeredStorageRoot(for document: URL, customStoragePath: URL?) -> URL? {
+        let root = document.deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL
+        if customStoragePath == nil, root.path != AppProfileLocations.current.workspaceRoot.standardizedFileURL.path,
+           let selected = WorkspaceStoragePreference.customStoragePath(),
+           root.path == AppProfileLocations.current.customWorkspaceDirectory(selectedDirectory: URL(fileURLWithPath: selected)).standardizedFileURL.path
+        {
+            return root
+        }
+        return nil
+    }
+
+    static func sessionWorkspace(from document: DomainWorkspaceDocument) throws -> Self {
+        let workspace = try JSONDecoder().decode(Self.self, from: document.documentBytes)
+        guard workspace.id == document.workspaceID else { throw CocoaError(.fileReadCorruptFile) }
+        return workspace.registered(at: document.fileURL)
+    }
 
     var isSystemWorkspace: Bool
     var isHiddenInMenus: Bool
@@ -293,12 +354,27 @@ struct WorkspaceModel: Codable, Identifiable, Equatable {
     var name: String
     var repoPaths: [String]
 
+    /// Only the saved destination displayed for consent may be opened or joined.
+    struct AgentOpenDestination: Equatable {
+        let id: UUID
+        let name: String
+        let repoPaths: [String]
+    }
+
+    var agentOpenDestination: AgentOpenDestination {
+        .init(id: id, name: name, repoPaths: repoPaths)
+    }
+
     /// User-chosen colour id (`workspace.json` key `color`); nil means None. Stored raw, so an id
     /// unknown to this build is preserved on re-save. Render through `workspaceColor`.
     var color: String?
 
     var workspaceColor: WorkspaceColor? {
         WorkspaceColor.resolve(color)
+    }
+
+    var acceptsWorkspaceColor: Bool {
+        !isSystemWorkspace && consolidatedIntoWorkspaceID == nil
     }
 
     var presets: [WorkspacePreset]
@@ -327,6 +403,10 @@ struct WorkspaceModel: Codable, Identifiable, Equatable {
     /// Transient decode-time signal used by workspace loaders to persist current
     /// compose-tab invariant normalization once. Excluded from CodingKeys/Equatable.
     var normalizationRequiresSave: Bool
+
+    /// An active tab shadowed a stashed tab in the decoded document. Preserve
+    /// that ambiguity for recovery even after normalizing the presentation.
+    private(set) var discardedOverlappingStashDuringDecode = false
 
     /// Transient decode-time count of compose tabs that could not be decoded and were dropped
     /// (at least 1 when the whole `composeTabs` value was unreadable). Excluded from
@@ -500,7 +580,9 @@ struct WorkspaceModel: Codable, Identifiable, Equatable {
             }
         }
         normalizationRequiresSave = false
+        let decodedStashCount = stashedTabs.count
         normalizeComposeTabInvariants()
+        discardedOverlappingStashDuringDecode = stashedTabs.count != decodedStashCount
     }
 
     func encode(to encoder: Encoder) throws {
@@ -599,8 +681,7 @@ extension WorkspaceModel {
         )
     }
 
-    /// Legacy managed scratch roots are grouped for presentation only. No document is migrated
-    /// or deleted from this heuristic, and an explicit library choice always takes precedence.
+    /// Classifies library membership without migrating or deleting workspace documents.
     var isTemporaryWorkspace: Bool {
         lifecycleKind == .scratch
     }

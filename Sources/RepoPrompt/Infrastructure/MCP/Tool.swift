@@ -71,18 +71,36 @@ public struct Tool: Sendable {
 
 enum MCPCanonicalToolSchemaCache {
     private static let schemasByName: [String: JSONSchema] = {
-        let encoder = JSONEncoder()
-        let decoder = JSONDecoder()
         var result: [String: JSONSchema] = [:]
         result.reserveCapacity(MCPDomainCanonicalToolDefinitions.definitions.count)
         for definition in MCPDomainCanonicalToolDefinitions.definitions {
-            guard let data = try? encoder.encode(definition.inputSchema),
-                  let schema = try? decoder.decode(JSONSchema.self, from: data)
-            else { continue }
+            guard let schema = try? schema(from: definition.inputSchema) else { continue }
             result[definition.name] = schema
         }
         return result
     }()
+
+    /// All entry points join one process-wide task. Only creating the task is synchronous
+    /// so a main-actor consumer never waits on the catalog's static initializer (REPOPROMPT-1GW).
+    private static let preparation = Task.detached(priority: .utility) {
+        _ = MCPDomainCanonicalToolDefinitions.warmUp()
+        _ = schemasByName.count
+    }
+
+    static func startPreparing() {
+        _ = preparation
+    }
+
+    #if DEBUG
+        @TaskLocal static var beforeFirstUseForTesting: (@Sendable () async -> Void)?
+    #endif
+
+    static func prepareForUse() async {
+        await preparation.value
+        #if DEBUG
+            await beforeFirstUseForTesting?()
+        #endif
+    }
 
     static func schema(for definition: MCPDomainToolDefinition) throws -> JSONSchema {
         if let canonical = MCPDomainCanonicalToolDefinitions.definition(named: definition.name),
@@ -91,8 +109,7 @@ enum MCPCanonicalToolSchemaCache {
         {
             return cached
         }
-        let schemaData = try JSONEncoder().encode(definition.inputSchema)
-        return try JSONDecoder().decode(JSONSchema.self, from: schemaData)
+        return try schema(from: definition.inputSchema)
     }
 
     static func canonicalDefinitionAndSchema(named name: String) -> (MCPDomainToolDefinition, JSONSchema) {
@@ -106,7 +123,7 @@ enum MCPCanonicalToolSchemaCache {
             let schema = try schema(for: definition)
             return (definition, schema)
         } catch {
-            preconditionFailure("Canonical MCP schema for '\(name)' failed to decode as JSONSchema: \(error)")
+            preconditionFailure("Canonical MCP schema for '\(name)' failed to convert to JSONSchema: \(error)")
         }
     }
 }

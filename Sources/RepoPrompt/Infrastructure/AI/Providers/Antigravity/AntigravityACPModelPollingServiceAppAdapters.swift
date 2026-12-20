@@ -44,7 +44,7 @@ extension AntigravityACPControllerModelDiscoveryClient {
     init() {
         self.init(
             hostFactory: { ACPAgentSessionAppHost() },
-            providerFactory: { AntigravityACPAgentProvider(includeRepoPromptMCPServer: false) }
+            providerFactory: { AntigravityACPAgentProvider(operation: .modelDiscovery) }
         )
     }
 }

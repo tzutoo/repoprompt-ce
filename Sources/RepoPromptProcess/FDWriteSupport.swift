@@ -31,7 +31,11 @@ package enum FDWriteSupport {
         #endif
     }
 
-    package static func writeAll(_ data: Data, to fd: Int32) throws {
+    package static func writeAll(
+        _ data: Data,
+        to fd: Int32,
+        onFirstPositiveWrite: (() -> Void)? = nil
+    ) throws {
         guard fd >= 0 else {
             throw FDWriteError.badDescriptor(errno: EBADF)
         }
@@ -43,9 +47,15 @@ package enum FDWriteSupport {
             }
 
             var offset = 0
+            var notifiedPositiveWrite = false
             while offset < rawBuffer.count {
-                let written = rpce_write_no_sigpipe(fd, baseAddress.advanced(by: offset), rawBuffer.count - offset)
+                let chunkLength = min(rawBuffer.count - offset, 65536)
+                let written = rpce_write_no_sigpipe(fd, baseAddress.advanced(by: offset), chunkLength)
                 if written > 0 {
+                    if !notifiedPositiveWrite {
+                        notifiedPositiveWrite = true
+                        onFirstPositiveWrite?()
+                    }
                     offset += Int(written)
                     continue
                 }

@@ -1,4 +1,5 @@
 import RepoPromptMCPServer
+import RepoPromptMCPToolOutput
 import RepoPromptSettingsCore
 
 // MARK: - Connection Management Components
@@ -142,6 +143,7 @@ extension ServerNetworkManager {
         if hasLiveRunAuthority {
             runRoutingAuthorityGenerationByRunID[runID, default: 0] &+= 1
             revocationFenceGenerationByRunID[runID] = runRoutingAuthorityGenerationByRunID[runID]
+            antigravityToolListPacer.dropWaiters(runID: runID)
         }
         #if DEBUG
             debugRecordRunRoutingEvent(
@@ -537,6 +539,9 @@ extension ServerNetworkManager {
         if let current = runPolicyStateByRunID[runID], current.hasSameAdmissionPolicy(as: state) {
             next.admissionRevision = current.admissionRevision
         } else {
+            if runPolicyStateByRunID[runID] != nil {
+                antigravityToolListPacer.dropWaiters(runID: runID)
+            }
             next.admissionRevision = UUID()
             advanceRunCatalogCausalWatermark(for: runID)
         }
@@ -647,7 +652,8 @@ extension ServerNetworkManager {
         sessionKey: String?,
         runID: UUID?,
         windowID: Int?,
-        purpose: MCPRunPurpose?
+        purpose: MCPRunPurpose?,
+        ticketOwner: LiveRunAffinity.TicketOwner? = nil
     ) {
         guard !clientName.isEmpty, let sessionKey, let runID, let windowID else { return }
         let resolvedPurpose = purpose ?? runPolicyStateByRunID[runID]?.purpose ?? .unknown
@@ -658,7 +664,9 @@ extension ServerNetworkManager {
             for: clientName,
             in: Array(liveRunAffinityByClientSession.keys)
         )
+        let previous = liveRunAffinityByClientSession[storageKey]?[sessionKey]
         liveRunAffinityByClientSession[storageKey, default: [:]][sessionKey] = LiveRunAffinity(
+            ticketOwner: ticketOwner ?? (previous?.runID == runID ? previous?.ticketOwner : nil),
             windowID: windowID,
             runID: runID,
             purpose: resolvedPurpose,
@@ -690,6 +698,7 @@ extension ServerNetworkManager {
             return nil
         }
         let refreshed = LiveRunAffinity(
+            ticketOwner: affinity.ticketOwner,
             windowID: cached.windowID,
             runID: affinity.runID,
             purpose: cached.purpose,
@@ -927,13 +936,30 @@ extension ServerNetworkManager {
     /// Consumes the originating registration's cleanup authority, not fresh command admission.
     /// A replacement policy may reuse both run and connection IDs; only UUID-tagged entries owned
     /// by this receipt are removed. The route owner is retained, never looked up after an await.
-    func cleanupRunRoutingState(ownedBy receipt: MCPRunRoutingCleanupReceipt) async {
+    func cleanupRunRoutingState(ownedBy receipt: MCPRunRoutingCleanupReceipt, completedDeferredTurn: Bool = false) async {
         guard receipt.managerIdentity == ObjectIdentifier(self), let routeOwner = receipt.routeOwner else { return }
+        if !completedDeferredTurn { discardDeferredTransport(receipt) }
+        if deferredCleanupWaiters[receipt.policyID] != nil {
+            await joinDeferredCleanup(receipt)
+            return
+        }
+        if completedDeferredTurn { deferredCleanupWaiters[receipt.policyID] = [] }
+        defer {
+            for waiter in deferredCleanupWaiters.removeValue(forKey: receipt.policyID) ?? [] {
+                waiter.resume()
+            }
+        }
+        if completedDeferredTurn, let transport = await captureDeferredTransport(receipt) {
+            deferredTransports[receipt.runID] = transport
+        }
         receipt.markConsumed()
         let runID = receipt.runID
         for key in Array(pendingPoliciesByClient.keys) {
             pendingPoliciesByClient[key]?.removeAll { $0.id == receipt.policyID }
             if pendingPoliciesByClient[key]?.isEmpty == true { pendingPoliciesByClient.removeValue(forKey: key) }
+        }
+        if routeOwner.identity.kind == .legacyWindow {
+            await drainWindowDiscoveryChildren(ownedBy: receipt)
         }
         let connections = runCleanupOwnershipByConnectionID.compactMap { $0.value.policyID == receipt.policyID ? $0.key : nil }
         for connectionID in connections {
@@ -944,6 +970,7 @@ extension ServerNetworkManager {
         if ownsRun {
             // All synchronous network mutations precede publication/route actor hops. A later
             // installer cannot have its policy or connection state removed by this cleanup.
+            antigravityToolListPacer.dropWaiters(runID: runID)
             runPolicyStateByRunID.removeValue(forKey: runID)
             admittedPolicyRunIDs.remove(runID)
             presentationWindowByRun.removeValue(forKey: runID)
@@ -956,7 +983,7 @@ extension ServerNetworkManager {
             runCatalogCausalWatermarkByRunID.removeValue(forKey: runID)
             await terminateRunCatalogObservation(runID: runID)
         }
-        await routeOwner.toolExecutionRuntime.cancelActiveTools(ownedBy: receipt, reason: "originating_registration_cleanup")
+        routeOwner.toolExecutionRuntime.cancelActiveTools(ownedBy: receipt, reason: "originating_registration_cleanup")
         await routeOwner.consumeCleanup(receipt)
         // Owned bootstrap registrations supply their original waiter generation. Absence is not
         // permission to resolve today's generation or invoke the legacy run-ID-only cleanup.
@@ -974,6 +1001,9 @@ extension ServerNetworkManager {
         let originalRegistration = runPolicyStateByRunID[runID]?.cleanupReceipt
         let originalAuthorityGeneration = runRoutingAuthorityGenerationByRunID[runID]
         guard originalRegistration?.routeOwner == nil else { return }
+        if windowID == nil || deferredTransports[runID]?.route.observerEndpoint.windowID == windowID {
+            deferredTransports.removeValue(forKey: runID)
+        }
         let observerCleanup = includingObserversAndWaiter ? prepareToolObserverUnregistration(for: runID) : nil
         func stillOwnsOriginalRegistration() -> Bool {
             runPolicyStateByRunID[runID]?.cleanupReceipt == originalRegistration
@@ -1003,6 +1033,7 @@ extension ServerNetworkManager {
             }
         }
         guard stillOwnsOriginalRegistration() else { return }
+        antigravityToolListPacer.dropWaiters(runID: runID)
         runPolicyStateByRunID.removeValue(forKey: runID)
         admittedPolicyRunIDs.remove(runID)
         presentationWindowByRun.removeValue(forKey: runID)
@@ -1056,10 +1087,20 @@ extension ServerNetworkManager {
     /// Explicitly clears cached run routing/policy state for any runs associated with a closed tab.
     /// Preserves window affinity while dropping tab-scoped run state.
     func cleanupRunRoutingState(forTabID tabID: UUID, windowID: Int? = nil) async {
+        // Completed turns no longer have a live run policy to enumerate.
+        deferredTransports = deferredTransports.filter { _, transport in
+            let endpoint = transport.route.observerEndpoint
+            return endpoint.tabID != tabID || (windowID != nil && endpoint.windowID != windowID)
+        }
         let targetRunIDs = runPolicyStateByRunID.compactMap { runID, state -> UUID? in
             guard state.tabID == tabID else { return nil }
             if let windowID, state.windowID != windowID {
                 return nil
+            }
+            // Fence capture before the first suspension. The originating cleanup still
+            // owns route teardown and will revalidate this receipt before publishing.
+            if let receipt = state.cleanupReceipt, deferredCleanupWaiters[receipt.policyID] != nil {
+                discardDeferredTransport(receipt)
             }
             return runID
         }

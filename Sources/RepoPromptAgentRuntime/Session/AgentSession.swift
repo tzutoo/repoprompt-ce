@@ -1,5 +1,6 @@
 import Foundation
 import RepoPromptAIContracts
+import RepoPromptCodexProvider
 import RepoPromptDomainRuntime
 import RepoPromptSettingsCore
 
@@ -187,7 +188,7 @@ package struct AgentContextWindowCapacity: Codable, Equatable {
 }
 
 /// Persisted agent mode session containing the chat transcript and configuration
-package struct AgentSession: Codable, Identifiable {
+package struct AgentSession: Codable, Identifiable, Equatable {
     // 9 adds the granular observer-session Auto-wake target UUID set.
     //
     // Organizational placement (`organizationalParentID`, `delegationScopeID`) is additive and
@@ -239,6 +240,7 @@ package struct AgentSession: Codable, Identifiable {
     /// Workflow applied to the first accepted run. The identity is write-once.
     package var originWorkflowID: String?
     package var originWorkflowDisplayName: String?
+    package var pendingComposerQueueRecovery: [AgentQueuedDraft]?
 
     /// Start time of the most recently accepted run. This is durable and is not
     /// the transient elapsed-timer value used while a run is active.
@@ -490,6 +492,7 @@ package struct AgentSession: Codable, Identifiable {
         case lastRunState
         case originWorkflowID
         case originWorkflowDisplayName
+        case pendingComposerQueueRecovery
         case lastRunStartedAt
         case providerSessionID
         case providerCleanupHandle
@@ -557,6 +560,7 @@ package struct AgentSession: Codable, Identifiable {
         )
         lastRunState = try container.decodeIfPresent(String.self, forKey: .lastRunState)
         originWorkflowID = try container.decodeIfPresent(String.self, forKey: .originWorkflowID)
+        pendingComposerQueueRecovery = try container.decodeIfPresent([AgentQueuedDraft].self, forKey: .pendingComposerQueueRecovery)
         originWorkflowDisplayName = try container.decodeIfPresent(String.self, forKey: .originWorkflowDisplayName)
         lastRunStartedAt = try container.decodeIfPresent(Date.self, forKey: .lastRunStartedAt)
         providerSessionID = try container.decodeIfPresent(String.self, forKey: .providerSessionID)
@@ -633,12 +637,8 @@ package struct AgentSession: Codable, Identifiable {
         worktreeMergeOperations = try container.decodeIfPresent([AgentSessionWorktreeMergeOperation].self, forKey: .worktreeMergeOperations) ?? []
     }
 
-    /// Coalesces whitespace and falls back to "Agent Session" when empty.
     package static func validatedName(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let collapsed = trimmed
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-        return collapsed.isEmpty ? "Agent Session" : collapsed
+        AgentSessionName.validated(raw)
     }
 }
 

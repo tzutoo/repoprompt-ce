@@ -7,12 +7,11 @@ import XCTest
 /// republish that content, unredacted, into a log file that the sanitizer never sees and that no
 /// response-shape test inspects.
 ///
-/// The shipped surface emits none of these facilities, so this guard pins that property rather than
-/// trying to prove that some future log line happens to be redacted. If a diagnostic is genuinely
+/// The lane refusal diagnostic below is the only allowed use of these facilities. If another diagnostic is genuinely
 /// needed here, add it deliberately and extend this test with the exact allowed call and the reason
 /// its arguments cannot carry overseen content.
 ///
-/// One facility is deliberately allowed: the debug-only, opt-in `WorkspaceRestorePerfLog` shared with
+/// The debug-only, opt-in `WorkspaceRestorePerfLog` is also allowed. It is shared with
 /// window/workspace restore. Its oversight call sites are compiled behind `#if DEBUG` and pass only
 /// enum-like outcome labels, counts, window IDs, and `shortID` identifier prefixes — never a
 /// transcript item, a session or workspace name, a delivered message, a worktree/backup path, or a
@@ -45,15 +44,27 @@ final class AgentSessionLinkDiagnosticsRedactionGuardTests: XCTestCase {
         "Sources/RepoPromptAgentRuntime/SessionLinks"
     ]
 
+    private static let laneRefusalDiagnostic = "Sources/RepoPromptAgentRuntime/SessionLinks/AgentSessionLaneModelRefusalDiagnostic.swift"
+
     /// Session-link files that live outside the guarded directories.
     private static let guardedFiles = [
         "Sources/RepoPromptDomainRuntime/DomainAgentSessionLinkAuthority.swift",
         "Sources/RepoPromptDomainRuntime/DomainAgentSessionLinkModels.swift",
         "Sources/RepoPromptDomainRuntime/DomainAgentSessionOperationAuthorizer.swift",
+        "Sources/RepoPromptAgentRuntime/Models/AgentMCPInteractionResponsePayload.swift",
+        "Sources/RepoPromptAgentRuntime/Models/AgentWorkflowReference.swift",
+        "Sources/RepoPromptMCPToolOutput/AgentSessionLinkInteractionResponse.swift",
+        "Sources/RepoPromptMCPToolOutput/AgentSessionLinkResponseRenderer.swift",
+        "Sources/RepoPromptMCPToolOutput/AgentMCPToolHelpers.swift",
+        "Sources/RepoPrompt/Features/Workspaces/Runtime/WorkspaceAgentFreshAdmission.swift",
+        "Sources/RepoPrompt/Features/AgentMode/Runtime/AgentSessionInteractionRuntime+Oversight.swift",
         "Sources/RepoPrompt/Infrastructure/MCP/Agent/AgentSessionLinkMCPToolService.swift",
+        "Sources/RepoPrompt/Infrastructure/MCP/Agent/AgentSessionLinkMCPToolService+SendAndParsing.swift",
+        "Sources/RepoPrompt/Infrastructure/MCP/Agent/AgentWorkflowReference.swift",
         "Sources/RepoPrompt/Infrastructure/MCP/Agent/AgentSessionTargetOperationGuard.swift",
         "Sources/RepoPrompt/Infrastructure/AI/Prompts/SystemPromptService+SessionLinks.swift",
-        "Sources/RepoPrompt/App/WindowStatesManager+AgentSessionLinks.swift",
+        "Sources/RepoPrompt/App/AppAgentSessionLinkHost.swift",
+        "Sources/RepoPrompt/App/AppAgentSessionLinkHost+Lanes.swift",
         "Sources/RepoPrompt/Features/AgentMode/ViewModels/UI/AgentMonitorPillModels.swift",
         "Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentMonitorPill.swift"
     ]
@@ -64,12 +75,31 @@ final class AgentSessionLinkDiagnosticsRedactionGuardTests: XCTestCase {
         XCTAssertGreaterThan(sources.count, 12, "guard list resolved to too few files; paths likely moved")
 
         var violations: [String] = []
+        var reviewedSinks = 0
         for url in sources {
-            let code = try Self.strippingComments(String(contentsOf: url, encoding: .utf8))
+            var code = try Self.strippingComments(String(contentsOf: url, encoding: .utf8))
+            if RepoRoot.relativePath(for: url, relativeTo: root) == Self.laneRefusalDiagnostic {
+                // Only the two closed categories can reach this sink. Keep scanning every other call.
+                let allowed = #"""
+                    package static func record(
+                        stage: Stage, reason: Reason,
+                        emit: (String) -> Void = { os_log("%{public}@", log: log, type: .default, $0) }
+                    ) {
+                        emit("Lane model refused stage=\(stage.rawValue) reason=\(reason.code)")
+                    }
+                """#
+                if let range = code.range(of: allowed) {
+                    code.removeSubrange(range)
+                    reviewedSinks += 1
+                } else {
+                    XCTFail("Review the lane refusal diagnostic for content safety before changing its log format")
+                }
+            }
             for call in Self.forbiddenCalls where Self.containsCall(call, in: code) {
                 violations.append("\(RepoRoot.relativePath(for: url, relativeTo: root)) calls \(call)(")
             }
         }
+        XCTAssertEqual(reviewedSinks, 1, "The lane refusal diagnostic must be scanned exactly once")
         XCTAssertEqual(
             violations,
             [],

@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptAgentRuntime
 
 enum AgentAdmissionPersistenceCommitEvidence: Equatable {
     case none
@@ -53,6 +54,7 @@ enum WorkspaceAgentFreshAdmission {
         workspace: WorkspaceModel,
         sessionID: UUID,
         bindingEmptyTabID: UUID? = nil,
+        bindingEmptyTabName: String? = nil,
         makeTab: () -> ComposeTabState?
     ) -> Preparation {
         let existing = workspace.composeTabs + workspace.stashedTabs.map(\.tab)
@@ -65,6 +67,12 @@ enum WorkspaceAgentFreshAdmission {
             guard matching.count == 1, var empty = workspace.composeTabs.first(where: { $0.id == bindingEmptyTabID }),
                   empty.activeAgentSessionID == nil
             else { return .rejected(rejected("target_tab_binding_changed", reason: .sessionIdentityChanged)) }
+            if empty.hasDefaultName,
+               let trimmedName = bindingEmptyTabName?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !trimmedName.isEmpty
+            {
+                empty.name = AgentSession.validatedName(trimmedName)
+            }
             empty.activeAgentSessionID = sessionID
             empty.lastModified = Date()
             tab = empty
@@ -147,5 +155,38 @@ enum WorkspaceAgentFreshAdmission {
             if isCancelled { throw CancellationError() }
             return .rejected(receipt, reason)
         }
+    }
+}
+
+extension AgentSessionLaneAdmissionFailure {
+    @MainActor
+    init?(result: WorkspaceAgentFreshAdmission.Result) {
+        let receipt: AgentAdmissionPersistenceReceipt
+        let reason: AgentSessionLifecycleAuthority.RejectionReason
+        let retained: RetainedAdmission?
+        switch result {
+        case .created: return nil
+        case let .rejected(failed, rejection):
+            (receipt, reason, retained) = (failed, rejection, nil)
+        case let .recoveryRequired(identity, failed, rejection, recovery):
+            receipt = failed
+            reason = rejection
+            let disposition: RetainedAdmission.Recovery = switch recovery {
+            case .recovered: .recovered
+            case .alreadyRecovered: .alreadyRecovered
+            case .localOnly: .localOnly
+            case .ownershipChanged: .ownershipChanged
+            case .retryablePartial: .retryablePartial
+            case let .failed(category): .failed(category.rawValue)
+            case let .blockedManual(category): .blockedManual(category.rawValue)
+            }
+            retained = .init(identity: identity, recovery: disposition)
+        }
+        self.init(
+            reason: reason.rawValue, saveResult: receipt.outcome.diagnosticCategory,
+            category: receipt.outcome.normalizedFailureCategory?.rawValue ?? "none",
+            domainDiagnostic: receipt.outcome.domainDiagnostic, domainErrorCode: receipt.outcome.domainErrorCode?.rawValue,
+            workingCommitted: receipt.outcome.workingCommitted || receipt.commitEvidence != .none, retainedAdmission: retained
+        )
     }
 }

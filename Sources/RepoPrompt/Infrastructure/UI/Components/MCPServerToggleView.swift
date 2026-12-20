@@ -153,10 +153,7 @@ struct MCPServerPopoverContent: View {
         server.windowToolsEnabled
     }
 
-    @ObservedObject private var fontScale = FontScaleManager.shared
-    private var fontPreset: FontScalePreset {
-        fontScale.preset
-    }
+    @Environment(\.repoPromptFontScalePreset) private var fontPreset
 
     private var popoverWidth: CGFloat {
         fontPreset.scaledClamped(380, min: 380, max: 500)
@@ -677,11 +674,13 @@ struct MCPServerPopoverContent: View {
                             showMCPFeedback("VS Code configured")
                         }
                         Button("Codex CLI") {
-                            let result = MCPIntegrationHelper.installInCodex()
-                            if result.success {
-                                showMCPFeedback(result.wasAlreadyPresent ? "Codex already configured" : "Codex configured")
-                            } else {
-                                showMCPFeedback(result.errorMessage ?? "Codex config failed", isError: true)
+                            Task { @MainActor in
+                                let result = await MCPIntegrationHelper.installInCodex()
+                                if result.success {
+                                    showMCPFeedback(result.wasAlreadyPresent ? "Codex already configured" : "Codex configured")
+                                } else {
+                                    showMCPFeedback(result.errorMessage ?? "Codex config failed", isError: true)
+                                }
                             }
                         }
                         Button("OpenCode") {

@@ -55,15 +55,12 @@ package struct AgentAttachmentDropTracker: Equatable {
 
 package enum AgentImageAttachmentBlockReason: Equatable {
     case noActiveTab
-    case agentBusy
     case providerUnsupported(providerName: String)
 
     package var message: String {
         switch self {
         case .noActiveTab:
             "Files can't be attached without an active chat."
-        case .agentBusy:
-            "Files can't be attached while the agent is working. Try again when the turn finishes."
         case let .providerUnsupported(providerName):
             "Attachments aren't available for \(providerName) in this composer."
         }
@@ -74,12 +71,10 @@ package enum AgentImageAttachmentBlockReason: Equatable {
 package enum AgentImageAttachmentGuard {
     package static func blockReason(
         hasTab: Bool,
-        isAgentBusy: Bool,
         providerSupportsImages: Bool,
         providerName: String
     ) -> AgentImageAttachmentBlockReason? {
         guard hasTab else { return .noActiveTab }
-        guard !isAgentBusy else { return .agentBusy }
         guard providerSupportsImages else { return .providerUnsupported(providerName: providerName) }
         return nil
     }

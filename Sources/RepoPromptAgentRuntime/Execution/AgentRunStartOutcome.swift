@@ -1,4 +1,5 @@
 import Foundation
+import os
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 
@@ -134,6 +135,7 @@ package struct AgentDirectRunStartOptions: Equatable {
 
     /// Captured at producer scheduling time so a prior Stop cannot bless deferred work.
     package var stopFence: AgentRunStartStopFence?
+    package var externalInputFence: AgentDispatchFence?
     /// Positive, exact retained-row candidate; absent for every non-composer producer.
     package var localComposerCandidate: UUID?
     package var autoEffortSelection: AutoEffortTurnSelection?
@@ -142,6 +144,8 @@ package struct AgentDirectRunStartOptions: Equatable {
     package var initialUserItemID: UUID?
     /// Original composer snapshot, separate from provider text containing prepared file bytes.
     package var restorationDraftText: String?
+    /// Captured tags in a queued user turn have not passed the manual send check.
+    package var requiresCompleteTaggedFiles: Bool
 
     package init(
         skipsSlashExpansion: Bool = false,
@@ -151,10 +155,12 @@ package struct AgentDirectRunStartOptions: Equatable {
         providerControlCommand: AgentProviderControlCommand? = nil,
         selfCompactDispatchID: AgentSelfCompactionDispatchID? = nil,
         stopFence: AgentRunStartStopFence? = nil,
+        externalInputFence: AgentDispatchFence? = nil,
         localComposerCandidate: UUID? = nil,
         autoEffortSelection: AutoEffortTurnSelection? = nil,
         initialUserItemID: UUID? = nil,
-        restorationDraftText: String? = nil
+        restorationDraftText: String? = nil,
+        requiresCompleteTaggedFiles: Bool = false
     ) {
         self.skipsSlashExpansion = skipsSlashExpansion
         self.ignoresPendingHandoff = ignoresPendingHandoff
@@ -163,10 +169,12 @@ package struct AgentDirectRunStartOptions: Equatable {
         self.providerControlCommand = providerControlCommand
         self.selfCompactDispatchID = selfCompactDispatchID
         self.stopFence = stopFence
+        self.externalInputFence = externalInputFence
         self.localComposerCandidate = localComposerCandidate
         self.autoEffortSelection = autoEffortSelection
         self.initialUserItemID = initialUserItemID
         self.restorationDraftText = restorationDraftText
+        self.requiresCompleteTaggedFiles = requiresCompleteTaggedFiles
     }
 
     package var skipsUserAugmentation: Bool {
@@ -225,6 +233,61 @@ package struct AgentDirectRunStartOptions: Equatable {
 
 // MARK: - Start outcome
 
+@MainActor
+package final class AgentDispatchFence: Equatable {
+    package let isCurrent: AgentDispatchCondition
+
+    package init(_ isCurrent: @escaping AgentDispatchCondition) {
+        self.isCurrent = isCurrent
+    }
+
+    package nonisolated static func == (lhs: AgentDispatchFence, rhs: AgentDispatchFence) -> Bool {
+        lhs === rhs
+    }
+}
+
+/// An idle external submission observes the existing provider admission boundary, not
+/// the earlier transfer of a task to the session. Every provider-owned producer settles it.
+package final class AgentRunDispatchObservation: Sendable {
+    package enum Outcome: Equatable {
+        case dispatched, queued, notAttempted, unconfirmed
+    }
+
+    private let sink = AgentSessionLinkManagedSteerSink()
+    private let attempted = OSAllocatedUnfairLock(initialState: false)
+
+    package init() {}
+
+    package func beginAttempt() {
+        attempted.withLock { $0 = true }
+    }
+
+    package func confirmDispatch() {
+        sink.resolve(.delivered(.runStarted))
+    }
+
+    /// Use only when the transport guarantees that this input did not reach its write boundary.
+    package func confirmNotAttempted() {
+        sink.resolve(.notAccepted(message: "Initial provider dispatch was not attempted."))
+    }
+
+    package func finish() {
+        if attempted.withLock({ $0 }) {
+            sink.resolve(.unconfirmed(message: "Initial provider dispatch was not confirmed."))
+        } else {
+            confirmNotAttempted()
+        }
+    }
+
+    package func outcome() async -> Outcome {
+        switch await sink.awaitOutcome(timeoutSeconds: nil) {
+        case .delivered: .dispatched
+        case .unconfirmed: .unconfirmed
+        case .notAccepted: .notAttempted
+        }
+    }
+}
+
 /// Provider-neutral record of whether a run reached its provider pipeline.
 ///
 /// Defaults to `.startFailed` on purpose: a path that returns without recording is a path nobody
@@ -248,12 +311,35 @@ package final class AgentRunStartOutcomeRecorder {
     package var claudeWakeCompactionTask: Task<Void, Never>?
     package var claudeWakeCompactionVerified = false
 
+    package var acpInitialProvenance: [AgentACPSteeringAttemptLedger.ReplayableUserIntent]?
+
+    /// Hand the queued row to the native task without retaining this recorder for the run.
+    package var queuedClaudeDelivery: ((Bool) -> Void)?
+    package private(set) var queuedClaudeDeliveryInstalled = false
+
+    package func installQueuedClaudeDelivery() -> ((Bool) -> Void)? {
+        guard queuedClaudeDelivery != nil else { return nil }
+        var settle = queuedClaudeDelivery
+        queuedClaudeDelivery = nil
+        queuedClaudeDeliveryInstalled = true
+        return { sent in
+            let complete = settle
+            settle = nil
+            complete?(sent)
+        }
+    }
+
+    package var onQueuedFileReservation: ((UUID) -> Void)?
+    package var acpInitialDelivery: AgentACPSteeringAttemptLedger.InitialDelivery?
+    package var dispatchObservation: AgentRunDispatchObservation?
+
     package private(set) var hasRecordedOutcome = false
     package private(set) var outcome: Outcome = .startFailed(message: nil) {
         didSet { hasRecordedOutcome = true }
     }
 
     package var recoverUnwrittenProviderSwitch: (@MainActor (AgentSessionLinkPromptDispatchID) async -> Void)?
+    package var recoverRejectedCodexStart: (@MainActor (AgentRunOwnership, String) async -> Void)?
 
     package let allowsStartup: () -> Bool
     private let attemptStarted: ((AgentRunOwnership) -> Void)?

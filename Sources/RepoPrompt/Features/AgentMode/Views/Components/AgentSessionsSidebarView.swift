@@ -45,22 +45,21 @@ struct AgentModeSessionsSidebarView: View {
     let rootsStore: AgentWorkspaceRootsSidebarStore
     let agentModeVM: AgentModeViewModel
     @ObservedObject var sidebarUI: AgentSessionSidebarUIStore
-    @ObservedObject var promptManager: PromptViewModel
+    /// Plain `let` — collapse-all tab observation lives in `AgentSidebarCollapseAllToolbarButton`
+    /// so unrelated `PromptViewModel` publishes never invalidate the sidebar container.
+    let promptManager: PromptViewModel
     /// Plain `let` — this view only forwards the reference into the workspace
     /// roots section; it does not read any published state. Observing would
     /// invalidate the entire sessions sidebar on unrelated API settings
     /// changes (model lists, connection state, etc.).
     let apiSettingsVM: APISettingsViewModel
     let currentTabID: UUID?
+    let activeWorkspaceID: UUID?
     let onManageWorkspaces: () -> Void
     let onNewSession: () -> Void
-    /// Not observed here: the sticker button observes it, so colour changes and picker toggles
-    /// do not invalidate the sessions sidebar.
-    let workspaceSticker: WorkspaceStickerModel
-
     /// Remembered per window; mirrored into the sidebar store, which owns filtering.
     @SceneStorage("agentModeSidebarTab") private var storedSidebarTab = AgentSidebarTab.all.rawValue
-    @ObservedObject private var fontScale = FontScaleManager.shared
+    @Environment(\.repoPromptFontScalePreset) private var fontPreset
 
     /// Worktree indicators for the active session, keyed by logical
     /// workspace-root path. Drives the `WT <label>` capsules on bound root
@@ -90,7 +89,7 @@ struct AgentModeSessionsSidebarView: View {
                 sidebarUI: sidebarUI,
                 promptManager: promptManager,
                 currentTabID: currentTabID,
-                activeWorkspaceID: agentModeVM.workspaceManager?.activeWorkspaceID
+                activeWorkspaceID: activeWorkspaceID
             )
             .equatable()
 
@@ -133,7 +132,7 @@ struct AgentModeSessionsSidebarView: View {
 
     /// Tabs choose the dataset; search, directly above the results, narrows it.
     private var sidebarHeader: some View {
-        let metrics = AgentSidebarMetrics(preset: fontScale.preset)
+        let metrics = AgentSidebarMetrics(preset: fontPreset)
         return VStack(spacing: metrics.controlSpacing) {
             AgentSidebarTabStrip(selection: sidebarUI.snapshot.sidebarTab, metrics: metrics) { selected in
                 storedSidebarTab = selected.rawValue
@@ -156,48 +155,59 @@ struct AgentModeSessionsSidebarView: View {
         }
     }
 
-    /// The sidebar column's titlebar strip: list actions and compose, then the workspace sticker. On
-    /// macOS 26 a flexible spacer pushes the sticker to the column's trailing edge; earlier releases
-    /// keep it as the last button of the group.
     @ToolbarContentBuilder
     private var titlebarActions: some ToolbarContent {
         if #available(macOS 26.0, *) {
-            titlebarActionsGroup(includesSticker: false)
-                .sharedBackgroundVisibility(.hidden)
-            ToolbarSpacer(.flexible, placement: .primaryAction)
-            titlebarStickerItem
-                .sharedBackgroundVisibility(.hidden)
+            titlebarActionsGroup.sharedBackgroundVisibility(.hidden)
         } else {
-            titlebarActionsGroup(includesSticker: true)
+            titlebarActionsGroup
         }
     }
 
     @ToolbarContentBuilder
-    private var titlebarStickerItem: some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
-            AgentModeTitlebarWorkspaceStickerButton(model: workspaceSticker, host: .sidebarToolbar)
-        }
-    }
-
-    @ToolbarContentBuilder
-    private func titlebarActionsGroup(includesSticker: Bool) -> some ToolbarContent {
+    private var titlebarActionsGroup: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            let searchText = sidebarUI.snapshot.searchText
-            AgentSidebarCollapseAllButton(
-                state: agentModeVM.sidebarCollapseAllState(
-                    for: promptManager.currentComposeTabs,
-                    currentTabID: currentTabID,
-                    searchText: searchText,
-                    diagnosticSource: "collapseAllButton.body"
-                ),
-                tab: sidebarUI.snapshot.sidebarTab,
-                isSearching: !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                action: toggleAllThreads
+            AgentSidebarCollapseAllToolbarButton(
+                agentModeVM: agentModeVM,
+                sidebarUI: sidebarUI,
+                promptManager: promptManager,
+                currentTabID: currentTabID
             )
             AgentModeTitlebarNewSessionButton(action: onNewSession)
-            if includesSticker {
-                AgentModeTitlebarWorkspaceStickerButton(model: workspaceSticker, host: .sidebarToolbar)
-            }
+        }
+    }
+
+    #if DEBUG
+        private func recordBodyMetric() {
+            perfRecorder.increment("ui.body.agentSessionsSidebar")
+        }
+    #endif
+}
+
+@MainActor
+private struct AgentSidebarCollapseAllToolbarButton: View {
+    let agentModeVM: AgentModeViewModel
+    @ObservedObject var sidebarUI: AgentSessionSidebarUIStore
+    let promptManager: PromptViewModel
+    let currentTabID: UUID?
+    @State private var composeTabsTick: UInt64 = 0
+
+    var body: some View {
+        let _ = composeTabsTick
+        let searchText = sidebarUI.snapshot.searchText
+        AgentSidebarCollapseAllButton(
+            state: agentModeVM.sidebarCollapseAllState(
+                for: promptManager.currentComposeTabs,
+                currentTabID: currentTabID,
+                searchText: searchText,
+                diagnosticSource: "collapseAllButton.body"
+            ),
+            tab: sidebarUI.snapshot.sidebarTab,
+            isSearching: !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            action: toggleAllThreads
+        )
+        .onReceive(promptManager.$currentComposeTabs.dropFirst()) { _ in
+            composeTabsTick &+= 1
         }
     }
 
@@ -219,12 +229,6 @@ struct AgentModeSessionsSidebarView: View {
             }
         }
     }
-
-    #if DEBUG
-        private func recordBodyMetric() {
-            perfRecorder.increment("ui.body.agentSessionsSidebar")
-        }
-    #endif
 }
 
 // MARK: - Sessions List
@@ -243,10 +247,7 @@ private struct BulkActionChipLabel: View {
     var isDestructive = false
     var isHovered = false
 
-    @ObservedObject private var fontScale = FontScaleManager.shared
-    private var fontPreset: FontScalePreset {
-        fontScale.preset
-    }
+    @Environment(\.repoPromptFontScalePreset) private var fontPreset
 
     private var cornerRadius: CGFloat {
         fontPreset.scaledClamped(8, max: 11)
@@ -375,7 +376,7 @@ struct AgentModeSessionsListView: View, Equatable {
 
     private func rowModel(
         for session: AgentModeViewModel.SidebarSession,
-        workspaceID: UUID?,
+        projection: AgentModeViewModel.SidebarListProjection,
         selectionState: AgentSidebarSelectionState,
         oversight: AgentSidebarRowOversightFacts
     ) -> AgentSidebarActiveRowModel {
@@ -383,9 +384,9 @@ struct AgentModeSessionsListView: View, Equatable {
         let hasAgentSession = session.sessionID != nil
         return AgentSidebarActiveRowModel(
             session: session,
-            workspaceID: workspaceID,
+            workspaceID: projection.workspaceID,
             isActive: session.tabID == currentTabID,
-            runState: hasAgentSession ? agentModeVM.runState(for: session.tabID) : .idle,
+            runState: agentModeVM.sidebarRunState(for: session, in: projection),
             attentionRunState: hasAgentSession ? sidebarUI.snapshot.attentionRunStateByTabID[session.tabID] : nil,
             oversight: oversight,
             isSelected: selectionState.selectedIdentities.contains(identity),
@@ -393,7 +394,7 @@ struct AgentModeSessionsListView: View, Equatable {
             isInteractionEnabled: !selectionState.isMutationInFlight,
             commandProgressKind: selectionState.commandRowProgressOperation(
                 for: identity,
-                workspaceID: workspaceID
+                workspaceID: projection.workspaceID
             )?.kind
         )
     }
@@ -429,10 +430,7 @@ struct AgentModeSessionsListView: View, Equatable {
 
     @AppStorage(SettingKeys.agentModeShowComposeTabsWithoutAgentSessions)
     private var showComposeTabsWithoutAgentSessions = false
-    @ObservedObject private var fontScale = FontScaleManager.shared
-    private var fontPreset: FontScalePreset {
-        fontScale.preset
-    }
+    @Environment(\.repoPromptFontScalePreset) private var fontPreset
 
     private var listRowSpacing: CGFloat {
         fontPreset.scaledClamped(2, max: 3)
@@ -626,7 +624,7 @@ struct AgentModeSessionsListView: View, Equatable {
                         AgentSidebarActiveRow(
                             model: rowModel(
                                 for: item.session,
-                                workspaceID: snapshot.workspaceID,
+                                projection: snapshot,
                                 selectionState: selectionState,
                                 oversight: oversightFactsByTabID[item.session.tabID] ?? .none
                             ),
@@ -637,7 +635,7 @@ struct AgentModeSessionsListView: View, Equatable {
 
                     if snapshot.hasMoreSessions {
                         Button {
-                            agentModeVM.showMoreSidebarSessions()
+                            agentModeVM.showMoreSidebarSessions(after: snapshot.pagedSessions)
                         } label: {
                             Text("Show more (\(snapshot.remainingSessionCount))")
                                 .font(fontPreset.swiftUIFont(sizeAtNormal: 12, weight: .medium))
@@ -1055,10 +1053,7 @@ struct AgentModeSessionsListView: View, Equatable {
 private struct AgentSidebarDateSectionHeader: View {
     let title: String
     var isFirst: Bool = false
-    @ObservedObject private var fontScale = FontScaleManager.shared
-    private var fontPreset: FontScalePreset {
-        fontScale.preset
-    }
+    @Environment(\.repoPromptFontScalePreset) private var fontPreset
 
     private var metrics: AgentSidebarMetrics {
         AgentSidebarMetrics(preset: fontPreset)
@@ -1377,11 +1372,7 @@ struct ArchivedSessionsList: View {
     /// Day anchor for Today/Yesterday buckets; owned by the list and refreshed at midnight.
     let dateSectionNow: Date
     @ObservedObject var promptManager: PromptViewModel
-    @ObservedObject private var fontScale = FontScaleManager.shared
-
-    private var fontPreset: FontScalePreset {
-        fontScale.preset
-    }
+    @Environment(\.repoPromptFontScalePreset) private var fontPreset
 
     private func deleteArchived(_ stashed: StashedTab) {
         guard let workspaceID,
@@ -1514,7 +1505,7 @@ extension AgentSidebarMetrics {
         trackHeight = preset.scaledClamped(26, min: 26, max: 34)
         trackInset = preset.scaledClamped(2, min: 2, max: 3)
         controlSpacing = preset.scaledClamped(8, max: 11)
-        titlebarToTabsGap = preset.scaledClamped(8, max: 11)
+        topInset = preset.scaledClamped(8, max: 11)
         searchToFirstHeaderGap = preset.scaledClamped(16, max: 22)
         searchIconSize = preset.scaledClamped(12, max: 16)
         searchFont = preset.swiftUIFont(sizeAtNormal: 13)

@@ -154,13 +154,13 @@ package enum SecureKeyValueStorageFactory {
     }
 
     static func selection(for decision: RuntimeSecureStorageDecision) -> SecureKeyValueStorageSelection {
-        #if canImport(Security) && os(macOS)
+#if canImport(Security) && os(macOS)
             let backend: SecureKeyValueStorageBackend = switch decision.domain {
             case .officialDeveloperID:
                 KeychainService.officialV2Shared
             case .successorOfficialDeveloperID:
-                // The successor identity has no legacy fallback service. It stays ephemeral
-                // until bootstrap installs an authenticated committed-bridge override.
+                // Bootstrap selects the authenticated bridge, the standalone successor
+                // service, or unavailable storage before app services capture the backend.
                 EphemeralSecureKeyValueStore.shared
             case .localSelfSigned:
                 // Defense in depth for manually constructed or legacy decisions:

@@ -27,6 +27,489 @@ import XCTest
     final class NewWindowInitialSelectionTests: XCTestCase {
         private typealias Fixture = NewWindowInitialSelectionFixture
 
+        func testJoinedWorkspaceOpenRechecksTheExactDestinationAfterFolderValidation() async throws {
+            typealias Result = WindowRoutingService.AgentWorkspaceOpenResult
+            for result in [Result.opened(17), .alreadyOpen(17)] {
+                let changed = try await result.confirmingDestination(
+                    joining: true, destinationIsCurrent: { _ in false }, canDispatch: { true }, readyWindowID: { $0 }
+                )
+                XCTAssertEqual(changed, .unconfirmed(17))
+                for remaining in [nil, 18, 17] as [Int?] {
+                    var ready: Int? = 17
+                    let confirmed = try await result.confirmingDestination(joining: true, destinationIsCurrent: { _ in
+                        // The original window closes or switches while the folder check is outstanding.
+                        await Task.yield()
+                        ready = remaining
+                        return true
+                    }, canDispatch: { true }, readyWindowID: { requested in
+                        XCTAssertEqual(requested, 17)
+                        return ready
+                    })
+                    XCTAssertEqual(confirmed, remaining == 17 ? .alreadyOpen(17) : .unconfirmed(17))
+                }
+            }
+        }
+
+        func testCorrelatedOpenChecksAdmissionBeforeCallingTheOpener() async throws {
+            let manager = WindowStatesManager.makeForTesting(
+                windowSessionFileURL: FileManager.default.temporaryDirectory.appendingPathComponent("open-admission-\(UUID()).json"),
+                openMainWindow: { _ in XCTFail("A revoked request must never dispatch a SwiftUI open") },
+                discardPendingIntent: { _ in }
+            )
+            do {
+                _ = try await manager.openNewMainWindow(admitDispatch: { false })
+                XCTFail("Expected cancellation at the dispatch boundary")
+            } catch is CancellationError {}
+        }
+
+        func testAgentFolderCreatesOneSavedWorkspaceAndReusesItThroughSymlink() async throws {
+            try await Fixture.run { f in
+                let root = f.base.appendingPathComponent("project", isDirectory: true)
+                let alias = f.base.appendingPathComponent("alias")
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: root)
+                let client = DomainWorkspaceAuthorityClient(store: f.runtime.workspaceStore, windowID: -12062)
+                let path = try XCTUnwrap(DomainWorkspaceAuthorityClient.canonicalAgentFolder(alias.path))
+                XCTAssertEqual(path, DomainWorkspaceAuthorityClient.canonicalAgentFolder(root.path))
+                let denied = try await client.resolveAgentFolder(path, fileURL: f.workspaceURL(for:), canDispatch: { false })
+                XCTAssertEqual(denied, .ineligible)
+                let before = await client.store.catalogSummarySnapshot()
+                XCTAssertEqual(before.entries.count, Fixture.standardSeeds.count)
+                let first = try await client.resolveAgentFolder(path, fileURL: {
+                    WorkspaceManagerViewModel.documentURL(for: $0, baseRoot: f.runtime.configuration.workspaceStorageDirectory)
+                }, canDispatch: { true })
+                guard case let .resolved(id) = first else { return XCTFail("Expected a new saved workspace") }
+                let record = await client.canonicalWorkspaceSnapshot(id)
+                XCTAssertEqual(record?.document.metadata.isSavedWorkspace, true)
+                XCTAssertEqual(record?.document.metadata.repoPaths, [path])
+                let manager = f.makeManager()
+                let destination = await manager.savedAgentOpenDestination(id: id, client: client)
+                XCTAssertEqual(destination?.id, id)
+                let detached = await WorkspaceManagerViewModel.savedAgentOpenDestination(id: id, client: client, presenter: nil)
+                XCTAssertEqual(detached?.agentOpenDestination, destination?.agentOpenDestination)
+                let saved = try XCTUnwrap(detached)
+                XCTAssertEqual(record?.document.fileURL, f.workspaceURL(for: saved))
+                XCTAssertNotEqual(manager.activeWorkspaceID, id)
+                let second = try await client.resolveAgentFolder(alias.path, fileURL: f.workspaceURL(for:), canDispatch: { true })
+                XCTAssertEqual(second, .resolved(id))
+                let after = await client.store.catalogSummarySnapshot()
+                XCTAssertEqual(after.entries.count, before.entries.count + 1)
+            }
+        }
+
+        func testAgentFolderApprovalCannotBeReusedForANewMultiRootMatch() async throws {
+            try await Fixture.run { f in
+                let root = f.base.appendingPathComponent("chosen", isDirectory: true)
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                let client = DomainWorkspaceAuthorityClient(store: f.runtime.workspaceStore, windowID: -12062)
+                let proposed = await client.planAgentFolder(root.path)
+                let approved = try XCTUnwrap(proposed)
+                XCTAssertEqual(approved.destination?.repoPaths, [approved.folder.path])
+                let competing = WorkspaceModel(name: "Other", repoPaths: [root.path, "/Applications"], isSavedWorkspace: true)
+                let saved = try await client.create(competing, fileURL: f.workspaceURL(for: competing))
+                XCTAssertEqual(saved.disposition, .applied)
+                let result = try await client.resolveAgentFolder(
+                    root.path, approved: approved, fileURL: f.workspaceURL(for:), canDispatch: { true }
+                )
+                XCTAssertEqual(result, .unavailable)
+                let current = await client.planAgentFolder(root.path)
+                XCTAssertEqual(current?.destination, competing.agentOpenDestination)
+                let after = await client.store.catalogSummarySnapshot()
+                XCTAssertEqual(after.entries.count, Fixture.standardSeeds.count + 1)
+            }
+        }
+
+        func testAgentFolderChecksRouteAtCreationAndRejectsRetargetedSymlink() async throws {
+            #if DEBUG
+                @MainActor final class Gate {
+                    var eligible = true
+                }
+                try await Fixture.run { f in
+                    let gate = Gate()
+                    let root = f.base.appendingPathComponent("origin", isDirectory: true)
+                    let other = f.base.appendingPathComponent("elsewhere", isDirectory: true)
+                    let alias = f.base.appendingPathComponent("link")
+                    for url in [root, other] {
+                        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+                    }
+                    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: root)
+                    var client = DomainWorkspaceAuthorityClient(store: f.runtime.workspaceStore, windowID: -12062)
+                    let proposed = await client.planAgentFolder(alias.path)
+                    let approved = try XCTUnwrap(proposed)
+                    client.commandWillExecuteForTesting = { _ in await MainActor.run { gate.eligible = false } }
+                    let result = try await client.resolveAgentFolder(
+                        alias.path, approved: approved, fileURL: f.workspaceURL(for:), canDispatch: { gate.eligible }
+                    )
+                    XCTAssertFalse(gate.eligible)
+                    XCTAssertEqual(result, .ineligible)
+                    client.commandWillExecuteForTesting = nil
+                    try FileManager.default.removeItem(at: alias)
+                    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: other)
+                    let changed = try await client.resolveAgentFolder(
+                        alias.path, approved: approved, fileURL: f.workspaceURL(for:), canDispatch: { true }
+                    )
+                    XCTAssertEqual(changed, .unavailable)
+                    let after = await client.store.catalogSummarySnapshot()
+                    XCTAssertEqual(after.entries.count, Fixture.standardSeeds.count)
+                }
+            #endif
+        }
+
+        func testAgentOpenRejectsRetargetedRootWhilePublishingWindow() async throws {
+            try await Fixture.run(beforeRuntimeStart: { f in
+                let root = f.base.appendingPathComponent("chosen", isDirectory: true)
+                let alias = f.base.appendingPathComponent("shortcut")
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: root)
+                var saved = try XCTUnwrap(Fixture.standardSeeds.first { $0.id == Fixture.requestedID })
+                saved.repoPaths = [alias.path]
+                saved.isSavedWorkspace = true
+                try f.writeDocument(saved)
+            }) { f in
+                let manager = f.makeManager()
+                let client = DomainWorkspaceAuthorityClient(store: f.runtime.workspaceStore, windowID: -12062)
+                let planned = await client.planAgentFolder(f.base.appendingPathComponent("chosen").path)
+                let plan = try XCTUnwrap(planned)
+                let lookup = await manager.savedAgentOpenDestination(id: Fixture.requestedID, client: client)
+                let saved = try XCTUnwrap(lookup)
+                XCTAssertEqual(plan.destination, saved.agentOpenDestination)
+                let alias = f.base.appendingPathComponent("shortcut")
+                let other = f.base.appendingPathComponent("replacement", isDirectory: true)
+                try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+                var changed = false
+                manager.agentOpenPublicationBoundaryForTesting = { _, entering in
+                    guard entering, !changed else { return }
+                    do {
+                        try FileManager.default.removeItem(at: alias)
+                        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: other)
+                        changed = true
+                    } catch { XCTFail(String(describing: error)) }
+                }
+                defer { manager.agentOpenPublicationBoundaryForTesting = nil }
+                let accepted = await manager.agentOpenDestinationIsEligible(saved, agentFolder: plan.folder) {
+                    XCTFail("A retargeted folder reached publication")
+                    return true
+                }
+                XCTAssertTrue(changed)
+                XCTAssertFalse(accepted)
+            }
+        }
+
+        func testAgentFolderCreationRefusesANewMatchBehindTheApprovalGate() async throws {
+            try await Fixture.run { f in
+                let root = f.base.appendingPathComponent("new-match", isDirectory: true)
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                let other = DomainWorkspaceAuthorityClient(store: f.runtime.workspaceStore, windowID: -12062)
+                let previous = await other.canonicalWorkspaceSnapshot(Fixture.requestedID)
+                let record = try XCTUnwrap(previous)
+                var saved = try XCTUnwrap(Fixture.standardSeeds.first { $0.id == Fixture.requestedID })
+                saved.repoPaths = [root.path]
+                saved.isSavedWorkspace = true
+                let updated = saved
+                let url = f.workspaceURL(for: updated)
+                var client = other
+                client.commandWillExecuteForTesting = { _ in
+                    do {
+                        let result = try await other.replaceWorking(
+                            updated, fileURL: url, expectedWorkspaceRevision: record.revisions.workingRevision
+                        )
+                        XCTAssertEqual(result.disposition, .applied)
+                    } catch { XCTFail(String(describing: error)) }
+                }
+                let result = try await client.resolveAgentFolder(root.path, fileURL: f.workspaceURL(for:), canDispatch: { true })
+                XCTAssertEqual(result, .unavailable)
+                let final = await client.planAgentFolder(root.path)
+                XCTAssertEqual(final?.destination?.id, updated.id)
+                let catalog = await client.store.catalogSummarySnapshot()
+                XCTAssertEqual(catalog.entries.count, Fixture.standardSeeds.count)
+            }
+        }
+
+        func testAgentFolderMatchesAnyExactRootAndRefusesTies() async throws {
+            for ambiguous in [false, true] {
+                var seeds = Fixture.standardSeeds
+                seeds[1].repoPaths = ["/Users", "/Applications"]
+                seeds[2].repoPaths = ["/Users"]
+                seeds[2].isSavedWorkspace = ambiguous
+                try await Fixture.run(seeds: seeds) { f in
+                    let client = DomainWorkspaceAuthorityClient(store: f.runtime.workspaceStore, windowID: -12062)
+                    let result = try await client.resolveAgentFolder("/Users", fileURL: f.workspaceURL(for:), canDispatch: { true })
+                    if ambiguous {
+                        guard case let .ambiguous(candidates) = result else { return XCTFail("Expected a choice of workspaces") }
+                        XCTAssertEqual(Set(candidates.map(\.workspaceID)), Set(seeds.dropFirst().map(\.id)))
+                        XCTAssertEqual(Set(candidates.map(\.name)), Set(seeds.dropFirst().map(\.name)))
+                    } else {
+                        XCTAssertEqual(result, .resolved(seeds[1].id))
+                    }
+                    let after = await client.store.catalogSummarySnapshot()
+                    XCTAssertEqual(after.entries.count, seeds.count)
+                }
+            }
+        }
+
+        func testAgentFolderRejectsMissingPathsAndFilesWithoutCreating() async throws {
+            try await Fixture.run { f in
+                let client = DomainWorkspaceAuthorityClient(store: f.runtime.workspaceStore, windowID: -12062)
+                let file = f.base.appendingPathComponent("regular-file")
+                try Data().write(to: file)
+                for path in [file.path, f.base.appendingPathComponent("missing").path] {
+                    let result = try await client.resolveAgentFolder(path, fileURL: f.workspaceURL(for:), canDispatch: { true })
+                    XCTAssertEqual(result, .unavailable)
+                }
+                let after = await client.store.catalogSummarySnapshot()
+                XCTAssertEqual(after.entries.count, Fixture.standardSeeds.count)
+            }
+        }
+
+        func testAgentOpenAcceptsLegacySavedWorkspaceAtLookupAndPublication() async throws {
+            var destination = Fixture.model(id: Fixture.requestedID, name: "Legacy saved project")
+            // Use an existing macOS directory outside the test runner's temporary tree.
+            destination.repoPaths = ["/Users"]
+            destination.isEphemeral = false
+            destination.isSavedWorkspace = nil
+
+            XCTAssertTrue(WorkspaceManagerViewModel.qualifiesAsAgentOpenDestination(destination))
+            try await Fixture.run(seeds: [Fixture.standardSeeds[0], destination]) { f in
+                let manager = f.makeManager()
+                let client = DomainWorkspaceAuthorityClient(store: f.runtime.workspaceStore, windowID: -12062)
+                let snapshot = await client.canonicalWorkspaceSnapshot(destination.id)
+                let metadata = try XCTUnwrap(snapshot?.document.metadata)
+                XCTAssertNil(metadata.isSavedWorkspace)
+                XCTAssertEqual(metadata.repoPaths, destination.repoPaths)
+
+                // Pass the model gate even if it regresses, so this also tests the canonical gate independently.
+                var candidate = destination
+                candidate.isSavedWorkspace = true
+                var didPublish = false
+                let eligible = await manager.agentOpenDestinationIsEligible(candidate) {
+                    didPublish = true
+                    return true
+                }
+                XCTAssertTrue(eligible)
+                XCTAssertTrue(didPublish)
+            }
+        }
+
+        func testAgentOpenRejectsAChangedNameOrRootListAtPublication() async throws {
+            var current = Fixture.model(id: Fixture.requestedID, name: "Current")
+            current.repoPaths = ["/Users"]
+            current.isEphemeral = false
+            current.isSavedWorkspace = true
+            try await Fixture.run(seeds: [Fixture.standardSeeds[0], current]) { f in
+                let manager = f.makeManager()
+                var renamed = current
+                renamed.name = "Shown for approval"
+                var relocated = current
+                relocated.repoPaths = ["/Library"]
+                for displayed in [renamed, relocated] {
+                    XCTAssertNotEqual(displayed.agentOpenDestination, current.agentOpenDestination)
+                    let accepted = await manager.agentOpenDestinationIsEligible(displayed) {
+                        XCTFail("A different saved destination reached publication")
+                        return true
+                    }
+                    XCTAssertFalse(accepted)
+                }
+                let accepted = await manager.agentOpenDestinationIsEligible(current)
+                XCTAssertTrue(accepted)
+            }
+        }
+
+        func testAgentOpenRejectsTemporaryAndExcludedDestinations() {
+            let exclusions: [(String, (inout WorkspaceModel) -> Void)] = [
+                ("ephemeral", { $0.isEphemeral = true }),
+                ("explicitly unsaved", { $0.isSavedWorkspace = false }),
+                ("legacy temporary root", { $0.repoPaths = ["/tmp/project"] }),
+                ("legacy RepoPrompt worktree", { $0.repoPaths = ["/Users/test/.repoprompt-worktrees/project"] }),
+                ("legacy Codex worktree", { $0.repoPaths = ["/Users/test/.codex/worktrees/project"] }),
+                ("system", { $0.isSystemWorkspace = true }),
+                ("hidden", { $0.isHiddenInMenus = true }),
+                ("consolidated", { $0.consolidatedIntoWorkspaceID = Fixture.defaultID })
+            ]
+            for (label, exclude) in exclusions {
+                var workspace = Fixture.model(id: Fixture.requestedID, name: "Legacy saved project")
+                workspace.repoPaths = ["/Users/test/project"]
+                exclude(&workspace)
+                XCTAssertFalse(WorkspaceManagerViewModel.qualifiesAsAgentOpenDestination(workspace), label)
+            }
+        }
+
+        func testAgentOpenRefusesWorkspaceHiddenAfterReloadBeforePublication() async throws {
+            let seeds = Fixture.standardSeeds.map { workspace in
+                var saved = workspace
+                if saved.id == Fixture.requestedID { saved.isSavedWorkspace = true }
+                return saved
+            }
+            try await Fixture.run(seeds: seeds) { f in
+                let window = f.makeWindow()
+                let manager = window.workspaceManager
+                await manager.awaitInitialized()
+                try await f.awaitCaughtUpWithCatalogBaseline(window)
+                let destination = try XCTUnwrap(manager.workspaces.first { $0.id == Fixture.requestedID })
+                let eligible = await manager.agentOpenDestinationIsEligible(destination)
+                XCTAssertTrue(eligible)
+
+                let entered = Signal("agent open reached active workspace publication")
+                let gate = f.makeGate()
+                manager.setWorkspaceSwitchBeforeActiveWorkspacePublicationHandlerForTesting { id in
+                    guard id == destination.id else { return }
+                    entered.fire()
+                    await gate.wait()
+                }
+                defer {
+                    manager.setWorkspaceSwitchBeforeActiveWorkspacePublicationHandlerForTesting(nil)
+                    gate.release()
+                }
+                let recorder = f.makeRecorder(manager: manager)
+                let opening = f.startOwned {
+                    await manager.requestWorkspaceSwitch(to: destination, silent: true, requiresEligibleAgentDestination: true)
+                }
+                try await f.wait(entered)
+                let client = DomainWorkspaceAuthorityClient(store: f.runtime.workspaceStore, windowID: -12062)
+                let snapshot = await client.canonicalWorkspaceSnapshot(destination.id)
+                let record = try XCTUnwrap(snapshot)
+                var hidden = destination
+                hidden.isHiddenInMenus = true
+                let document = try DomainWorkspaceAuthorityClient.document(for: hidden, fileURL: record.document.fileURL)
+                let result = try await client.saveFailClosed(
+                    document, expectedWorkspaceRevision: record.revisions.workingRevision,
+                    expectedContentDigest: record.document.contentDigest
+                )
+                XCTAssertEqual(result.saved?.disposition, .applied)
+                gate.release()
+                let switchResult = await opening.value
+                XCTAssertEqual(switchResult, .blocked("Saved workspace is unavailable."))
+                XCTAssertNotEqual(manager.activeWorkspaceID, destination.id)
+                XCTAssertFalse(recorder.emittedIDs.contains(destination.id))
+
+                manager.setWorkspaceSwitchBeforeActiveWorkspacePublicationHandlerForTesting(nil)
+                let ordinarySwitch = await manager.requestWorkspaceSwitch(to: destination, silent: true)
+                XCTAssertTrue(ordinarySwitch.didSwitch, "Ordinary switches still allow an explicitly selected hidden workspace")
+                XCTAssertEqual(manager.activeWorkspaceID, destination.id)
+            }
+        }
+
+        func testAgentOpenRefusesRootRemovedWhilePublicationGateIsHeld() async throws {
+            var destination = Fixture.model(id: Fixture.requestedID, name: "Saved project")
+            destination.isSavedWorkspace = true
+            try await Fixture.run(seeds: [Fixture.standardSeeds[0], destination], beforeRuntimeStart: { f in
+                let root = f.base.appendingPathComponent("repo", isDirectory: true)
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                var rooted = destination
+                rooted.repoPaths = [root.path]
+                try f.writeDocument(rooted)
+            }) { f in
+                let window = f.makeWindow()
+                let manager = window.workspaceManager
+                await manager.awaitInitialized()
+                try await f.awaitCaughtUpWithCatalogBaseline(window)
+                let requested = try XCTUnwrap(manager.workspace(withID: destination.id))
+                let root = try XCTUnwrap(requested.repoPaths.first)
+                let ready = Signal("agent open reached catalog gate")
+                let held = Signal("catalog gate occupied")
+                let enter = f.makeGate()
+                let release = f.makeGate()
+                var attempts = 0
+                manager.agentOpenPublicationBoundaryForTesting = { id, entering in
+                    guard id == requested.id, entering else { return }
+                    attempts += 1
+                    guard attempts == 2 else { return }
+                    ready.fire()
+                    await enter.wait()
+                }
+                defer {
+                    manager.agentOpenPublicationBoundaryForTesting = nil
+                    enter.release()
+                    release.release()
+                }
+                var listenerCalls = 0
+                let token = manager.addWorkspaceDidSwitchListener(label: "Agent open removed root test") { workspace in
+                    if workspace?.id == requested.id { listenerCalls += 1 }
+                }
+                defer { manager.removeWorkspaceDidSwitchListener(token) }
+                let opening = f.startOwned {
+                    await manager.requestWorkspaceSwitch(to: requested, silent: true, requiresEligibleAgentDestination: true)
+                }
+                try await f.wait(ready)
+                let store = try XCTUnwrap(f.runtime).workspaceStore
+                let holder = f.startOwned {
+                    await store.withCanonicalWorkspacePublication(requested.id) { _, _ in
+                        await held.fire()
+                        await release.wait()
+                    }
+                }
+                try await f.wait(held)
+                let queued = Signal("agent open queued behind catalog gate")
+                let queuedExpectation = queued.expectation
+                await store.testSetCanonicalPublicationQueued { queuedExpectation.fulfill() }
+                enter.release()
+                try await f.wait(queued)
+                await store.testSetCanonicalPublicationQueued(nil)
+                try FileManager.default.removeItem(atPath: root)
+                release.release()
+                await holder.value
+                let result = await opening.value
+                XCTAssertEqual(result, .blocked("Saved workspace is unavailable."))
+                XCTAssertEqual(listenerCalls, 0)
+                XCTAssertNotEqual(manager.activeWorkspaceID, requested.id)
+            }
+        }
+
+        func testAgentOpenOrdersListenerPublicationAgainstHide() async throws {
+            for hideBeforePublication in [true, false] {
+                var destination = Fixture.model(id: Fixture.requestedID, name: "Saved project")
+                destination.isSavedWorkspace = true
+                try await Fixture.run(seeds: [Fixture.standardSeeds[0], destination]) { f in
+                    let window = f.makeWindow()
+                    let manager = window.workspaceManager
+                    await manager.awaitInitialized()
+                    try await f.awaitCaughtUpWithCatalogBaseline(window)
+                    let requested = try XCTUnwrap(manager.workspace(withID: destination.id))
+                    let reached = Signal("agent open reached listener publication boundary")
+                    let gate = f.makeGate()
+                    var publicationAttempts = 0
+                    manager.agentOpenPublicationBoundaryForTesting = { id, entering in
+                        guard id == requested.id else { return }
+                        if entering { publicationAttempts += 1 }
+                        guard publicationAttempts == 2, entering == hideBeforePublication else { return }
+                        reached.fire()
+                        await gate.wait()
+                    }
+                    var listenerCalls = 0
+                    let token = manager.addWorkspaceDidSwitchListener(label: "Agent open ordering test") { workspace in
+                        if workspace?.id == requested.id {
+                            XCTAssertTrue(DomainWorkspacePublicationFence.isHeldForTesting)
+                            listenerCalls += 1
+                        }
+                    }
+                    defer {
+                        manager.removeWorkspaceDidSwitchListener(token)
+                        manager.agentOpenPublicationBoundaryForTesting = nil
+                        gate.release()
+                    }
+                    let opening = f.startOwned {
+                        await manager.requestWorkspaceSwitch(to: requested, silent: true, requiresEligibleAgentDestination: true)
+                    }
+                    try await f.wait(reached)
+                    XCTAssertEqual(listenerCalls, hideBeforePublication ? 0 : 1)
+                    let client = DomainWorkspaceAuthorityClient(store: f.runtime.workspaceStore, windowID: -12062)
+                    let snapshot = await client.canonicalWorkspaceSnapshot(requested.id)
+                    let record = try XCTUnwrap(snapshot)
+                    var hidden = requested
+                    hidden.isHiddenInMenus = true
+                    let document = try DomainWorkspaceAuthorityClient.document(for: hidden, fileURL: record.document.fileURL)
+                    let saved = try await client.saveFailClosed(
+                        document, expectedWorkspaceRevision: record.revisions.workingRevision,
+                        expectedContentDigest: record.document.contentDigest
+                    )
+                    XCTAssertEqual(saved.saved?.disposition, .applied)
+                    gate.release()
+                    let result = await opening.value
+                    XCTAssertEqual(result, hideBeforePublication ? .blocked("Saved workspace is unavailable.") : .switched)
+                    XCTAssertEqual(listenerCalls, hideBeforePublication ? 0 : 1)
+                }
+            }
+        }
+
         // MARK: Workspace links
 
         func testWorkspaceLinkWaitsForRestoringWindowBeforeOpeningAnother() async throws {
@@ -121,6 +604,290 @@ import XCTest
                 )
                 XCTAssertEqual(stale, .sessionUnavailable)
                 XCTAssertEqual(window.promptManager.activeComposeTabID, tabs[0].id)
+            }
+        }
+
+        func testTablessSessionRoutesWaitForInitialCatalogEvenWithoutARestoreSlot() async throws {
+            for endpoint in ["agent/session", "workspace/open"] {
+                try await Fixture.run(deferredStart: true) { f in
+                    let cold = await f.holdColdBootstrap()
+                    let window = f.makeWindow()
+                    guard await XCTWaiter.fulfillment(of: [cold.entered], timeout: 15) == .completed else {
+                        throw Fixture.Failure.timedOut("cold bootstrap entry")
+                    }
+                    let registry = WindowStatesManager.makeForTesting(
+                        windowSessionFileURL: FileManager.default.temporaryDirectory.appendingPathComponent("cold-link-\(UUID()).json")
+                    )
+                    window.windowStatesManager = registry
+                    registry.registerWindowState(window)
+                    defer { registry.unregisterWindowState(window) }
+                    registry.loadWindowRestoreSessionIfNeeded()
+                    let router = AppDeepLinkRouter(windowStatesManager: registry, workspaceStore: f.runtime.workspaceStore)
+                    let bridge = try XCTUnwrap(window.domainWorkspacePresentationBridgeForTesting)
+                    let url = try XCTUnwrap(URL(string: "repoprompt-ce://\(endpoint)?workspace_id=\(Fixture.requestedID)&session_id=\(UUID())"))
+                    f.startRuntime()
+                    await window.workspaceManager.awaitInitialized()
+                    let route = f.startOwned { await router.route(url: url) }
+                    try await AsyncTestWait.waitUntil("the session lookup joins cold catalog bootstrap") {
+                        bridge.initialProjectionWaiterCountForTesting == 1
+                    }
+                    await cold.gate.release()
+                    try await f.joinRuntimeStartAndValidateSeeds()
+                    await route.value
+                    XCTAssertNotNil(window.workspaceManager.workspace(withID: Fixture.requestedID))
+                    XCTAssertEqual(registry.allWindows.count, 1, "An unknown session cannot open a new window")
+                }
+            }
+        }
+
+        func testTablessSessionLinksNavigateSavedThenLiveSessionAndIgnoreUnknownTargets() async throws {
+            let tabs = [ComposeTabState(name: "Selected"), ComposeTabState(name: "Destination")]
+            var workspace = Fixture.model(id: Fixture.requestedID, name: "Saved workspace")
+            workspace.composeTabs = tabs
+            workspace.activeComposeTabID = tabs[0].id
+            let sessionID = UUID()
+            let defaultWorkspace = Fixture.model(id: Fixture.defaultID, name: "Default", isSystem: true)
+            try await Fixture.run(seeds: [defaultWorkspace, workspace]) { f in
+                let window = f.makeWindow()
+                let manager = window.workspaceManager
+                await manager.awaitInitialized()
+                _ = try await f.awaitCaughtUpWithCatalogBaseline(window)
+                let windowStates = WindowStatesManager.makeForTesting(
+                    windowSessionFileURL: FileManager.default.temporaryDirectory.appendingPathComponent("session-link-\(UUID()).json")
+                )
+                window.windowStatesManager = windowStates
+                windowStates.registerWindowState(window)
+                defer { windowStates.unregisterWindowState(window) }
+                windowStates.loadWindowRestoreSessionIfNeeded()
+                let router = AppDeepLinkRouter(windowStatesManager: windowStates, workspaceStore: f.runtime.workspaceStore)
+                let switched = await manager.requestWorkspaceSwitch(to: workspace, silent: true)
+                XCTAssertTrue(switched.didSwitch)
+                let active = try XCTUnwrap(manager.activeWorkspace)
+                let payload = AgentSession(id: sessionID, workspaceID: active.id, composeTabID: tabs[1].id, name: "Saved", agentKind: AgentProviderKind.claudeCode.rawValue)
+                _ = try await AgentSessionDataService.shared.saveAgentSession(payload, for: active)
+                func url(_ endpoint: String, workspaceID: UUID, sessionID: UUID) throws -> URL {
+                    try XCTUnwrap(URL(string: "repoprompt-ce://\(endpoint)?workspace_id=\(workspaceID)&session_id=\(sessionID)"))
+                }
+                try await router.route(url: url("agent/session", workspaceID: active.id, sessionID: UUID()))
+                try await router.route(url: url("agent/session", workspaceID: defaultWorkspace.id, sessionID: sessionID))
+                XCTAssertEqual(manager.activeWorkspaceID, active.id)
+                XCTAssertEqual(window.promptManager.activeComposeTabID, tabs[0].id)
+                XCTAssertFalse(manager.hasPendingSwitchConfirmation)
+                XCTAssertNil(manager.pendingWorkspaceSwitchBlockedNotice)
+
+                try await router.route(url: url("agent/session", workspaceID: active.id, sessionID: sessionID))
+                XCTAssertEqual(window.promptManager.activeComposeTabID, tabs[1].id)
+                XCTAssertEqual(manager.activeAgentSessionID(forTabID: tabs[1].id), sessionID)
+
+                await window.promptManager.switchComposeTab(tabs[0].id)
+                try await router.route(url: url("workspace/open", workspaceID: active.id, sessionID: sessionID))
+                XCTAssertEqual(window.promptManager.activeComposeTabID, tabs[1].id)
+            }
+        }
+
+        func testTablessSessionOpensClosedWorkspaceWithoutSwitchingExistingWindow() async throws {
+            let original = Fixture.model(id: Fixture.aardvarkID, name: "Original")
+            var destination = Fixture.model(id: Fixture.requestedID, name: "Saved workspace")
+            let tab = ComposeTabState(name: "Destination")
+            destination.composeTabs = [tab]
+            destination.activeComposeTabID = tab.id
+            try await Fixture.run(seeds: [original, destination]) { f in
+                let window = f.makeWindow()
+                await window.workspaceManager.awaitInitialized()
+                _ = try await f.awaitCaughtUpWithCatalogBaseline(window)
+                let switched = await window.workspaceManager.requestWorkspaceSwitch(to: original, silent: true)
+                XCTAssertTrue(switched.didSwitch)
+                let oldTabID = window.promptManager.activeComposeTabID
+                let saved = try XCTUnwrap(window.workspaceManager.workspace(withID: destination.id))
+                let session = AgentSession(id: UUID(), workspaceID: saved.id, composeTabID: tab.id, name: "Saved", agentKind: AgentProviderKind.claudeCode.rawValue)
+                _ = try await AgentSessionDataService.shared.saveAgentSession(session, for: saved)
+                var opened: WindowState?
+                var open: ((MainWindowOpenIntent) -> Void)?
+                let registry = WindowStatesManager.makeForTesting(
+                    windowSessionFileURL: FileManager.default.temporaryDirectory.appendingPathComponent("closed-session-link-\(UUID()).json"),
+                    openMainWindow: { open?($0) }
+                )
+                window.windowStatesManager = registry
+                registry.registerWindowState(window)
+                open = { intent in
+                    let newWindow = f.makeWindow(intent: intent, registry: registry)
+                    opened = newWindow
+                    registry.registerWindowState(newWindow)
+                }
+                defer {
+                    open = nil
+                    if let opened { registry.unregisterWindowState(opened) }
+                    registry.unregisterWindowState(window)
+                }
+                registry.loadWindowRestoreSessionIfNeeded()
+                let router = AppDeepLinkRouter(windowStatesManager: registry, workspaceStore: f.runtime.workspaceStore)
+                let url = try XCTUnwrap(URL(string: "repoprompt-ce://agent/session?workspace_id=\(saved.id)&session_id=\(session.id)&window_id=\(window.windowID)"))
+                await router.route(url: url)
+                XCTAssertEqual(window.workspaceManager.activeWorkspaceID, original.id)
+                XCTAssertEqual(window.promptManager.activeComposeTabID, oldTabID)
+                let target = try XCTUnwrap(opened)
+                XCTAssertEqual(target.workspaceManager.activeWorkspaceID, destination.id)
+                XCTAssertEqual(target.promptManager.activeComposeTabID, tab.id)
+                XCTAssertEqual(target.agentModeViewModel.sessions[tab.id]?.activeAgentSessionID, session.id)
+            }
+        }
+
+        func testTablessSessionRestoresStashedTabWithoutAnAttachedRuntime() async throws {
+            let original = Fixture.model(id: Fixture.defaultID, name: "Default", isSystem: true)
+            var workspace = Fixture.model(id: Fixture.requestedID, name: "Saved workspace")
+            let selected = ComposeTabState(name: "Selected")
+            let sessionID = UUID()
+            var tab = ComposeTabState(name: "Stashed")
+            tab.activeAgentSessionID = sessionID
+            workspace.composeTabs = [selected]
+            workspace.activeComposeTabID = selected.id
+            workspace.stashedTabs = [StashedTab(tab: tab)]
+            var restoredHost: AgentSessionRuntimeHost?
+            try await Fixture.run(seeds: [original, workspace]) { f in
+                let window = f.makeWindow()
+                await window.workspaceManager.awaitInitialized()
+                _ = try await f.awaitCaughtUpWithCatalogBaseline(window)
+                let switched = await window.workspaceManager.requestWorkspaceSwitch(to: workspace, silent: true)
+                XCTAssertTrue(switched.didSwitch)
+                let active = try XCTUnwrap(window.workspaceManager.activeWorkspace)
+                let session = AgentSession(id: sessionID, workspaceID: active.id, composeTabID: tab.id, name: "Saved", agentKind: AgentProviderKind.claudeCode.rawValue)
+                _ = try await AgentSessionDataService.shared.saveAgentSession(session, for: active)
+                XCTAssertNil(window.agentModeViewModel.sessions[tab.id])
+                let registry = WindowStatesManager.makeForTesting(
+                    windowSessionFileURL: FileManager.default.temporaryDirectory.appendingPathComponent("stashed-session-link-\(UUID()).json")
+                )
+                window.windowStatesManager = registry
+                registry.registerWindowState(window)
+                defer { registry.unregisterWindowState(window) }
+                registry.loadWindowRestoreSessionIfNeeded()
+                let router = AppDeepLinkRouter(windowStatesManager: registry, workspaceStore: f.runtime.workspaceStore)
+                let url = try XCTUnwrap(URL(string: "repoprompt-ce://agent/session?workspace_id=\(active.id)&session_id=\(sessionID)"))
+                let originalStash = try XCTUnwrap(active.stashedTabs.first)
+                await AgentSessionDataService.shared.test_setAfterHydrationPrepareHook { id in
+                    if id == sessionID { throw CancellationError() }
+                }
+                await router.route(url: url)
+                await AgentSessionDataService.shared.test_setAfterHydrationPrepareHook(nil)
+                XCTAssertEqual(window.promptManager.activeComposeTabID, selected.id)
+                XCTAssertEqual(window.workspaceManager.activeWorkspace?.stashedTabs.map(\.id), [originalStash.id])
+                XCTAssertFalse(window.workspaceManager.activeWorkspace?.composeTabs.contains(where: { $0.id == tab.id }) ?? true)
+                await window.workspaceManager.awaitOwnSavesForWindowClose()
+                let snapshot = await f.runtime.workspaceStore.canonicalWorkspaceSnapshot(active.id)
+                let document = try XCTUnwrap(snapshot?.document)
+                let persisted = try WorkspaceManagerViewModel.decodeDomainWorkspaceProjection(
+                    documentBytes: document.documentBytes, fileURL: document.fileURL, preserveUnreadableDocument: false
+                )
+                XCTAssertEqual(persisted.stashedTabs.map(\.id), [originalStash.id])
+                XCTAssertFalse(persisted.composeTabs.contains { $0.id == tab.id })
+
+                await router.route(url: url)
+                XCTAssertEqual(window.promptManager.activeComposeTabID, tab.id)
+                XCTAssertEqual(window.workspaceManager.activeWorkspace?.stashedTabs.count, 0)
+                XCTAssertEqual(window.agentModeViewModel.sessions[tab.id]?.activeAgentSessionID, sessionID)
+                XCTAssertEqual(window.agentModeViewModel.sessions[tab.id]?.hasLoadedPersistedState, true)
+                restoredHost = window.agentModeViewModel.runtimeHost
+            }
+            let host = try XCTUnwrap(restoredHost)
+            XCTAssertTrue(host.scope.hasReleasedWriterClaims)
+            XCTAssertNil(host.scope.retainedDrain)
+        }
+
+        func testTablessSessionRefusesAmbiguousStashesAcrossWindows() async throws {
+            try await assertTablessSessionRefusesAmbiguousStashes(secondWindowArrivesDuringHydration: false)
+        }
+
+        func testTablessSessionRefusesASecondStashAppearingDuringHydration() async throws {
+            try await assertTablessSessionRefusesAmbiguousStashes(secondWindowArrivesDuringHydration: true)
+        }
+
+        func testTablessSessionRefusesConflictingStashBindings() async throws {
+            try await assertTablessSessionRefusesAmbiguousStashes(secondWindowArrivesDuringHydration: false, requiresRebind: true)
+        }
+
+        func testTablessSessionRefusesDuplicateStashWrapperBeforeRestoringAnotherTab() async throws {
+            try await assertTablessSessionRefusesAmbiguousStashes(secondWindowArrivesDuringHydration: false, duplicateWrapper: true)
+        }
+
+        private func assertTablessSessionRefusesAmbiguousStashes(
+            secondWindowArrivesDuringHydration: Bool, requiresRebind: Bool = false, duplicateWrapper: Bool = false
+        ) async throws {
+            let original = Fixture.model(id: Fixture.defaultID, name: "Default", isSystem: true)
+            var workspace = Fixture.model(id: Fixture.requestedID, name: "Saved workspace")
+            let selected = ComposeTabState(name: "Selected")
+            let sessionID = UUID()
+            let originalSessionID = requiresRebind ? UUID() : sessionID
+            let tab = ComposeTabState(name: "Stashed", activeAgentSessionID: originalSessionID)
+            let stash = StashedTab(tab: tab)
+            workspace.composeTabs = [selected]
+            workspace.activeComposeTabID = selected.id
+            let unrelated = StashedTab(id: stash.id, tab: ComposeTabState(name: "Unrelated", activeAgentSessionID: UUID()))
+            let stashes = duplicateWrapper ? [unrelated, stash] : [stash]
+            workspace.stashedTabs = stashes
+            try await Fixture.run(seeds: [original, workspace]) { f in
+                let first = f.makeWindow()
+                let second = f.makeWindow()
+                let registry = WindowStatesManager.makeForTesting(
+                    windowSessionFileURL: FileManager.default.temporaryDirectory.appendingPathComponent("ambiguous-session-link-\(UUID()).json")
+                )
+                for window in [first, second] {
+                    await window.workspaceManager.awaitInitialized()
+                    _ = try await f.awaitCaughtUpWithCatalogBaseline(window)
+                    let switched = await window.workspaceManager.requestWorkspaceSwitch(to: workspace, silent: true)
+                    XCTAssertTrue(switched.didSwitch)
+                    XCTAssertNil(window.agentModeViewModel.sessions[tab.id])
+                    window.windowStatesManager = registry
+                    if window === first || (!duplicateWrapper && !secondWindowArrivesDuringHydration) { registry.registerWindowState(window) }
+                }
+                defer {
+                    if registry.allWindows.contains(where: { $0 === second }) { registry.unregisterWindowState(second) }
+                    registry.unregisterWindowState(first)
+                }
+                registry.loadWindowRestoreSessionIfNeeded()
+                let active = try XCTUnwrap(first.workspaceManager.activeWorkspace)
+                let session = AgentSession(id: sessionID, workspaceID: active.id, composeTabID: tab.id, name: "Saved", agentKind: AgentProviderKind.claudeCode.rawValue)
+                _ = try await AgentSessionDataService.shared.saveAgentSession(session, for: active)
+                let router = AppDeepLinkRouter(windowStatesManager: registry, workspaceStore: f.runtime.workspaceStore)
+                let url = try XCTUnwrap(URL(string: "repoprompt-ce://agent/session?workspace_id=\(workspace.id)&session_id=\(sessionID)&window_id=\(first.windowID)"))
+
+                for window in [first, second] {
+                    await window.workspaceManager.awaitOwnSavesForWindowClose()
+                    window.workspaceManager.resetWorkspaceSaveDiagnosticsForTesting()
+                }
+                let before = await f.runtime.workspaceStore.canonicalWorkspaceSnapshot(active.id)
+                XCTAssertNotNil(before)
+                XCTAssertNil(before?.revisions.dirtyRevision)
+                if secondWindowArrivesDuringHydration {
+                    await AgentSessionDataService.shared.test_setAfterHydrationPrepareHook { id in
+                        if id == sessionID { await MainActor.run { registry.registerWindowState(second) } }
+                    }
+                    await router.route(url: url)
+                    await AgentSessionDataService.shared.test_setAfterHydrationPrepareHook(nil)
+                    XCTAssertTrue(registry.allWindows.contains { $0 === second }, "The competing carrier arrived during hydration")
+                } else {
+                    await router.route(url: url)
+                    XCTAssertNil(first.agentModeViewModel.sessions[tab.id], "Ambiguity must stop hydration")
+                }
+                XCTAssertNil(second.agentModeViewModel.sessions[tab.id])
+                for window in [first, second] {
+                    XCTAssertEqual(window.promptManager.activeComposeTabID, selected.id)
+                    XCTAssertEqual(window.workspaceManager.activeWorkspace?.stashedTabs.map(\.id), stashes.map(\.id))
+                    XCTAssertEqual(window.workspaceManager.activeWorkspace?.stashedTabs.map(\.tab.id), stashes.map(\.tab.id))
+                    XCTAssertEqual(window.workspaceManager.activeWorkspace?.stashedTabs.last?.tab.activeAgentSessionID, originalSessionID)
+                    XCTAssertFalse(window.workspaceManager.activeWorkspace?.composeTabs.contains { $0.id == tab.id } ?? true)
+                    await window.workspaceManager.awaitOwnSavesForWindowClose()
+                    XCTAssertEqual(window.workspaceManager.workspaceSaveDiagnosticsForTesting(workspaceID: active.id).attemptCount, 0)
+                }
+                let snapshot = await f.runtime.workspaceStore.canonicalWorkspaceSnapshot(active.id)
+                let document = try XCTUnwrap(snapshot?.document)
+                let persisted = try WorkspaceManagerViewModel.decodeDomainWorkspaceProjection(
+                    documentBytes: document.documentBytes, fileURL: document.fileURL, preserveUnreadableDocument: false
+                )
+                XCTAssertEqual(persisted.stashedTabs.map(\.id), stashes.map(\.id))
+                XCTAssertEqual(persisted.stashedTabs.map(\.tab.id), stashes.map(\.tab.id))
+                XCTAssertEqual(persisted.stashedTabs.last?.tab.activeAgentSessionID, originalSessionID)
+                XCTAssertNil(snapshot?.revisions.dirtyRevision)
+                XCTAssertEqual(snapshot?.revisions.workingRevision, before?.revisions.workingRevision)
+                XCTAssertFalse(persisted.composeTabs.contains { $0.id == tab.id })
             }
         }
 
@@ -225,7 +992,7 @@ import XCTest
             workspace.composeTabs = [foreground, lane]
             workspace.activeComposeTabID = foreground.id
             try await Fixture.run(seeds: [Fixture.model(id: Fixture.defaultID, name: "Default", isSystem: true), workspace]) { fixture in
-                try await AppDomainRuntimeComposition.shared.withRuntimeForTesting(fixture.runtime) {
+                try await fixture.withScopedRuntime {
                     let window = fixture.makeWindow()
                     let manager = WindowStatesManager.shared
                     await window.workspaceManager.awaitInitialized()
@@ -239,11 +1006,27 @@ import XCTest
                         items: [AgentChatItemPersist(from: original)]
                     ), for: active)
 
-                    manager.beginPreparedOversightPreparation(sessionID)
-                    defer { manager.endPreparedOversightPreparation(sessionID) }
-                    let writer = try await manager.prepareSavedOversightTarget(sessionID, isStillAuthorized: { true }).get()
+                    manager.sessionLinkHost.beginPreparedOversightPreparation(sessionID)
+                    defer { manager.sessionLinkHost.endPreparedOversightPreparation(sessionID) }
+                    let writer = try await manager.sessionLinkHost.prepareSavedOversightTarget(sessionID, isStillAuthorized: { true }).get()
+                    try fixture.ownSavedHostForCleanup(XCTUnwrap(writer.scope.executableHost), sessionID: sessionID)
                     let viewModel = window.agentModeViewModel
+                    _ = await viewModel.awaitWorkspaceRuntimeAdoption(expectedWorkspaceID: workspace.id)
+                    fixture.ownAgentHostForCleanup(viewModel.runtimeHost)
+                    viewModel.setAgentModeActive(true)
                     let store = viewModel.ui.runningSessionTranscript
+                    let sidebarUI = viewModel.ui.sessionSidebar
+                    @MainActor func projection() -> AgentModeViewModel.SidebarListProjection {
+                        viewModel.sidebarListProjection(
+                            workspaceID: active.id, composeTabs: active.composeTabs, stashedTabs: active.stashedTabs,
+                            currentTabID: foreground.id, sidebarSnapshot: sidebarUI.snapshot,
+                            archivedSessionsExpanded: false, showComposeTabsWithoutAgentSessions: true
+                        )
+                    }
+                    viewModel.syncSidebarUIState(refresh: true)
+                    sidebarUI.setSidebarTab(.active)
+                    XCTAssertFalse(projection().filteredSessions.contains { $0.tabID == lane.id })
+                    let beforeRun = sidebarUI.snapshot.revision
                     writer.session.isPreparingInitialWorktree = true
                     XCTAssertFalse(viewModel.presentRunningSessionTranscript(tabID: lane.id, expectedSessionID: sessionID, in: active))
                     writer.session.isPreparingInitialWorktree = false
@@ -251,31 +1034,67 @@ import XCTest
                     let runID = UUID()
                     writer.session.installRunID(runID)
                     writer.session.runState = .running
+                    writer.session.selectedAgent = .claudeCode
+                    writer.session.selectedModelRaw = "claude-opus-4-6"
+                    writer.session.selectedClaudeEffortRaw = "high"
+                    var releasedWriter = false
                     defer {
-                        writer.session.pendingApproval = nil
-                        _ = writer.session.clearRunID(ifCurrent: runID)
-                        writer.session.runState = .completed
+                        if !releasedWriter {
+                            writer.session.clearPendingApprovals()
+                            _ = writer.session.clearRunID(ifCurrent: runID)
+                            writer.session.runState = .completed
+                        }
+                    }
+                    try await AsyncTestWait.waitUntil("the retained writer invalidates the sidebar") {
+                        sidebarUI.snapshot.revision > beforeRun
+                    }
+                    let running = projection()
+                    let row = try XCTUnwrap(running.filteredSessions.first { $0.tabID == lane.id })
+                    let state = viewModel.sidebarRunState(for: row, in: running)
+                    XCTAssertEqual(state, .running)
+                    XCTAssertEqual(row.searchFieldSource.runState, .running)
+                    writer.session.runState = .waitingForUser
+                    try await AsyncTestWait.waitUntil("a background writer requests attention") {
+                        sidebarUI.snapshot.attentionRunStateByTabID[lane.id] == .waitingForUser
+                    }
+                    writer.session.runState = .running
+                    try await AsyncTestWait.waitUntil("the resumed writer clears its badge") {
+                        sidebarUI.snapshot.attentionRunStateByTabID[lane.id] == nil
                     }
                     let route = AgentSessionDeepLinkRoute(workspaceID: workspace.id, tabID: lane.id, sessionID: sessionID)
                     let routed = await window.routeToAgentSession(route, validatedWorkspace: active, canReadRunningTranscript: true)
                     XCTAssertEqual(routed, .routed)
-                    let overseerTranscript = try XCTUnwrap(store.transcript)
-                    XCTAssertEqual(overseerTranscript.snapshot?.workingRows.first?.text, original.text)
-                    store.transcript = nil
+                    XCTAssertNil(store.transcript, "Active-tab retained sessions should open in-pane instead of the read-only modal sheet")
+                    XCTAssertEqual(window.promptManager.activeComposeTabID, lane.id)
+                    let overseerProjection = try XCTUnwrap(viewModel.ui.sharedSession.current)
+                    XCTAssertEqual(overseerProjection.tabID, lane.id)
+                    XCTAssertTrue(overseerProjection.isRetainedSession)
+                    XCTAssertEqual(overseerProjection.transcript.snapshot?.workingRows.first?.text, original.text)
+                    XCTAssertEqual(overseerProjection.transcript.snapshot?.effortDisplayName, "High")
+
+                    // Switching away detaches the projection while leaving the running writer untouched.
+                    await window.promptManager.switchComposeTab(foreground.id)
+                    XCTAssertEqual(window.promptManager.activeComposeTabID, foreground.id)
+                    XCTAssertNil(viewModel.ui.sharedSession.current)
+                    XCTAssertTrue(writer.isCurrent)
+                    XCTAssertEqual(writer.session.runID, runID)
 
                     let sidebar = AgentSidebarActiveRowActions()
                     sidebar.bind(agentModeVM: viewModel, promptManager: window.promptManager)
-                    let row = try XCTUnwrap(viewModel.agentChatsSidebarSessions(for: active.composeTabs).first { $0.tabID == lane.id })
                     sidebar.select(.init(
-                        session: row, workspaceID: workspace.id, isActive: false, runState: .running,
+                        session: row, workspaceID: workspace.id, isActive: false, runState: state,
                         attentionRunState: nil, oversight: .none, isSelected: false, showsSelectionPresentation: false,
                         isInteractionEnabled: true, commandProgressKind: nil
                     ))
-                    try await AsyncTestWait.waitUntil("sidebar opens the retained transcript") { store.transcript != nil }
-                    let sidebarTranscript = try XCTUnwrap(store.transcript)
-                    XCTAssertEqual(sidebarTranscript.snapshot?.workingRows.first?.text, original.text)
+                    try await AsyncTestWait.waitUntil("sidebar opens the retained session in-pane") {
+                        viewModel.ui.sharedSession.current?.tabID == lane.id
+                    }
+                    XCTAssertNil(store.transcript, "Clicking a running active-tab session in the sidebar must not pop up the read-only modal")
+                    XCTAssertEqual(window.promptManager.activeComposeTabID, lane.id)
+                    let sidebarProjection = try XCTUnwrap(viewModel.ui.sharedSession.current)
+                    XCTAssertEqual(sidebarProjection.transcript.snapshot?.workingRows.first?.text, original.text)
 
-                    let readers = [overseerTranscript, sidebarTranscript]
+                    let reader = sidebarProjection.transcript
                     let prefix = "Reply while"
                     let suffix = " the reader is open"
                     @MainActor func flushAssistantText(_ text: String) {
@@ -285,27 +1104,54 @@ import XCTest
                     flushAssistantText(prefix)
                     XCTAssertEqual(writer.session.items.last?.text, prefix)
                     XCTAssertEqual(writer.session.items.last?.isStreaming, true)
-                    try await AsyncTestWait.waitUntil("partial assistant text reaches both readers without a run state change") {
-                        readers.allSatisfy {
-                            $0.snapshot?.workingRows.last?.text == prefix && $0.snapshot?.runState == .running
-                        }
+                    try await AsyncTestWait.waitUntil("partial assistant text reaches the in-pane projection without a run state change") {
+                        reader.snapshot?.workingRows.last?.text == prefix && reader.snapshot?.runState == .running
                     }
                     flushAssistantText(suffix)
-                    writer.session.pendingApproval = AgentApprovalRequest(
+                    let approval = AgentApprovalRequest(
                         requestID: .acp("transcript-approval"),
                         method: "session/request_permission",
                         kind: .commandExecution,
                         threadID: "transcript-thread",
                         turnID: "transcript-turn",
-                        itemID: "transcript-tool"
+                        itemID: "transcript-tool",
+                        plainApproveAvailable: true
                     )
+                    writer.session.enqueuePendingApproval(approval)
                     AgentSessionInteractionRuntime.reconcileInteractiveRunState(writer.session)
-                    try await AsyncTestWait.waitUntil("the completed chunk and waiting state reach both readers") {
-                        readers.allSatisfy {
-                            $0.snapshot?.workingRows.last?.text == prefix + suffix && $0.snapshot?.runState == .waitingForApproval
-                        }
+                    try await AsyncTestWait.waitUntil("the completed chunk and pending approval reach the projection") {
+                        guard reader.snapshot?.workingRows.last?.text == prefix + suffix,
+                              reader.snapshot?.runState == .waitingForApproval,
+                              case let .approval(pending, _) = reader.snapshot?.pendingInteraction
+                        else { return false }
+                        return pending == approval
                     }
-                    XCTAssertEqual(window.promptManager.activeComposeTabID, foreground.id)
+                    XCTAssertEqual(viewModel.sidebarRunState(for: row, in: projection()), .waitingForApproval)
+                    XCTAssertNil(sidebarUI.snapshot.attentionRunStateByTabID[lane.id])
+                    // Resolving the approval in-pane delegates directly to the writer's interaction runtime.
+                    let carriers = try XCTUnwrap(window.workspaceManager.activeWorkspace)
+                    let duplicate = ComposeTabState(name: "Stash", activeAgentSessionID: sessionID)
+                    XCTAssertTrue(window.workspaceManager.replaceComposeTabCarriers(
+                        workspaceID: workspace.id, composeTabs: carriers.composeTabs,
+                        stashedTabs: carriers.stashedTabs + [StashedTab(tab: duplicate)]
+                    ))
+                    XCTAssertFalse(AgentWindowSessionProjection.canPresent(viewModel, tabID: lane.id, expectedSessionID: sessionID))
+                    XCTAssertNil(viewModel.sidebarWriters.resolve(in: viewModel, tabID: lane.id, sessionID: sessionID))
+                    sidebarProjection.submitApprovalDecision(requestID: approval.id, decision: .decline)
+                    XCTAssertEqual(writer.session.pendingApproval?.id, approval.id)
+                    XCTAssertTrue(window.workspaceManager.replaceComposeTabCarriers(
+                        workspaceID: workspace.id, composeTabs: carriers.composeTabs, stashedTabs: carriers.stashedTabs
+                    ))
+                    let resolver = viewModel.ui.sharedSession.resolveActions
+                    viewModel.ui.sharedSession.resolveActions = { _, _ in nil }
+                    sidebarProjection.submitApprovalDecision(requestID: approval.id, decision: .decline)
+                    XCTAssertEqual(writer.session.pendingApproval?.id, approval.id)
+                    viewModel.ui.sharedSession.resolveActions = resolver
+                    sidebarProjection.submitApprovalDecision(requestID: approval.id, decision: .accept)
+                    try await AsyncTestWait.waitUntil("in-pane approval decision clears the pending approval") {
+                        writer.session.pendingApproval == nil && reader.snapshot?.pendingInteraction == nil && reader.snapshot?.runState == .running
+                    }
+
                     XCTAssertNil(viewModel.sessions[lane.id])
                     XCTAssertFalse(writer.scope.presentation.hasPresenter(for: writer.session))
                     XCTAssertFalse(writer.scope.isRetiring)
@@ -320,15 +1166,192 @@ import XCTest
                     defer { barrierObservation.cancel() }
                     writer.scope.stream.endActiveAssistantSegment(writer.session)
                     XCTAssertEqual(writer.session.items.last?.isStreaming, false)
-                    writer.session.pendingApproval = nil
+                    writer.session.clearPendingApprovals()
+                    _ = writer.session.clearRunID(ifCurrent: runID)
                     writer.session.runState = .completed
                     writer.session.runLifecycle.completeTerminalCommit()
                     XCTAssertTrue(publishedAfterBarrier, "The reader must get a fresh event when the terminal barrier releases")
-                    try await AsyncTestWait.waitUntil("both readers see the settled reply and completion") {
-                        readers.allSatisfy {
-                            $0.snapshot?.workingRows.last?.text == prefix + suffix && $0.snapshot?.runState == .completed
+                    try await AsyncTestWait.waitUntil("reader sees the settled reply and completion") {
+                        reader.snapshot?.workingRows.last?.text == prefix + suffix && reader.snapshot?.runState == .completed
+                    }
+                    releasedWriter = true
+                }
+            }
+        }
+
+        func testSharedSubagentQuestionOpensAcrossWorkspacesAndDraftFollowsTheExactSuccessor() async throws {
+            try await verifySharedSessionHandoff(childSelectedOnEntry: false, lateCleanup: false)
+            try await verifySharedSessionHandoff(childSelectedOnEntry: true, lateCleanup: true)
+        }
+
+        /// Deliver the real release notification while the visit is suspended, then simulate
+        /// a cleanup deadline. The writer and the handoff still use the production registry.
+        private final class LateCleanupVisit: PreparedAgentSessionRuntimeRegistry {
+            let manager = WindowStatesManager.shared
+            let transcript: AgentRunningSessionTranscript
+            var endedPreparation = false
+            var sawRelease = false
+
+            init(_ reader: AgentWindowSessionProjection) {
+                transcript = reader.transcript
+            }
+
+            func hasPreparedRuntime(_ id: UUID) -> Bool {
+                manager.sessionLinkHost.hasPreparedRuntime(id)
+            }
+
+            func claimPreparedRuntimeVisit(_ id: UUID) -> Bool {
+                manager.sessionLinkHost.claimPreparedRuntimeVisit(id)
+            }
+
+            func finishPreparedRuntimeVisit(_ id: UUID) {
+                manager.sessionLinkHost.finishPreparedRuntimeVisit(id)
+            }
+
+            func beginPreparedOversightPreparation(_ id: UUID) {
+                manager.sessionLinkHost.beginPreparedOversightPreparation(id)
+            }
+
+            func endPreparedOversightPreparation(_ id: UUID) {
+                manager.sessionLinkHost.endPreparedOversightPreparation(id)
+            }
+
+            func releasePreparedOversightOwnerForVisit(sessionID: UUID, preparingReplacement: Bool) async -> Bool {
+                guard !endedPreparation, sessionID == transcript.sessionID, !preparingReplacement else {
+                    return await manager.sessionLinkHost.releasePreparedOversightOwnerForVisit(sessionID: sessionID, preparingReplacement: preparingReplacement)
+                }
+                endedPreparation = true
+                XCTAssertNotNil(transcript.snapshot)
+                manager.sessionLinkHost.endPreparedOversightPreparation(sessionID)
+                _ = await manager.sessionLinkHost.releasePreparedOversightOwnerForVisit(sessionID: sessionID)
+                do {
+                    try await AsyncTestWait.waitUntil("writer release delivered during handoff") {
+                        self.transcript.snapshot == nil && !self.manager.sessionLinkHost.hasPreparedRuntime(sessionID)
+                    }
+                    sawRelease = true
+                } catch {
+                    XCTFail("Missing release while the visit was waiting. \(error)")
+                }
+                return false
+            }
+
+            func queuePreparedRuntimeVisit(_ id: UUID, resume: @escaping @MainActor () async -> Void) {
+                manager.sessionLinkHost.queuePreparedRuntimeVisit(id, resume: resume)
+            }
+
+            func prepareScopedSavedTarget(_ id: UUID, isStillAuthorized: @escaping @MainActor () -> Bool) async -> Bool {
+                await manager.sessionLinkHost.prepareScopedSavedTarget(id, isStillAuthorized: isStillAuthorized)
+            }
+        }
+
+        private func verifySharedSessionHandoff(childSelectedOnEntry: Bool, lateCleanup: Bool) async throws {
+            let foreground = ComposeTabState(name: "Foreground")
+            let sessionID = UUID()
+            let lane = ComposeTabState(name: "Child", activeAgentSessionID: sessionID)
+            var workspace = Fixture.model(id: Fixture.requestedID, name: "Child workspace")
+            workspace.composeTabs = [foreground, lane]
+            workspace.activeComposeTabID = childSelectedOnEntry ? lane.id : foreground.id
+            try await Fixture.run(seeds: [Fixture.model(id: Fixture.defaultID, name: "Default", isSystem: true), workspace]) { fixture in
+                try await fixture.withScopedRuntime {
+                    let first = fixture.makeWindow()
+                    let second = fixture.makeWindow()
+                    for window in [first, second] {
+                        await window.workspaceManager.awaitInitialized()
+                        try await fixture.awaitCaughtUpWithCatalogBaseline(window)
+                    }
+                    // Cover both a local tab visit and opening the workspace with the live child
+                    // already selected. In the latter case its writer must predate both windows' visits.
+                    if !childSelectedOnEntry {
+                        let switched = await first.workspaceManager.requestWorkspaceSwitch(to: workspace, silent: true)
+                        XCTAssertTrue(switched.didSwitch)
+                    }
+                    let active = try XCTUnwrap(first.workspaceManager.workspace(withID: workspace.id))
+                    XCTAssertEqual(active.activeComposeTabID, workspace.activeComposeTabID)
+                    XCTAssertNotEqual(second.workspaceManager.activeWorkspaceID, workspace.id)
+                    let original = AgentChatItem(kind: .user, text: "Question from a saved agent", sequenceIndex: 0)
+                    _ = try await AgentSessionDataService.shared.saveAgentSession(AgentSession(
+                        id: sessionID, workspaceID: workspace.id, composeTabID: lane.id, name: lane.name,
+                        items: [AgentChatItemPersist(from: original)]
+                    ), for: active)
+                    let manager = WindowStatesManager.shared
+                    manager.sessionLinkHost.beginPreparedOversightPreparation(sessionID)
+                    var held = true
+                    var visit: LateCleanupVisit?
+                    defer {
+                        first.agentModeViewModel.preparedSessionRuntimes = manager.sessionLinkHost
+                        if held, visit?.endedPreparation != true { manager.sessionLinkHost.endPreparedOversightPreparation(sessionID) }
+                    }
+                    let writer = try await manager.sessionLinkHost.prepareSavedOversightTarget(sessionID, isStillAuthorized: { true }).get()
+                    try fixture.ownSavedHostForCleanup(XCTUnwrap(writer.scope.executableHost), sessionID: sessionID)
+                    let originalRun = UUID()
+                    writer.session.installRunID(originalRun)
+                    writer.session.runState = .running
+                    defer {
+                        if writer.session.runID == originalRun {
+                            writer.session.clearPendingApprovals()
+                            _ = writer.session.clearRunID(ifCurrent: originalRun)
+                            writer.session.runState = .completed
                         }
                     }
+                    let approval = AgentApprovalRequest(
+                        requestID: .acp("shared-approval"), method: "session/request_permission",
+                        kind: .commandExecution, threadID: "t", turnID: "turn", itemID: "tool", plainApproveAvailable: true
+                    )
+                    writer.session.enqueuePendingApproval(approval)
+                    AgentSessionInteractionRuntime.reconcileInteractiveRunState(writer.session)
+                    let route = AgentSessionDeepLinkRoute(
+                        workspaceID: workspace.id, tabID: lane.id, sessionID: sessionID, interactionID: approval.id
+                    )
+                    for window in [first, second] {
+                        let model = window.agentModeViewModel
+                        model.setAgentModeActive(true)
+                        let routed = await window.routeToAgentSession(route, validatedWorkspace: active)
+                        fixture.ownAgentHostForCleanup(model.runtimeHost)
+                        XCTAssertFalse(model.runtimeHost === writer.scope.executableHost, "A child host cannot own the entire window")
+                        XCTAssertFalse(writer.scope.presentation.hasPresenter(for: writer.session))
+                        XCTAssertTrue(writer.isCurrent)
+                        XCTAssertEqual(routed, .routed)
+                        XCTAssertTrue(model.isAgentSessionDisplayed(tabID: lane.id, sessionID: sessionID))
+                        XCTAssertNil(model.sessions[lane.id])
+                    }
+                    let activeReader = try XCTUnwrap(first.agentModeViewModel.ui.sharedSession.current)
+                    let hidden = second.agentModeViewModel
+                    let oldReader = try XCTUnwrap(hidden.ui.sharedSession.current)
+                    activeReader.draft.text = "first reader"
+                    oldReader.draft.text = "second reader"
+                    hidden.setAgentModeActive(false)
+                    oldReader.submitApprovalDecision(requestID: approval.id, decision: .decline)
+                    XCTAssertEqual(writer.session.pendingApproval?.id, approval.id)
+                    let inactiveSend = await oldReader.send("second reader")
+                    guard case .blocked = inactiveSend else { return XCTFail("A hidden reader must not send") }
+                    if lateCleanup {
+                        visit = LateCleanupVisit(activeReader)
+                        first.agentModeViewModel.preparedSessionRuntimes = visit
+                    }
+                    activeReader.submitApprovalDecision(requestID: approval.id, decision: .accept)
+                    XCTAssertNil(writer.session.pendingApproval)
+                    _ = writer.session.clearRunID(ifCurrent: originalRun)
+                    writer.session.runState = .completed
+                    writer.scope.presentation.runStateChanged(writer.session)
+                    if !lateCleanup {
+                        manager.sessionLinkHost.endPreparedOversightPreparation(sessionID)
+                        held = false
+                    }
+                    try await AsyncTestWait.waitUntil("visible reader takes over after release", timeout: 15) {
+                        first.agentModeViewModel.sessions[lane.id]?.hasLoadedPersistedState == true
+                            && first.agentModeViewModel.draftRuntime.text(for: lane.id) == "first reader"
+                    }
+                    if lateCleanup { XCTAssertEqual(visit?.sawRelease, true) }
+                    XCTAssertNil(hidden.sessions[lane.id])
+                    hidden.setAgentModeActive(true)
+                    let successor = try XCTUnwrap(hidden.ui.sharedSession.current)
+                    XCTAssertFalse(successor === oldReader)
+                    XCTAssertTrue(successor.isCurrent())
+                    XCTAssertFalse(oldReader.isCurrent())
+                    XCTAssertFalse(successor.isRetainedSession)
+                    XCTAssertEqual(successor.draft.text, "second reader")
+                    XCTAssertEqual(first.agentModeViewModel.draftRuntime.text(for: lane.id), "first reader")
+                    XCTAssertNil(hidden.sessions[lane.id])
                 }
             }
         }
@@ -343,7 +1366,7 @@ import XCTest
             workspace.composeTabs = [foreground, carrier]
             workspace.activeComposeTabID = foreground.id
             try await Fixture.run(seeds: [Fixture.model(id: Fixture.defaultID, name: "Default", isSystem: true), workspace]) { fixture in
-                try await AppDomainRuntimeComposition.shared.withRuntimeForTesting(fixture.runtime) {
+                try await fixture.withScopedRuntime {
                     let window = fixture.makeWindow()
                     let manager = WindowStatesManager.shared
                     await window.workspaceManager.awaitInitialized()
@@ -363,14 +1386,16 @@ import XCTest
                     XCTAssertEqual(idle, .routed)
                     XCTAssertEqual(window.promptManager.activeComposeTabID, carrier.id)
                     let viewModel = window.agentModeViewModel
+                    fixture.ownAgentHostForCleanup(viewModel.runtimeHost)
                     let idleSession = try XCTUnwrap(viewModel.sessions[carrier.id])
                     XCTAssertEqual(idleSession.activeAgentSessionID, idleID)
                     XCTAssertNil(viewModel.ui.runningSessionTranscript.transcript)
                     await window.workspaceManager.debugDrainScheduledSaves()
 
-                    manager.beginPreparedOversightPreparation(runningID)
-                    defer { manager.endPreparedOversightPreparation(runningID) }
-                    let writer = try await manager.prepareSavedOversightTarget(runningID, isStillAuthorized: { true }).get()
+                    manager.sessionLinkHost.beginPreparedOversightPreparation(runningID)
+                    defer { manager.sessionLinkHost.endPreparedOversightPreparation(runningID) }
+                    let writer = try await manager.sessionLinkHost.prepareSavedOversightTarget(runningID, isStillAuthorized: { true }).get()
+                    try fixture.ownSavedHostForCleanup(XCTUnwrap(writer.scope.executableHost), sessionID: runningID)
                     let runID = UUID()
                     writer.session.installRunID(runID)
                     writer.session.runState = .running
@@ -392,6 +1417,319 @@ import XCTest
             }
         }
 
+        func testDetachedChildProjectsLineageBeforeAndAfterItsFirstSave() async throws {
+            let parentID = UUID()
+            let parent = ComposeTabState(name: "Parent", activeAgentSessionID: parentID)
+            let peerForeground = ComposeTabState(name: "Peer foreground")
+            var workspace = Fixture.model(id: Fixture.requestedID, name: "Detached children")
+            workspace.composeTabs = [parent, peerForeground]
+            workspace.activeComposeTabID = parent.id
+            try await Fixture.run(seeds: [Fixture.model(id: Fixture.defaultID, name: "Default", isSystem: true), workspace]) { fixture in
+                try await fixture.withScopedRuntime {
+                    let window = fixture.makeWindow()
+                    let peer = fixture.makeWindow()
+                    let manager = window.workspaceManager
+                    let vm = window.agentModeViewModel
+                    // Establish both catalog subscriptions before either window changes the workspace.
+                    await manager.awaitInitialized()
+                    await peer.workspaceManager.awaitInitialized()
+                    try await fixture.awaitCaughtUpWithCatalogBaseline(window)
+                    try await fixture.awaitCaughtUpWithCatalogBaseline(peer)
+                    let registered = try XCTUnwrap(manager.workspace(withID: workspace.id))
+                    _ = try await AgentSessionDataService.shared.saveAgentSession(
+                        AgentSession(id: parentID, workspaceID: workspace.id, composeTabID: parent.id, name: parent.name), for: registered
+                    )
+                    let opened = await manager.requestWorkspaceSwitch(to: workspace, silent: true)
+                    XCTAssertTrue(opened.didSwitch)
+                    let adopted = await vm.awaitWorkspaceRuntimeAdoption(expectedWorkspaceID: workspace.id)
+                    XCTAssertTrue(adopted)
+                    vm.setAgentModeActive(true)
+                    let host = vm.runtimeHost
+                    fixture.ownAgentHostForCleanup(host)
+                    let source = await vm.ensureSessionReady(tabID: parent.id, reconnectActiveProviders: false, expectedWorkspaceID: workspace.id)
+                    XCTAssertEqual(source.activeAgentSessionID, parentID)
+                    XCTAssertTrue(source.qualifiedRestorationReadiness.isAuthoritative)
+                    try await AsyncTestWait.waitUntil("parent index and initial selection settled") {
+                        vm.sessionListCacheReady && vm.sessionIndexStore.sidebarRestoreBaseline == nil
+                    }
+                    let runID = UUID()
+                    source.installRunID(runID)
+                    defer { _ = source.clearRunID(ifCurrent: runID) }
+                    let switched = await peer.workspaceManager.requestWorkspaceSwitch(to: workspace, silent: true)
+                    XCTAssertTrue(switched.didSwitch)
+                    let peerVM = peer.agentModeViewModel
+                    let ready = await peerVM.awaitWorkspaceRuntimeAdoption(expectedWorkspaceID: workspace.id)
+                    XCTAssertTrue(ready)
+                    fixture.ownAgentHostForCleanup(peerVM.runtimeHost)
+                    peerVM.setAgentModeActive(true)
+                    // The shared parent has no local hydration attempt in this window. Selecting a
+                    // different tab settles the initial selection while the index finishes normally.
+                    await peer.promptManager.switchComposeTab(peerForeground.id)
+                    XCTAssertEqual(peer.promptManager.activeComposeTabID, peerForeground.id)
+                    XCTAssertNil(peerVM.sessions[parent.id])
+                    try await AsyncTestWait.waitUntil("peer index settled") {
+                        peerVM.sessionListCacheReady && peerVM.sessionIndexStore.sidebarRestoreBaseline == nil
+                    }
+                    XCTAssertEqual(peerVM.ownerValidatedSessionIndex[parentID]?.tabID, parent.id)
+                    // Finish the peer's foreground change before pausing its replica.
+                    try await fixture.acknowledgeWindowObservers(peer)
+                    await peer.workspaceManager.debugDrainScheduledSaves()
+                    await peer.workspaceManager.debugAwaitWorkingDocumentCommitToDomainAuthority(workspaceID: workspace.id)
+                    // Pause only the peer's carrier feed. It must receive the save first.
+                    let bridge = try XCTUnwrap(peer.domainWorkspacePresentationBridgeForTesting)
+                    await bridge.stopAndJoinForTesting()
+                    let admission = try await childAdmission(host: host, source: source, tab: parent, workspaceID: workspace.id, runID: runID)
+                    let child = try await AgentHostSessionCreation.publish(from: admission, name: "Detached")
+                    let id = child.command.identity.sessionID
+                    let session = child.command.writer.session
+                    fixture.ownSavedHostForCleanup(child.host, sessionID: id)
+                    let owners = WindowStatesManager.shared.sessionLinkHost
+                    do {
+                        // Production retains control across configuration. Keep this idle
+                        // fixture's writer until the peer has observed both saves.
+                        owners.beginPreparedOversightPreparation(id)
+                        defer { owners.endPreparedOversightPreparation(id) }
+                        try await AsyncTestWait.waitUntil("source window projects the published child carrier", timeout: 15) {
+                            guard let active = manager.activeWorkspace, active.id == workspace.id else { return false }
+                            return active.composeTabs.contains { $0.id == session.tabID && $0.activeAgentSessionID == id }
+                        }
+                        let tabs = try XCTUnwrap(manager.activeWorkspace?.composeTabs)
+                        XCTAssertNil(vm.ownerValidatedSessionIndex[id])
+                        let row = try XCTUnwrap(vm.agentChatsSidebarSessions(for: tabs).first { $0.sessionID == id })
+                        XCTAssertEqual(row.parentSessionID, parentID)
+                        XCTAssertEqual(row.depth, 1)
+                        await window.promptManager.switchComposeTab(session.tabID)
+                        let reader = try XCTUnwrap(vm.ui.sharedSession.current?.transcript)
+                        XCTAssertTrue(reader.isLoading)
+                        XCTAssertNil(reader.snapshot)
+                        let configured = try await child.commitConfiguredCreation()
+                        XCTAssertEqual(configured.writer.identity, child.command.writer.identity)
+                        let committedRow = try XCTUnwrap(vm.agentChatsSidebarSessions(for: tabs).first { $0.sessionID == id })
+                        XCTAssertEqual(committedRow.parentSessionID, parentID)
+                        XCTAssertEqual(committedRow.depth, 1)
+                        try await AsyncTestWait.waitUntil("configured child leaves loading") { reader.snapshot != nil }
+                        XCTAssertEqual(vm.ownerValidatedSessionIndex[id]?.parentSessionID, parentID)
+                        XCTAssertNil(peer.workspaceManager.composeTab(with: session.tabID))
+                        XCTAssertEqual(peerVM.ownerValidatedSessionIndex[id]?.parentSessionID, parentID)
+                        XCTAssertEqual(peerVM.sessionIndexStore.sessionIndexEntriesApplyingLocalOverlay(to: [:])[id]?.parentSessionID, parentID)
+                        // A lagging peer can also know the tab before it learns the binding.
+                        let peerIndex = try XCTUnwrap(peer.workspaceManager.workspaces.firstIndex { $0.id == workspace.id })
+                        let empty = ComposeTabState(id: session.tabID, name: "Empty")
+                        peer.workspaceManager.workspaces[peerIndex].composeTabs.append(empty)
+                        session.runState = .completed
+                        session.isDirty = true
+                        try await child.host.scope.persistence.flushSaveRequired(writer: configured.writer).get()
+                        XCTAssertNotNil(peerVM.ui.peerSessionIndex.pendingPeerBindings[session.tabID])
+                        XCTAssertNotEqual(peerVM.ownerValidatedSessionIndex[id]?.lastRunStateRaw, AgentSessionRunState.completed.rawValue)
+                        bridge.start()
+                        try await AsyncTestWait.waitUntil("peer carrier projected after save") {
+                            peer.workspaceManager.composeTab(with: session.tabID)?.activeAgentSessionID == id
+                                && peerVM.ownerValidatedSessionIndex[id]?.lastRunStateRaw == AgentSessionRunState.completed.rawValue
+                        }
+                        XCTAssertNil(vm.sessions[session.tabID])
+                        XCTAssertTrue(child.command.writer.isCurrent)
+                    } catch {
+                        await child.discardIfProvisional()
+                        throw error
+                    }
+                    let drain = owners.startSavedHostRetirement(child.host, sessionID: id, destructive: false)
+                    let outcome = await drain.wait(until: .now.advanced(by: .seconds(5)))
+                    XCTAssertEqual(outcome, .released)
+                    let rows = vm.agentChatsSidebarSessions(for: window.promptManager.currentComposeTabs)
+                    XCTAssertEqual(rows.first { $0.sessionID == id }?.depth, 1)
+                    let peerRows = peerVM.agentChatsSidebarSessions(for: peer.promptManager.currentComposeTabs)
+                    XCTAssertEqual(peerRows.first { $0.sessionID == id }?.depth, 1)
+                    XCTAssertEqual(window.promptManager.activeComposeTabID, session.tabID)
+                    try await AsyncTestWait.waitUntil("released child hydrates without reselecting the tab") {
+                        vm.sessions[session.tabID]?.qualifiedRestorationReadiness.isAuthoritative == true
+                    }
+                    XCTAssertFalse(child.command.writer.isCurrent)
+                    XCTAssertEqual(vm.sessions[session.tabID]?.activeAgentSessionID, id)
+                    XCTAssertEqual(vm.sessions[session.tabID]?.parentSessionID, parentID)
+                    XCTAssertNil(vm.ui.sharedSession.current)
+                }
+            }
+        }
+
+        private func childAdmission(
+            host: AgentSessionRuntimeHost, source: AgentTabSession, tab: ComposeTabState, workspaceID: UUID, runID: UUID
+        ) async throws -> AgentRunHostAdmission {
+            let command = try host.scope.admit(session: source, expectedWorkspaceID: workspaceID)
+            let connectionID = UUID()
+            var context = MCPTabContextSnapshot(
+                tabID: tab.id, windowID: host.routeID, workspaceID: workspaceID, promptText: "", selection: tab.selection,
+                selectedMetaPromptIDs: [], tabName: tab.name, runID: runID, activeAgentSessionID: command.identity.sessionID, explicitlyBound: false
+            )
+            context.routeOwnerIdentity = ObjectIdentifier(host.route)
+            context.modelWriterAtBinding = .captured(command.identity)
+            host.route.runRouteBindings.tabContextByConnectionID[connectionID] = context
+            host.route.publishBinding(connectionID: connectionID, context: context)
+            await host.route.settleRoutingPublications()
+            await ServerNetworkManager.shared.debugSeedConnectionRunRouting(
+                connectionID: connectionID, runID: runID, purpose: .agentModeRun, windowID: host.routeID
+            )
+            addTeardownBlock { @MainActor in
+                await ServerNetworkManager.shared.cleanupRunRoutingState(for: runID, windowID: host.routeID)
+            }
+            let metadata = MCPRequestMetadata(connectionID: connectionID, clientName: nil, windowID: host.routeID)
+            return try await AgentRunHostAdmission(host: host, invocation: .trustedLocal(toolName: "agent_run", metadata: metadata))
+        }
+
+        func testUnopenedManagedLaneKeepsPeerIndexIsolatedAndOpensInteractively() async throws {
+            let workspace = Fixture.model(id: Fixture.requestedID, name: "Managed lanes")
+            try await Fixture.run(seeds: [Fixture.model(id: Fixture.defaultID, name: "Default", isSystem: true), workspace]) { fixture in
+                try await fixture.withScopedRuntime {
+                    let peer = fixture.makeWindow(), local = fixture.makeWindow()
+                    for window in [peer, local] {
+                        await window.workspaceManager.awaitInitialized()
+                        try await fixture.awaitCaughtUpWithCatalogBaseline(window)
+                        let opened = await window.workspaceManager.requestWorkspaceSwitch(to: workspace, silent: true)
+                        XCTAssertTrue(opened.didSwitch)
+                        let vm = window.agentModeViewModel
+                        let adopted = await vm.awaitWorkspaceRuntimeAdoption(expectedWorkspaceID: workspace.id)
+                        XCTAssertTrue(adopted)
+                        vm.setAgentModeActive(true)
+                        fixture.ownAgentHostForCleanup(vm.runtimeHost)
+                    }
+                    let peerVM = peer.agentModeViewModel
+                    try await AsyncTestWait.waitUntil("earlier workspace replica has settled") {
+                        peerVM.sessionListCacheReady && peerVM.sessionIndexStore.sidebarRestoreBaseline == nil
+                    }
+                    let peerIndex = peerVM.ownerValidatedSessionIndex
+                    local.apiSettingsViewModel.isOpenCodeConnected = true
+                    let host = local.agentModeViewModel.runtimeHost
+                    let models = try XCTUnwrap(host.workspaceActivation?.modelAvailability)
+                    let creator = UUID()
+                    let result = try await host.createManagedLane(
+                        workspaceID: workspace.id, creatorSessionID: creator, sessionName: "Independent lane",
+                        selection: .init(
+                            role: .pair, agentRaw: "openCode", modelRaw: AgentModelCatalog.defaultModelRaw(for: .openCode, availability: models),
+                            reasoningEffortRaw: nil, modelParameterSelections: []
+                        ), authorizesPublication: { true }
+                    )
+                    guard case let .created(id, tabID, _) = result else { return XCTFail("Lane creation did not commit") }
+                    let lane = try XCTUnwrap(host.scope.sessions[tabID])
+                    XCTAssertEqual(lane.createdByOverseerSessionID, creator)
+                    XCTAssertNil(lane.parentSessionID)
+                    try await fixture.awaitCaughtUpWithCatalogBaseline(peer)
+                    XCTAssertEqual(peer.workspaceManager.composeTab(with: tabID)?.activeAgentSessionID, id)
+                    XCTAssertNil(peerVM.sessions[tabID])
+                    XCTAssertEqual(peerVM.ownerValidatedSessionIndex, peerIndex)
+                    for window in [local, peer] {
+                        try await fixture.awaitCaughtUpWithCatalogBaseline(window)
+                        await window.promptManager.switchComposeTab(tabID)
+                        XCTAssertNil(window.agentModeViewModel.ui.sharedSession.unavailableTabID)
+                    }
+                    XCTAssertEqual(local.agentModeViewModel.sessions[tabID]?.activeAgentSessionID, id)
+                    XCTAssertEqual(peer.agentModeViewModel.ui.sharedSession.current?.tabID, tabID)
+                    XCTAssertNil(peer.agentModeViewModel.sessions[tabID])
+                }
+            }
+        }
+
+        func testRetainedChildDetailFollowsTheExactWriterThroughTerminalCommit() async throws {
+            let foreground = ComposeTabState(name: "Foreground")
+            let id = UUID()
+            let child = ComposeTabState(name: "Child", activeAgentSessionID: id)
+            var workspace = Fixture.model(id: Fixture.requestedID, name: "Retained child")
+            workspace.composeTabs = [foreground, child]
+            workspace.activeComposeTabID = foreground.id
+            try await Fixture.run(seeds: [Fixture.model(id: Fixture.defaultID, name: "Default", isSystem: true), workspace]) { fixture in
+                try await fixture.withScopedRuntime {
+                    let window = fixture.makeWindow()
+                    let vm = window.agentModeViewModel
+                    let manager = WindowStatesManager.shared
+                    await window.workspaceManager.awaitInitialized()
+                    try await fixture.awaitCaughtUpWithCatalogBaseline(window)
+                    let opened = await window.workspaceManager.requestWorkspaceSwitch(to: workspace, silent: true)
+                    XCTAssertTrue(opened.didSwitch)
+                    let adopted = await vm.awaitWorkspaceRuntimeAdoption(expectedWorkspaceID: workspace.id)
+                    XCTAssertTrue(adopted)
+                    vm.setAgentModeActive(true)
+                    let active = try XCTUnwrap(window.workspaceManager.activeWorkspace)
+                    XCTAssertEqual(active.id, workspace.id)
+                    let message = AgentChatItem(kind: .user, text: "Retained child message", sequenceIndex: 0)
+                    _ = try await AgentSessionDataService.shared.saveAgentSession(AgentSession(
+                        id: id, workspaceID: workspace.id, composeTabID: child.id, name: child.name,
+                        items: [AgentChatItemPersist(from: message)], parentSessionID: UUID()
+                    ), for: active)
+                    manager.sessionLinkHost.beginPreparedOversightPreparation(id)
+                    defer { manager.sessionLinkHost.endPreparedOversightPreparation(id) }
+                    let writer = try await manager.sessionLinkHost.prepareSavedOversightTarget(id, isStillAuthorized: { true }).get()
+                    try fixture.ownSavedHostForCleanup(XCTUnwrap(writer.scope.executableHost), sessionID: id)
+                    let peerUpdates = PassthroughSubject<Void, Never>()
+                    vm.ui.sharedSession.carrierChanges = peerUpdates.eraseToAnyPublisher()
+                    vm.ui.sharedSession.resolveActions = { _, _ in nil }
+                    for state in [AgentSessionRunState.running, .completed, .failed, .cancelled] {
+                        writer.session.runState = state
+                        await window.promptManager.switchComposeTab(child.id)
+                        let reader = try XCTUnwrap(vm.ui.sharedSession.current?.transcript)
+                        XCTAssertEqual(reader.snapshot?.workingRows.first?.text, message.text)
+                        XCTAssertEqual(reader.snapshot?.runState, state)
+                        XCTAssertEqual(vm.ui.sharedSession.current?.hasInteractiveRoute, false)
+                        if state == .running {
+                            let snapshot = reader.snapshot
+                            var updates = 0
+                            let observation = reader.objectWillChange.sink { updates += 1 }
+                            peerUpdates.send()
+                            let previous = updates
+                            vm.ui.sharedSession.resolveActions = { _, _ in
+                                .init(submit: { _, _ in .blocked(message: "Not submitted") }, stop: { _ in false })
+                            }
+                            peerUpdates.send()
+                            XCTAssertGreaterThan(updates, previous)
+                            XCTAssertEqual(vm.ui.sharedSession.current?.hasInteractiveRoute, true)
+                            XCTAssertEqual(reader.snapshot, snapshot)
+                            vm.ui.sharedSession.resolveActions = { _, _ in nil }
+                            observation.cancel()
+                        }
+                        XCTAssertNil(vm.sessions[child.id])
+                        XCTAssertTrue(writer.isCurrent)
+                        XCTAssertFalse(writer.scope.presentation.hasPresenter(for: writer.session))
+                        await window.promptManager.switchComposeTab(foreground.id)
+                        XCTAssertNil(vm.ui.sharedSession.current)
+                    }
+                    XCTAssertTrue(writer.session.runLifecycle.beginTerminalCommit())
+                    await window.promptManager.switchComposeTab(child.id)
+                    let loading = vm.ui.sharedSession.current?.transcript
+                    XCTAssertTrue(loading?.isLoading == true)
+                    XCTAssertNil(loading?.snapshot)
+                    writer.session.runLifecycle.completeTerminalCommit()
+                    try await AsyncTestWait.waitUntil("terminal rows visible after barrier release") {
+                        loading?.snapshot?.workingRows.first?.text == message.text
+                    }
+                    let registry = AgentSessionDeletionRegistry.shared
+                    let attempt = try registry.beginDurableDeletion(sessionID: id)
+                    vm.onTabChanged(child.id)
+                    XCTAssertEqual(vm.ui.sharedSession.unavailableTabID, child.id)
+                    XCTAssertNil(vm.ui.sharedSession.current?.transcript)
+                    registry.didFailDurableDeletion(attempt)
+                    try await AsyncTestWait.waitUntil("failed deletion restores the selected reader") {
+                        vm.ui.sharedSession.current?.transcript != nil
+                    }
+                    let reader = try XCTUnwrap(vm.ui.sharedSession.current?.transcript)
+                    XCTAssertEqual(reader.snapshot?.workingRows.first?.text, message.text)
+                    let index = try XCTUnwrap(window.workspaceManager.workspaces.firstIndex { $0.id == workspace.id })
+                    window.workspaceManager.workspaces[index].composeTabs[1].activeAgentSessionID = UUID()
+                    try await AsyncTestWait.waitUntil("rebound carrier loses access to the original rows") { reader.snapshot == nil }
+                    window.workspaceManager.workspaces[index].composeTabs[1].activeAgentSessionID = id
+                    try await AsyncTestWait.waitUntil("restored carrier revalidates the exact writer") {
+                        reader.snapshot?.workingRows.first?.text == message.text
+                    }
+                    let duplicate = StashedTab(tab: ComposeTabState(name: "Stale copy", activeAgentSessionID: id))
+                    window.workspaceManager.workspaces[index].stashedTabs.append(duplicate)
+                    vm.onTabChanged(child.id)
+                    XCTAssertEqual(vm.ui.sharedSession.unavailableTabID, child.id)
+                    XCTAssertNil(vm.ui.sharedSession.current)
+                    window.workspaceManager.workspaces[index].stashedTabs.removeAll { $0.id == duplicate.id }
+                    try await AsyncTestWait.waitUntil("removing a duplicate restores the reader without another writer event") {
+                        vm.ui.sharedSession.current?.transcript.snapshot?.workingRows.first?.text == message.text
+                    }
+                    XCTAssertTrue(writer.isCurrent)
+                }
+            }
+        }
+
         func testSavedHostVisitResumesLatestPresenterOnlyAfterExplicitFailedSaveRecovery() async throws {
             let foreground = ComposeTabState(name: "Foreground")
             let targetID = UUID()
@@ -401,7 +1739,7 @@ import XCTest
             workspace.stashedTabs = [StashedTab(tab: carrier)]
             workspace.activeComposeTabID = foreground.id
             try await Fixture.run(seeds: [Fixture.model(id: Fixture.defaultID, name: "Default", isSystem: true), workspace]) { fixture in
-                try await AppDomainRuntimeComposition.shared.withRuntimeForTesting(fixture.runtime) {
+                try await fixture.withScopedRuntime {
                     let manager = WindowStatesManager.shared
                     let first = fixture.makeWindow(), latest = fixture.makeWindow()
                     for window in [first, latest] {
@@ -409,7 +1747,7 @@ import XCTest
                         try await fixture.awaitCaughtUpWithCatalogBaseline(window)
                         let result = await window.workspaceManager.requestWorkspaceSwitch(to: workspace, silent: true)
                         XCTAssertTrue(result.didSwitch)
-                        window.agentModeViewModel.preparedSessionRuntimes = manager
+                        window.agentModeViewModel.preparedSessionRuntimes = manager.sessionLinkHost
                         XCTAssertEqual(window.promptManager.activeComposeTabID, foreground.id)
                     }
                     let active = try XCTUnwrap(latest.workspaceManager.activeWorkspace)
@@ -417,23 +1755,24 @@ import XCTest
                         id: targetID, workspaceID: workspace.id, composeTabID: carrier.id, name: "Saved payload title",
                         items: [AgentChatItemPersist(from: AgentChatItem(kind: .assistant, text: "Original durable transcript", sequenceIndex: 0))]
                     ), for: active)
-                    manager.beginPreparedOversightPreparation(targetID)
+                    manager.sessionLinkHost.beginPreparedOversightPreparation(targetID)
                     var holdingPreparation = true
                     @MainActor func releasePreparation() {
                         if holdingPreparation {
                             holdingPreparation = false
-                            manager.endPreparedOversightPreparation(targetID)
+                            manager.sessionLinkHost.endPreparedOversightPreparation(targetID)
                         }
                     }
                     defer { releasePreparation() }
-                    let writer = try await manager.prepareSavedOversightTarget(targetID, isStillAuthorized: { true }).get()
+                    let writer = try await manager.sessionLinkHost.prepareSavedOversightTarget(targetID, isStillAuthorized: { true }).get()
                     let host = try XCTUnwrap(writer.scope.executableHost)
+                    fixture.ownSavedHostForCleanup(host, sessionID: targetID)
                     let links = try XCTUnwrap(host.scope.linkExecution)
                     let endpoint = try XCTUnwrap(links.agentSessionLinkObserverEndpoint(tabID: carrier.id))
-                    let candidate = try XCTUnwrap(manager.agentSessionLinkCandidate(for: endpoint, includeLocation: true))
+                    let candidate = try XCTUnwrap(manager.sessionLinkHost.agentSessionLinkCandidate(for: endpoint, includeLocation: true))
                     XCTAssertEqual(candidate.displayName, "Saved payload title")
                     XCTAssertEqual(candidate.locationLabel, "\(workspace.name) (main)")
-                    XCTAssertNil(manager.agentSessionLinkCandidate(for: endpoint, includeLocation: false)?.locationLabel)
+                    XCTAssertNil(manager.sessionLinkHost.agentSessionLinkCandidate(for: endpoint, includeLocation: false)?.locationLabel)
                     let parent = UUID()
                     do {
                         let firstVisit = await first.navigateAgentDeepLinkTab(carrier.id, sessionID: targetID, workspaceID: workspace.id)
@@ -460,14 +1799,15 @@ import XCTest
                         XCTAssertEqual(latest.promptManager.activeComposeTabID, foreground.id)
                         XCTAssertNil(latest.agentModeViewModel.sessions[carrier.id])
                         try FileManager.default.removeItem(at: file)
-                        let warningID = WindowStatesManager.agentHostRecoveryWarningPrefix + drain.recoveryID.uuidString
-                        await manager.retryRetainedAgentHostDrain(warningID: warningID)
+                        let warningID = AppAgentSessionLinkHost.agentHostRecoveryWarningPrefix + drain.recoveryID.uuidString
+                        await manager.sessionLinkHost.retryRetainedAgentHostDrain(warningID: warningID)
                         try await AsyncTestWait.waitUntil("latest deferred visit attaches the durable transcript") {
                             latest.promptManager.activeComposeTabID == carrier.id
                                 && latest.agentModeViewModel.sessions[carrier.id]?.permitsBoundOperationAndSave == true
                         }
                         XCTAssertEqual(first.promptManager.activeComposeTabID, foreground.id)
                         XCTAssertNil(first.agentModeViewModel.sessions[carrier.id])
+                        fixture.ownAgentHostForCleanup(latest.agentModeViewModel.runtimeHost)
                         let reattached = try XCTUnwrap(latest.agentModeViewModel.sessions[carrier.id])
                         XCTAssertFalse(reattached === writer.session)
                         XCTAssertEqual(reattached.activeAgentSessionID, targetID)
@@ -1447,16 +2787,16 @@ import XCTest
                     try await f.wait(completion)
                     try await f.acknowledgeWindowObservers(window)
                     let resolved = Signal("coherent workspace color for window \(window.windowID)")
-                    if window.workspaceSticker.state.workspaceID != target.id {
+                    if window.workspaceAccent.state.workspaceID != target.id {
                         window.setWindowTitleResolutionDidCompleteHandlerForTesting {
-                            if window.workspaceSticker.state.workspaceID == target.id { resolved.fire() }
+                            if window.workspaceAccent.state.workspaceID == target.id { resolved.fire() }
                         }
                         defer { window.setWindowTitleResolutionDidCompleteHandlerForTesting(nil) }
                         try await f.wait(resolved)
                     }
                     XCTAssertEqual(window.workspaceManager.activeWorkspaceID, target.id)
                     XCTAssertEqual(window.workspaceManager.activeWorkspace?.color, target.color)
-                    XCTAssertEqual(window.workspaceSticker.state, .init(workspaceID: target.id, color: target.workspaceColor))
+                    XCTAssertEqual(window.workspaceAccent.state, .init(workspaceID: target.id, color: target.workspaceColor))
                     XCTAssertTrue(window.displayedWindowTitle.contains(target.name))
                 }
                 let (writer, _, edited) = try XCTUnwrap(restores.first)
@@ -1471,14 +2811,14 @@ import XCTest
                     try await f.awaitCaughtUpWithCatalogBaseline(window)
                     let expected = target.id == edited.id ? WorkspaceColor.blue : target.workspaceColor
                     let resolved = Signal("workspace color after peer save for window \(window.windowID)")
-                    if window.workspaceSticker.state.color != expected {
+                    if window.workspaceAccent.state.color != expected {
                         window.setWindowTitleResolutionDidCompleteHandlerForTesting {
-                            if window.workspaceSticker.state.color == expected { resolved.fire() }
+                            if window.workspaceAccent.state.color == expected { resolved.fire() }
                         }
                         defer { window.setWindowTitleResolutionDidCompleteHandlerForTesting(nil) }
                         try await f.wait(resolved)
                     }
-                    XCTAssertEqual(window.workspaceSticker.state, .init(workspaceID: target.id, color: expected))
+                    XCTAssertEqual(window.workspaceAccent.state, .init(workspaceID: target.id, color: expected))
                 }
                 for target in coloredSeeds {
                     let document = try Data(contentsOf: f.workspaceURL(for: target))
@@ -1658,6 +2998,35 @@ import XCTest
                     XCTAssertNotEqual(manager.activeWorkspaceID, Fixture.requestedID)
                     if !closes { XCTAssertEqual(manager.activeWorkspaceID, Fixture.aardvarkID) }
                 }
+            }
+        }
+
+        func testFailedWorkspaceAssignmentReleasesOversightDiscoveryForRestoredWindow() async throws {
+            try await Fixture.run { f in
+                let restored = f.makeWindow()
+                let unassigned = f.makeWindow()
+                let windows = WindowStatesManager.makeForTesting(windowSessionFileURL: f.base.appendingPathComponent("windows.json"))
+                windows.allWindows = [restored, unassigned]
+                defer { windows.allWindows = [] }
+
+                let ready = Signal("workspace restored")
+                restored.applyWindowRestoreEntry(f.restoreEntry(for: Fixture.requestedID, window: restored)) { ready.fire() }
+                try await f.wait(ready)
+                XCTAssertEqual(restored.workspaceManager.activeWorkspaceID, Fixture.requestedID)
+                try await AsyncTestWait.waitUntil("restored workspace discovery completed") {
+                    restored.agentModeViewModel.agentSessionLinkDiscoveryState.isComplete
+                }
+
+                let failed = Signal("missing workspace restore finished")
+                unassigned.applyWindowRestoreEntry(f.restoreEntry(for: UUID(), window: unassigned)) { failed.fire() }
+                XCTAssertTrue(windows.sessionLinkHost.agentSessionLinkDiscoveryStates().contains { !$0.isComplete })
+                try await f.wait(failed)
+                XCTAssertNil(unassigned.workspaceManager.activeWorkspaceID)
+                XCTAssertEqual(unassigned.agentModeViewModel.agentSessionLinkDiscoveryState.epoch.generation, 0)
+
+                let discovery = windows.sessionLinkHost.agentSessionLinkDiscoveryStates()
+                XCTAssertEqual(discovery.map(\.epoch.windowID), [restored.windowID])
+                XCTAssertTrue(discovery.allSatisfy(\.isComplete))
             }
         }
 
@@ -2096,6 +3465,7 @@ import XCTest
                 await manager.cancelCurrentWorkspaceSwitchAndReturnToEmpty()
                 hydration.gate.release()
                 try await f.wait(recoveryEntered)
+                XCTAssertFalse(manager.hasCommittedRequestedWorkspaceSwitch, "Fallback recovery does not own the requested destination")
 
                 let teardown = f.startOwned { await window.tearDown() }
                 f.markTornDown(window)
@@ -2928,6 +4298,67 @@ import XCTest
                     return XCTFail("complete catalog is ready: \(manager.workspaceChooserPresentation)")
                 }
                 XCTAssertTrue(Set([stale.id, current.id]).isSubset(of: Set(catalog.workspaces.map(\.id))))
+            }
+        }
+
+        func testAuthorityReloadPreservesTabRenameMadeDuringPreparation() async throws {
+            try await Fixture.run { f in
+                let manager = f.makeManager()
+                manager.reloadWorkspacesFromDisk()
+                await manager.awaitWorkspaceReloadForTesting()
+                let original = try XCTUnwrap(manager.workspace(withID: Fixture.aardvarkID))
+                let tab = try XCTUnwrap(original.composeTabs.first)
+                let generation = manager.domainCatalogReconciliationGeneration
+                let gate = f.makeGate()
+                let entered = Signal("reload decoded the original title")
+                manager.didPrepareFullCatalogForTesting = { onMain in
+                    XCTAssertFalse(onMain)
+                    entered.fire()
+                    await gate.wait()
+                }
+                defer { manager.didPrepareFullCatalogForTesting = nil }
+                manager.reloadWorkspacesFromDisk()
+                try await f.wait(entered)
+                let title = "Local rename during reload"
+                XCTAssertEqual(manager.updateComposeTabPresentation(workspaceID: original.id, tabIDs: [tab.id]) { _, value in
+                    value.name = title
+                }, [tab.id])
+                manager.markWorkspaceDirty(workspaceID: original.id)
+                gate.release()
+                await manager.awaitWorkspaceReloadForTesting()
+                XCTAssertEqual(manager.domainCatalogReconciliationGeneration, generation + 1)
+                XCTAssertEqual(manager.workspace(withID: original.id)?.composeTabs.first?.name, title)
+                XCTAssertNil(manager.workspaceChooserPresentation.failure)
+            }
+        }
+
+        func testFailedSaveRefetchesAndRejectsOlderPointRevisionWithoutCatalogChange() async throws {
+            try await Fixture.run { f in
+                let manager = f.makeManager()
+                manager.reloadWorkspacesFromDisk()
+                await manager.awaitWorkspaceReloadForTesting()
+                let generation = manager.domainCatalogReconciliationGeneration
+                let snapshot = await f.runtime.workspaceStore.snapshot()
+                let record = try XCTUnwrap(snapshot.workspaces.first { $0.document.workspaceID == Fixture.aardvarkID })
+                let revision = record.revisions.workingRevision + 1
+                var preparations = 0
+                manager.didPrepareFullCatalogForTesting = { [weak manager] onMain in
+                    XCTAssertFalse(onMain)
+                    preparations += 1
+                    guard preparations == 1 else { return }
+                    manager?.applyDomainAuthorityBaseline(
+                        workspaceID: record.document.workspaceID,
+                        revisions: .init(workingRevision: revision, savedRevision: record.revisions.savedRevision, dirtyRevision: revision),
+                        digest: record.document.contentDigest, health: record.health, catalogRevision: snapshot.catalogRevision
+                    )
+                }
+                defer { manager.didPrepareFullCatalogForTesting = nil }
+                let accepted = await manager.reconcileDuplicateCleanupAuthorityAfterFailedSaveForTesting()
+                XCTAssertFalse(accepted)
+                XCTAssertEqual(preparations, 2)
+                XCTAssertEqual(manager.domainCatalogReconciliationGeneration, generation)
+                XCTAssertTrue(manager.requiresFullCatalogReconciliation)
+                XCTAssertTrue(manager.isOlderDomainRevision(record.revisions, workspaceID: record.document.workspaceID))
             }
         }
 
@@ -5656,7 +7087,7 @@ import XCTest
                 let links = try XCTUnwrap(host.scope.linkExecution)
                 let endpoint = try XCTUnwrap(links.agentSessionLinkObserverEndpoint(tabID: tab.id))
                 let manager = WindowStatesManager.shared
-                let restoredCandidate = try XCTUnwrap(manager.agentSessionLinkCandidate(for: endpoint, includeLocation: true))
+                let restoredCandidate = try XCTUnwrap(manager.sessionLinkHost.agentSessionLinkCandidate(for: endpoint, includeLocation: true))
                 XCTAssertEqual(restoredCandidate.displayName, tab.name)
                 XCTAssertEqual(restoredCandidate.locationLabel, "\(workspace.name) (main)")
 
@@ -5669,7 +7100,7 @@ import XCTest
                         && metadata?.contexts.first(where: { $0.identity.contextID == tab.id })?.name == "Renamed oversight lane"
                 }
                 try await fixture.awaitCaughtUpWithCatalogBaseline(window)
-                let candidates = manager.agentSessionLinkCandidates(forSessionIDs: [sessionID], includeLocation: true)[sessionID]
+                let candidates = manager.sessionLinkHost.agentSessionLinkCandidates(forSessionIDs: [sessionID], includeLocation: true)[sessionID]
                 XCTAssertEqual(candidates?.count, 1)
                 let renamed = try XCTUnwrap(candidates?.first)
                 XCTAssertEqual(renamed.domainEndpoint, endpoint)
@@ -5683,7 +7114,7 @@ import XCTest
                     logicalRootPath: workspace.repoPaths.first ?? "/nonexistent/test-root", worktreeID: worktreeID,
                     worktreeRootPath: "/nonexistent/oversight-test-worktree", visualLabel: "Review checkout", source: "test"
                 )], to: restored)
-                let bound = try XCTUnwrap(manager.agentSessionLinkCandidate(for: endpoint, includeLocation: true))
+                let bound = try XCTUnwrap(manager.sessionLinkHost.agentSessionLinkCandidate(for: endpoint, includeLocation: true))
                 XCTAssertEqual(bound.locationLabel, "Review checkout")
                 try assertNewLaneUpdate(target: bound, label: "Review checkout: Renamed oversight lane")
                 vm.test_commitWorktreeBindings([], to: restored)
@@ -5694,11 +7125,16 @@ import XCTest
                 let otherReady = await vm.awaitWorkspaceRuntimeAdoption(expectedWorkspaceID: other.id)
                 XCTAssertTrue(otherReady)
                 XCTAssertFalse(host.scope.presentation.hasPresenter(for: restored))
-                let retained = try XCTUnwrap(manager.agentSessionLinkCandidate(for: endpoint, includeLocation: true))
+                let retained = try XCTUnwrap(manager.sessionLinkHost.agentSessionLinkCandidate(for: endpoint, includeLocation: true))
                 XCTAssertEqual(retained.displayName, renamed.displayName)
                 XCTAssertEqual(retained.locationLabel, renamed.locationLabel)
 
+                // Take the external editor's revision only after the outgoing window's writes.
+                // Working-document commits are tracked separately from scheduled saves.
+                try await fixture.acknowledgeWindowObservers(window)
                 await workspaceManager.debugDrainScheduledSaves()
+                await workspaceManager.debugAwaitWorkingDocumentCommitToDomainAuthority(workspaceID: workspace.id)
+                try await fixture.awaitCaughtUpWithCatalogBaseline(window)
                 let authority = DomainWorkspaceAuthorityClient(store: fixture.runtime.workspaceStore, windowID: -1828)
                 let snapshot = await authority.canonicalWorkspaceSnapshot(workspace.id)
                 let record = try XCTUnwrap(snapshot)
@@ -5710,9 +7146,11 @@ import XCTest
                     changed, fileURL: record.document.fileURL, expectedWorkspaceRevision: record.revisions.workingRevision,
                     expectedContentDigest: record.document.contentDigest
                 )
-                XCTAssertEqual(saved.disposition, .applied)
+                guard saved.disposition == .applied else {
+                    return XCTFail("Canonical rename failed: \(saved.disposition), \(String(describing: saved.errorCode))")
+                }
                 try await fixture.awaitCatalogProjection(window)
-                let reloaded = try XCTUnwrap(manager.agentSessionLinkCandidate(for: endpoint, includeLocation: true))
+                let reloaded = try XCTUnwrap(manager.sessionLinkHost.agentSessionLinkCandidate(for: endpoint, includeLocation: true))
                 XCTAssertEqual(reloaded.displayName, "Canonical lane name")
                 XCTAssertEqual(reloaded.locationLabel, "Canonical workspace name (main)")
 
@@ -5859,7 +7297,7 @@ import XCTest
             let manager = WindowStatesManager.shared
             for coveringPreparation in [1, 2] {
                 await window.joinDomainWorkspaceBridgeForTesting()
-                let previous = try XCTUnwrap(manager.agentSessionLinkCandidate(for: endpoint, includeLocation: true))
+                let previous = try XCTUnwrap(manager.sessionLinkHost.agentSessionLinkCandidate(for: endpoint, includeLocation: true))
                 let snapshot = await authority.canonicalWorkspaceSnapshot(endpoint.workspaceID)
                 let record = try XCTUnwrap(snapshot)
                 let workspaceName = "Covered workspace \(coveringPreparation)"
@@ -5901,7 +7339,7 @@ import XCTest
                     rootMapPolicy: .snapshotMetadata
                 ).receipt)
                 XCTAssertEqual(covering.kind, .full)
-                let stillRetained = try XCTUnwrap(manager.agentSessionLinkCandidate(for: endpoint, includeLocation: true))
+                let stillRetained = try XCTUnwrap(manager.sessionLinkHost.agentSessionLinkCandidate(for: endpoint, includeLocation: true))
                 XCTAssertEqual(stillRetained.displayName, previous.displayName)
                 XCTAssertEqual(stillRetained.locationLabel, previous.locationLabel)
                 gate.release()
@@ -5909,7 +7347,7 @@ import XCTest
                 let accepted = try await fixture.awaitCatalogProjection(window)
                 XCTAssertEqual(preparations, coveringPreparation)
                 XCTAssertEqual(accepted.catalogReceipt?.kind, .metadata)
-                let reloaded = try XCTUnwrap(manager.agentSessionLinkCandidate(for: endpoint, includeLocation: true))
+                let reloaded = try XCTUnwrap(manager.sessionLinkHost.agentSessionLinkCandidate(for: endpoint, includeLocation: true))
                 XCTAssertEqual(reloaded.displayName, laneName)
                 XCTAssertEqual(reloaded.locationLabel, "\(workspaceName) (main)")
             }
@@ -5921,7 +7359,7 @@ import XCTest
                 persistentBindingGeneration: UUID(), bindingTransitionGeneration: 1
             )
             let ref = DomainAgentSessionLinkReference(linkID: UUID(), generation: 1)
-            let observation = WindowStatesManager.shared.agentSessionLinkObservationSnapshot(for: target)
+            let observation = WindowStatesManager.shared.sessionLinkHost.agentSessionLinkObservationSnapshot(for: target)
             let inventory = AgentSessionLinkPromptInventory(observerSessionID: observer.sessionID, linkSetRevision: 1, items: [
                 .init(targetSessionID: target.sessionID, displayName: observation.displayName, capabilityNames: ["poll", "read", "wait"])
             ])
@@ -6768,6 +8206,8 @@ import XCTest
         private var managers: [WorkspaceManagerViewModel] = []
         private var gates: [Gate] = []
         private var ownedJoins: [() async -> Void] = []
+        private var cleanupHostIDs: Set<ObjectIdentifier> = []
+        private var canRemoveStorage = true
         private var bootstrapGate: BootstrapGate?
         private var runtimeStartTask: Task<Void, Error>?
         private var previousStoragePreference: Any?
@@ -6947,6 +8387,12 @@ import XCTest
 
         // MARK: Construction
 
+        func makeWindow(intent: MainWindowOpenIntent, registry: WindowStatesManager) -> WindowState {
+            let window = WindowState(openIntentOverride: intent, windowStatesManager: registry, domainRuntime: runtime)
+            windows.append(window)
+            return window
+        }
+
         /// Production composition with its sole bridge; no NSWindow, registration, or server.
         func makeWindow(configureOracle: (@MainActor (OracleViewModel) -> Void)? = nil) -> WindowState {
             let window = WindowState(
@@ -7090,11 +8536,39 @@ import XCTest
             return gate
         }
 
+        /// The windows and session writers borrow the selected runtime. Join them
+        /// on both exits before the composition restores its normal registry.
+        func withScopedRuntime(_ body: () async throws -> Void) async throws {
+            try await AppDomainRuntimeComposition.shared.withRuntimeForTesting(runtime) {
+                do {
+                    try await body()
+                } catch {
+                    await shutdown()
+                    throw error
+                }
+                await shutdown()
+            }
+        }
+
+        func ownSavedHostForCleanup(_ host: AgentSessionRuntimeHost, sessionID: UUID) {
+            // Ending a preparation schedules cleanup but does not await the writer.
+            joinHostForCleanup(host) {
+                WindowStatesManager.shared.sessionLinkHost.startSavedHostRetirement(host, sessionID: sessionID, destructive: false)
+            }
+        }
+
         func ownAgentHostForCleanup(_ host: AgentSessionRuntimeHost) {
-            ownedJoins.append {
-                guard !host.scope.hasReleasedWriterClaims else { return }
-                let drain = host.beginAuthorizedRetirement()
+            joinHostForCleanup(host) { host.beginAuthorizedRetirement() }
+        }
+
+        private func joinHostForCleanup(_ host: AgentSessionRuntimeHost, start: @escaping @MainActor () -> AgentSessionHostDrainRuntime) {
+            guard cleanupHostIDs.insert(ObjectIdentifier(host)).inserted else { return }
+            ownedJoins.append { [weak self] in
+                // Resource cleanup can outlive the writer claim. Join an existing drain first.
+                guard host.scope.retainedDrain != nil || !host.scope.hasReleasedWriterClaims else { return }
+                let drain = host.scope.retainedDrain ?? start()
                 let result = await drain.wait(until: .now.advanced(by: .seconds(5)))
+                if result != .released { self?.canRemoveStorage = false }
                 XCTAssertEqual(result, .released)
             }
         }
@@ -7391,6 +8865,13 @@ import XCTest
             }
             runtimeStartTask = nil
             bootstrapGate = nil
+            // Closing a presenter deliberately leaves independent Agent writers alive.
+            // Include windows that the test already closed, even when they had no roots.
+            for window in windows {
+                if let host = window.detachedAgentExecutionAtClose?.host {
+                    ownAgentHostForCleanup(host)
+                }
+            }
             for join in ownedJoins {
                 await join()
             }
@@ -7452,13 +8933,20 @@ import XCTest
             }
             runtime = nil
             for seed in seeds {
-                await WorkspaceDiskWriterComposition.processWriter.flush(url: workspaceURL(for: seed))
+                let document = workspaceURL(for: seed)
+                await WorkspaceDiskWriterComposition.processWriter.flush(url: document)
+                if canRemoveStorage {
+                    await AgentSessionDataService.shared.test_drainWorkspaceSidecarIO(
+                        forAgentSessionsFolder: document.deletingLastPathComponent().appendingPathComponent("AgentSessions", isDirectory: true)
+                    )
+                }
             }
             await WorkspaceDiskWriterComposition.processWriter.flush(url: indexURL)
             if changedDefaults {
                 restore(previousStoragePreference, forKey: "GlobalCustomStorageURL")
                 restore(previousOnboardingPreference, forKey: "agentOnboardingHasSeen")
             }
+            guard canRemoveStorage else { return }
             do {
                 if FileManager.default.fileExists(atPath: base.path) {
                     try FileManager.default.removeItem(at: base)

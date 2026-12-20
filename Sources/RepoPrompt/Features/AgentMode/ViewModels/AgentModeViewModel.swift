@@ -557,7 +557,7 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
             }
         }
         synchronizeRunPresentationAttachments(previous: previous)
-        rebuildAgentSessionLinkSubagentCensus(reconcileLiveObservers: true)
+        rebuildAgentSessionLinkSubagentCensus()
         syncSidebarUIState(refresh: true, reason: .sessionList)
         // One eager revocation hook covering every live-session removal path (tab close, stash,
         // delete, MCP control teardown) instead of five separate call sites that could drift.
@@ -596,11 +596,9 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
 
     /// Passive board census, rebuilt once when a source changes rather than once per target.
     var agentSessionLinkSubagentCensus = AgentSessionLinkSubagentCensus(persisted: [], index: [], live: [])
-    var agentSessionLinkCensusWorkspaceID: UUID?
-    var agentSessionLinkPersistedSubagentMeta: [AgentSessionMeta] = []
-    var agentSessionLinkPersistedSubagentWorkspaceID: UUID?
+    var agentSessionLinkCensusWorkspace: AgentSessionWorkspaceDescriptor?
+    var agentSessionLinkCensusMetadata = AgentSessionLinkCensusMetadata()
     var agentSessionLinkSubagentRefreshGeneration: UInt64 = 0
-    var agentSessionLinkChildRunSubscriptions: [UUID: AnyCancellable] = [:]
 
     /// Cache-first durable child metadata for the lane-board census: the in-memory metadata index, or
     /// one index-file read on a cold cache. Never backfills or reconciles; `nil` means unavailable.
@@ -777,12 +775,12 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
         }
 
         var test_beforeACPToolIdleWait: (@MainActor () async throws -> Void)?
-        var test_beforeScheduledACPFollowUpStart: (@MainActor () async -> Void)? {
+        var test_beforeScheduledACPFollowUpStart: (@MainActor @Sendable () async -> Void)? {
             get { runtimeSessionStore.continuation.test_beforeScheduledACPFollowUpStart }
             set { runtimeSessionStore.continuation.test_beforeScheduledACPFollowUpStart = newValue }
         }
 
-        var test_didFinishScheduledACPFollowUpStart: (@MainActor () -> Void)? {
+        var test_didFinishScheduledACPFollowUpStart: (@MainActor @Sendable () -> Void)? {
             get { runtimeSessionStore.continuation.test_didFinishScheduledACPFollowUpStart }
             set { runtimeSessionStore.continuation.test_didFinishScheduledACPFollowUpStart = newValue }
         }
@@ -930,8 +928,6 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
         didSet { runtimeSessionStore.attachments.limits = sessionAttachmentLimits }
     }
 
-    /// Latest blocked-attach notice surfaced in the composer instead of a mid-run transcript row.
-    var imageAttachmentNotice: AgentImageAttachmentNoticeProps?
     /// Attachment roots already swept this process (`AgentModeViewModel+DraftsAttachments`).
     static var sweptSessionAttachmentRoots: Set<String> = []
     /// Delay before the startup sweep runs, so it never competes with workspace restore.
@@ -1026,6 +1022,8 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
         runtimeSessionStore.presentation.isActiveUISyncSuppressed
     }
 
+    let sidebarWriters = AgentSidebarWriterObserver()
+
     /// Last `AgentSessionRunState` the sidebar attention system observed for
     /// each tab. Used to detect *transitions* (not steady-state) so we only
     /// raise an unseen badge when the run state actually moves into a
@@ -1069,11 +1067,7 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
     var activeSessionIndexRefreshHasPublishedFullBatch = false
     typealias AgentSessionPersistenceFailure = RepoPromptAgentRuntime.AgentSessionPersistenceFailure
 
-    typealias AgentSessionSaver = @MainActor (
-        _ session: AgentSession,
-        _ workspace: any AgentSessionWorkspaceTarget,
-        _ canonicalItemCount: Int
-    ) async throws -> URL
+    typealias AgentSessionSaver = AgentSessionPayloadWriter.Saver
     typealias AgentSessionsDeleter = @MainActor (_ tabID: UUID, _ workspace: WorkspaceModel) async throws -> Void
     typealias AgentSessionsBatchDeleter = @MainActor (
         _ tabIDs: Set<UUID>,
@@ -1170,7 +1164,6 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
     /// authority has crossed every suspension point where it could still mutate session state.
     var mcpSessionTargetDiscardAuthorityBySessionID: [UUID: MCPSessionTargetDiscardAuthority] = [:]
     var retiringMCPSessionTargetDiscardSessionIDByRecoveryID: [UUID: UUID] = [:]
-    var bindingOnlyMCPSessionTargetRecoveryIDs: Set<UUID> = []
     var provisionalRuntimeTargetIdentityByRecoveryID: [UUID: ProvisionalRuntimeTargetIdentity] = [:]
 
     let sidebarAutoArchivePolicy = AgentModeSidebarAutoArchivePolicy()
@@ -1306,11 +1299,12 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
         /// bindings are revalidated and installed on the destination.
         var test_beforeHandoffDestinationWorktreeInstall: (@MainActor () async -> Void)?
         var test_afterFreshForegroundSessionCreation: (@MainActor (AgentSessionCreationHandle) async -> Void)?
-        var test_afterConfiguredCreationAcknowledgement: (@MainActor (AgentSessionCreationHandle) async -> Void)? {
+        var test_afterConfiguredCreationAcknowledgement: (@MainActor @Sendable (AgentSessionCreationHandle) async -> Void)? {
             get { runtimeSessionStore.persistence.test_afterConfiguredCreationAcknowledgement }
             set { runtimeSessionStore.persistence.test_afterConfiguredCreationAcknowledgement = newValue }
         }
 
+        var test_persistHandoffCarrier: (@MainActor (AgentSessionCreationHandle) async -> Bool)?
         var test_afterHandoffDestinationCreation: (@MainActor (TabSession) async -> Void)?
         var test_afterHandoffChatClone: (@MainActor (TabSession) async -> Void)?
         var test_updateBindingsCallCount: Int = 0
@@ -1459,6 +1453,8 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
         }
 
         setupObservers()
+        observeSessionWriters()
+        observeRepromptModelCatalog()
         modelRouterRuntime?.objectWillChange
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.handleModelRouterRuntimeChanged() }
@@ -1482,6 +1478,16 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
                 _ = runService
             }
         #endif
+    }
+
+    private func observeSessionWriters() {
+        runtimeSessionStore.store.writerRunStateChanges
+            .sink { [weak self] ids in
+                guard let self else { return }
+                sidebarWriters.refresh(ids, in: self)
+                refreshAgentSessionLinkSubagentWriters(ids)
+            }
+            .store(in: &cancellables)
     }
 
     #if DEBUG
@@ -1644,11 +1650,8 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
                 windowID: testWindowID,
                 workspacePathProvider: sessionWorkspacePathProvider,
                 claudeControllerFactory: claudeControllerFactory,
-                toolEndedCount: { [tools = testMCPServer?.toolExecutionRuntime] runID in
-                    tools?.toolEndedCount(runID: runID) ?? 0
-                },
-                hasActiveMCPTools: { [tools = testMCPServer?.toolExecutionRuntime] runID in
-                    tools?.hasActiveToolExecutions(runID: runID) ?? false
+                mcpRunActivity: { [tools = testMCPServer?.toolExecutionRuntime] runID in
+                    tools?.runActivity(runID: runID) ?? .init(endedCount: 0, hasActiveTools: false)
                 },
                 hasActiveChildAgentRunWaits: { [tools = testMCPServer?.toolExecutionRuntime] runID in
                     tools?.hasActiveChildAgentRunWaits(runID: runID) ?? false
@@ -1668,6 +1671,8 @@ final class AgentModeViewModel: ObservableObject, CodexManagedSessionShutdownPar
             )
             workspaceHostBinding = WorkspaceHostBinding(testRuntimeHost)
             self.clearConsumedAttachmentsAfterProviderConsumption = clearConsumedAttachmentsAfterProviderConsumption
+            observeSessionWriters()
+            observeRepromptModelCatalog()
             installAdministrationComposition(runtimeSessionStore.administration)
             installWorktreeComposition(runtimeSessionStore.worktrees)
             installLegacyLinkExecution()

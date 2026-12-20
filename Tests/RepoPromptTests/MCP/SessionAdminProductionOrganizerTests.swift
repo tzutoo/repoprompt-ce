@@ -306,7 +306,7 @@ final class SessionAdminProductionOrganizerJourneyTests: XCTestCase {
         let item = try XCTUnwrap(reply["items"]?.arrayValue?.first?.objectValue)
         XCTAssertEqual(item["code"], .string("scope_revoked"))
         XCTAssertNil(fixture.provenance.sessions[target]?.organizationalParentID)
-        XCTAssertNil(WindowStatesManager.shared.preparedOversightPreparationInFlight[target])
+        XCTAssertNil(WindowStatesManager.shared.sessionLinkHost.preparedOversightPreparationInFlight[target])
         guard case .unavailable(.absent) = AgentSessionRuntimeStore.shared.resolveWriter(sessionID: target) else {
             return XCTFail("Preparation refusal must not install a writer")
         }
@@ -357,7 +357,7 @@ final class SessionAdminProductionOrganizerJourneyTests: XCTestCase {
                 XCTAssertEqual(saved?.items.count(where: { $0.kind == .user }), 1)
                 XCTAssertEqual(fixture.window.promptManager.activeComposeTabID, fixture.callerTab.id)
                 XCTAssertEqual(mirror.promptManager.activeComposeTabID, fixture.callerTab.id)
-                XCTAssertNil(WindowStatesManager.shared.preparedOversightPreparationInFlight[sourceID])
+                XCTAssertNil(WindowStatesManager.shared.sessionLinkHost.preparedOversightPreparationInFlight[sourceID])
             } catch {
                 await fixture.removeReplica(mirror)
                 await fixture.cleanup()
@@ -395,7 +395,7 @@ final class SessionAdminProductionOrganizerJourneyTests: XCTestCase {
                     let host = SessionAdminWindowsStructureHost(preparation: { id, authorized in
                         preparations += 1
                         XCTAssertEqual(id, sourceID)
-                        XCTAssertEqual(WindowStatesManager.shared.preparedOversightPreparationInFlight[id], 1)
+                        XCTAssertEqual(WindowStatesManager.shared.sessionLinkHost.preparedOversightPreparationInFlight[id], 1)
                         return await SessionAdminWindowsStructureHost.savedTargetPreparation(id, authorized)
                     })
                     let destinationID = try await host.fork(sessionID: sourceID, upToItemID: nil, isStillAuthorized: { true })
@@ -404,7 +404,7 @@ final class SessionAdminProductionOrganizerJourneyTests: XCTestCase {
                     let saved = try await AgentSessionDataService.shared.loadAgentSession(id: destinationID, for: canonical)
                     XCTAssertEqual(saved?.items.first(where: { $0.kind == .user })?.text, "Saved fork source")
                     XCTAssertEqual(fixture.window.promptManager.activeComposeTabID, fixture.callerTab.id)
-                    XCTAssertNil(WindowStatesManager.shared.preparedOversightPreparationInFlight[sourceID])
+                    XCTAssertNil(WindowStatesManager.shared.sessionLinkHost.preparedOversightPreparationInFlight[sourceID])
                 }
             } catch {
                 await fixture.cleanup()
@@ -432,13 +432,13 @@ final class SessionAdminProductionOrganizerJourneyTests: XCTestCase {
                 try await CanonicalSavedWorkspaceFixture.run(workspace) { canonical in
                     // The test hold keeps the writer inspectable without creating one. The transaction
                     // must acquire and release its own hold around the actual disk write.
-                    manager.beginPreparedOversightPreparation(target)
+                    manager.sessionLinkHost.beginPreparedOversightPreparation(target)
                     let witness = PlacementSaveWitness()
                     let service = AgentSessionDataService.shared
                     @MainActor func endInspection() async {
                         await service.test_setBeforeSessionWriteHook(nil)
-                        manager.endPreparedOversightPreparation(target)
-                        let released = await manager.releasePreparedOversightOwnerForVisit(sessionID: target)
+                        manager.sessionLinkHost.endPreparedOversightPreparation(target)
+                        let released = await manager.sessionLinkHost.releasePreparedOversightOwnerForVisit(sessionID: target)
                         XCTAssertTrue(released)
                     }
                     do {
@@ -470,7 +470,7 @@ final class SessionAdminProductionOrganizerJourneyTests: XCTestCase {
                         }
                         await service.test_setBeforeSessionWriteHook { url in
                             guard url.lastPathComponent.localizedCaseInsensitiveContains(target.uuidString) else { return }
-                            await MainActor.run { witness.holdCounts.append(manager.preparedOversightPreparationInFlight[target, default: 0]) }
+                            await MainActor.run { witness.holdCounts.append(manager.sessionLinkHost.preparedOversightPreparationInFlight[target, default: 0]) }
                         }
                         let reply = try await fixture.call("reparent", fields)
                         await service.test_setBeforeSessionWriteHook(nil)
@@ -493,7 +493,7 @@ final class SessionAdminProductionOrganizerJourneyTests: XCTestCase {
                         XCTAssertEqual(owner.route.identity.kind, .independent)
                         XCTAssertEqual(firstWriter.session.tabID, fixture.targetTab.id)
                         XCTAssertEqual(WindowState.windowCounter, windowCount)
-                        XCTAssertEqual(manager.preparedOversightPreparationInFlight[target], 1, "Only the test's inspection hold may remain after the transaction")
+                        XCTAssertEqual(manager.sessionLinkHost.preparedOversightPreparationInFlight[target], 1, "Only the test's inspection hold may remain after the transaction")
                         let host = SessionAdminWindowsStructureHost()
                         let hold = try await host.prepareOrganizationalPlacement(sessionID: target, isStillAuthorized: { true })
                         defer { hold.release() }
@@ -1127,6 +1127,69 @@ final class SessionAdminProductionOrganizerJourneyTests: XCTestCase {
                 _ = try await fixture.undo(pin)
                 _ = try await fixture.undo(rename)
                 try fixture.assertTarget(name: "Target", pinned: false, group: nil)
+                await fixture.cleanup()
+            } catch {
+                await fixture.cleanup()
+                throw error
+            }
+        }
+    }
+
+    func testUnscopedSelfRenameUsesRealWorkspaceCarrierAndSelectionIsUnchanged() async throws {
+        try await MCPSharedServerTestLease.shared.withLease { _ in
+            let fixture = try await Fixture.make()
+            do {
+                let session = fixture.window.agentModeViewModel.session(for: fixture.callerTab.id)
+                let original = session.subscriptionAccountBinding
+                defer { session.subscriptionAccountBinding = original }
+                let arguments: [String: Value] = [
+                    "session_id": .string("self"), "name": .string("Inherent caller name"),
+                    "idempotency_key": .string("carrier-write")
+                ]
+                session.subscriptionAccountBinding = .detached
+                let rejected = try await fixture.call("rename", arguments)
+                XCTAssertEqual(rejected["changed_count"], .int(0))
+                XCTAssertEqual(rejected["items"]?.arrayValue?.first?.objectValue?["reason"], .string("mutation_rejected"))
+                let unchanged = try fixture.workspace()
+                XCTAssertEqual(unchanged.composeTabs.first { $0.id == fixture.callerTab.id }?.name, fixture.callerTab.name)
+                session.subscriptionAccountBinding = original
+                let reply = try await fixture.call("rename", arguments)
+                XCTAssertNotEqual(reply["idempotent_replay"], .bool(true))
+                XCTAssertEqual(reply["result"], .string("applied"))
+                XCTAssertEqual(reply["changed_count"], .int(1))
+                XCTAssertNil(reply["undo_token"], "inherent self-rename has no scope generation for undo")
+                let workspace = try fixture.workspace()
+                let callerCarrier = try XCTUnwrap(workspace.composeTabs.first { $0.id == fixture.callerTab.id })
+                XCTAssertEqual(callerCarrier.name, "Inherent caller name")
+                XCTAssertEqual(
+                    fixture.window.agentModeViewModel.ownerValidatedSessionIndex[fixture.callerTab.activeAgentSessionID!]?.name,
+                    "Inherent caller name"
+                )
+                XCTAssertEqual(windowSelection(fixture.window), fixture.callerTab.id)
+                await fixture.cleanup()
+            } catch {
+                await fixture.cleanup()
+                throw error
+            }
+        }
+    }
+
+    private func windowSelection(_ window: WindowState) -> UUID? {
+        window.promptManager.activeComposeTabID
+    }
+
+    func testRenameUndoConfirmsNormalizedSidebarTitle() async throws {
+        try await MCPSharedServerTestLease.shared.withLease { _ in
+            let fixture = try await Fixture.make()
+            do {
+                fixture.window.promptManager.renameComposeTab(fixture.targetTab.id, to: "Previous  title")
+                let before = try fixture.workspace()
+                XCTAssertEqual(before.composeTabs.first { $0.id == fixture.targetTab.id }?.name, "Previous  title")
+                let rename = try await fixture.call("rename", ["name": .string("Agent title")])
+                let undo = try await fixture.undo(rename)
+                XCTAssertEqual(undo["result"], .string("undone"))
+                XCTAssertEqual(undo["changed_count"], .int(1))
+                try fixture.assertTarget(name: "Previous title", pinned: false, group: nil)
                 await fixture.cleanup()
             } catch {
                 await fixture.cleanup()
@@ -2182,7 +2245,7 @@ final class SessionAdminProductionOrganizerJourneyTests: XCTestCase {
         func call(_ op: String, _ fields: [String: Value]) async throws -> [String: Value] {
             var arguments = fields
             arguments["op"] = .string(op)
-            if op != "undo", op != "inventory", op != "reorder_groups" {
+            if op != "undo", op != "inventory", op != "reorder_groups", arguments["session_id"] == nil {
                 arguments["session_id"] = .string(targetTab.activeAgentSessionID!.uuidString)
             }
             if let ingress { return try await ingress.call("session_admin", arguments) }
@@ -2249,7 +2312,7 @@ final class SessionAdminProductionOrganizerJourneyTests: XCTestCase {
                 await window.joinDomainWorkspaceBridgeForTesting()
             }
             await window.tearDown()
-            if let runtime { await runtime.shutdown() }
+            if let runtime { _ = await runtime.shutdown() }
             try? FileManager.default.removeItem(at: directory)
         }
     }

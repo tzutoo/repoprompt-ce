@@ -12,7 +12,7 @@ import RepoPromptShared
 /// The executable composition owns the live scope and provider coordinators. Presentation
 /// consumes these same objects; it cannot create a second writer or provider lifecycle.
 @MainActor
-final class AgentSessionRuntimeHost {
+final class AgentSessionRuntimeHost: AgentSessionExecutableHost {
     enum RunRoutingCleanup: ClaudeControllerRoutingCleanupToken {
         case registered([MCPRunRoutingCleanupReceipt])
         /// Compatibility adapter only; an independent host may never construct this fallback.
@@ -62,6 +62,7 @@ final class AgentSessionRuntimeHost {
         let release: @MainActor @Sendable (AgentRunSessionStore.Registration) -> Void = { [weak self] registration in
             guard let self, retainedControlRegistration == registration else { return }
             retainedControlRegistration = nil
+            scope.presentation.notifyTranscriptReaders()
             onReleased()
         }
         let store = route.agentRunSessionStore
@@ -91,7 +92,7 @@ final class AgentSessionRuntimeHost {
         }
         let storage = AgentSessionPersistenceRuntime.CanonicalStorage(workspaceID: workspaceID) { id in
             guard let snapshot = await activation.authority.canonicalWorkspaceSnapshot(id), snapshot.health != .removed,
-                  let workspace = try? JSONDecoder().decode(WorkspaceModel.self, from: snapshot.document.documentBytes),
+                  let workspace = try? WorkspaceModel.sessionWorkspace(from: snapshot.document),
                   workspace.id == id else { return nil }
             return workspace
         }
@@ -292,11 +293,8 @@ final class AgentSessionRuntimeHost {
             awaitNoActiveMCPTools: { [tools] runID in
                 try await tools.awaitNoActiveToolExecutions(runID: runID)
             },
-            toolEndedCount: { [tools] runID in
-                tools.toolEndedCount(runID: runID)
-            },
-            hasActiveMCPTools: { [tools] runID in
-                tools.hasActiveToolExecutions(runID: runID)
+            mcpRunActivity: { [tools] runID in
+                tools.runActivity(runID: runID)
             },
             hasActiveChildAgentRunWaits: { [tools] runID in
                 tools.hasActiveChildAgentRunWaits(runID: runID)
@@ -307,8 +305,7 @@ final class AgentSessionRuntimeHost {
             workspacePathProvider: workspacePath,
             claudeControllerFactory: claudeControllerFactory,
             awaitNoActiveMCPTools: { runID in try await tools.awaitNoActiveToolExecutions(runID: runID) },
-            toolEndedCount: { runID in tools.toolEndedCount(runID: runID) },
-            hasActiveMCPTools: { runID in tools.hasActiveToolExecutions(runID: runID) },
+            mcpRunActivity: { tools.runActivity(runID: $0) },
             hasActiveChildAgentRunWaits: { runID in tools.hasActiveChildAgentRunWaits(runID: runID) },
             autoEffortConfigurationProvider: { modelRouterSettingsStore.autoEffortConfiguration() }
         )
@@ -484,7 +481,8 @@ final class AgentSessionRuntimeHost {
         return .init { [startup = scope.startup, claudeCoordinator] session, instruction, outcome in
             _ = await startup.start(
                 session: session, initialMessage: instruction.providerText,
-                directStartOptions: .init(skipsSlashExpansion: instruction.skipsSlashExpansion, stopFence: instruction.stopFence),
+                attachments: instruction.followUpAttachments, taggedFileAttachments: instruction.followUpTags,
+                directStartOptions: instruction.followUpOptions,
                 startOutcome: outcome, claudeCoordinator: claudeCoordinator, links: links, environment: environment
             )
         }
@@ -598,6 +596,10 @@ final class AgentSessionRuntimeHost {
             dependencies: dependencies,
             hooks: hooks,
             toolTrackingHooks: toolTrackingHooks,
+            antigravityHostIsDrained: { [tools = route.toolExecutionRuntime, windowID = routeID] runID in
+                !tools.hasActiveToolExecutions(runID: runID)
+                    && !ServerNetworkManager.shared.hasPendingToolCardObservations(windowID: windowID, runID: runID)
+            },
             perfRecorder: perfRecorder
         )
         installWorktreeEffects(

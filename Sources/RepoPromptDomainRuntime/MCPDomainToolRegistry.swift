@@ -33,9 +33,48 @@ package struct MCPDomainToolCatalogSnapshot {
     }
 }
 
+package struct MCPDomainToolRegistryMutationImpact: Equatable {
+    package let affectedScopes: Set<MCPDomainToolRegistrationScope>
+    package let sharedDefinitionsChanged: Bool
+
+    package init(
+        affectedScopes: Set<MCPDomainToolRegistrationScope>,
+        sharedDefinitionsChanged: Bool
+    ) {
+        self.affectedScopes = affectedScopes
+        self.sharedDefinitionsChanged = sharedDefinitionsChanged
+    }
+
+    package static let none = Self(affectedScopes: [], sharedDefinitionsChanged: false)
+
+    /// A shared definition or an unknown scope can affect every client's catalog.
+    package var scopedWindowIDs: Set<Int>? {
+        guard !sharedDefinitionsChanged, !affectedScopes.isEmpty else { return nil }
+        var ids = Set<Int>()
+        for scope in affectedScopes {
+            guard case let .window(id) = scope else { return nil }
+            ids.insert(id)
+        }
+        return ids
+    }
+}
+
 package enum MCPDomainRegistryRemoval: Equatable {
     case removed
     case unchanged
+}
+
+package struct MCPDomainToolUnregistrationResult: Equatable {
+    package let removal: MCPDomainRegistryRemoval
+    package let impact: MCPDomainToolRegistryMutationImpact
+
+    package init(
+        removal: MCPDomainRegistryRemoval,
+        impact: MCPDomainToolRegistryMutationImpact = .none
+    ) {
+        self.removal = removal
+        self.impact = impact
+    }
 }
 
 package enum MCPDomainToolRegistrationDisposition: Equatable {
@@ -47,6 +86,17 @@ package enum MCPDomainToolRegistrationDisposition: Equatable {
 package struct MCPDomainToolRegistrationResult: Equatable {
     package let handle: MCPDomainToolRegistrationHandle
     package let disposition: MCPDomainToolRegistrationDisposition
+    package let impact: MCPDomainToolRegistryMutationImpact
+
+    package init(
+        handle: MCPDomainToolRegistrationHandle,
+        disposition: MCPDomainToolRegistrationDisposition,
+        impact: MCPDomainToolRegistryMutationImpact = .none
+    ) {
+        self.handle = handle
+        self.disposition = disposition
+        self.impact = impact
+    }
 }
 
 package struct MCPDomainToolRegistryDiagnostics: Equatable {
@@ -216,9 +266,19 @@ package actor MCPDomainToolRegistry {
         {
             return MCPDomainToolRegistrationResult(
                 handle: existing.handle,
-                disposition: .unchanged
+                disposition: .unchanged,
+                impact: .none
             )
         }
+
+        let existing = registrations[registrationID]
+        var candidateToolNames = Set(proposedFingerprints.keys)
+        var affectedScopes: Set<MCPDomainToolRegistrationScope> = [scope]
+        if let existing {
+            candidateToolNames.formUnion(existing.fingerprintsByName.keys)
+            affectedScopes.insert(existing.scope)
+        }
+        let priorCanonicalFingerprints = canonicalFingerprints(for: candidateToolNames)
 
         nextGeneration &+= 1
         let handle = MCPDomainToolRegistrationHandle(
@@ -226,10 +286,10 @@ package actor MCPDomainToolRegistry {
             registrationID: registrationID,
             generation: nextGeneration
         )
-        let disposition: MCPDomainToolRegistrationDisposition = registrations[registrationID] == nil
+        let disposition: MCPDomainToolRegistrationDisposition = existing == nil
             ? .inserted
             : .replaced
-        if let existing = registrations[registrationID] {
+        if let existing {
             removeIndexEntries(registrationID: registrationID, registration: existing)
         }
         let registration = Registration(
@@ -242,28 +302,65 @@ package actor MCPDomainToolRegistry {
         registrations[registrationID] = registration
         addIndexEntries(registrationID: registrationID, registration: registration)
         revision &+= 1
-        return MCPDomainToolRegistrationResult(handle: handle, disposition: disposition)
+        return MCPDomainToolRegistrationResult(
+            handle: handle,
+            disposition: disposition,
+            impact: MCPDomainToolRegistryMutationImpact(
+                affectedScopes: affectedScopes,
+                sharedDefinitionsChanged: canonicalFingerprints(for: candidateToolNames) != priorCanonicalFingerprints
+            )
+        )
+    }
+
+    private func canonicalFingerprints(for names: some Sequence<String>) -> [String: MCPDomainToolFingerprint] {
+        Dictionary(uniqueKeysWithValues: names.compactMap { name in
+            canonicalDefinitionsByToolName[name].map { (name, $0.fingerprint) }
+        })
     }
 
     package func unregister(
         registrationID: MCPDomainToolRegistrationID,
         expectedGeneration: UInt64? = nil
     ) -> MCPDomainRegistryRemoval {
-        guard let registration = registrations[registrationID] else {
-            return .unchanged
-        }
-        if let expectedGeneration, registration.handle.generation != expectedGeneration {
-            return .unchanged
-        }
-        registrations.removeValue(forKey: registrationID)
-        removeIndexEntries(registrationID: registrationID, registration: registration)
-        revision &+= 1
-        return .removed
+        unregisterWithResult(
+            registrationID: registrationID,
+            expectedGeneration: expectedGeneration
+        ).removal
     }
 
     package func unregister(_ handle: MCPDomainToolRegistrationHandle) -> MCPDomainRegistryRemoval {
-        guard handle.registryID == registryID else { return .unchanged }
-        return unregister(
+        unregisterWithResult(handle).removal
+    }
+
+    package func unregisterWithResult(
+        registrationID: MCPDomainToolRegistrationID,
+        expectedGeneration: UInt64? = nil
+    ) -> MCPDomainToolUnregistrationResult {
+        guard let registration = registrations[registrationID] else {
+            return MCPDomainToolUnregistrationResult(removal: .unchanged, impact: .none)
+        }
+        if let expectedGeneration, registration.handle.generation != expectedGeneration {
+            return MCPDomainToolUnregistrationResult(removal: .unchanged, impact: .none)
+        }
+        let candidateToolNames = registration.fingerprintsByName.keys
+        let priorCanonicalFingerprints = canonicalFingerprints(for: candidateToolNames)
+        registrations.removeValue(forKey: registrationID)
+        removeIndexEntries(registrationID: registrationID, registration: registration)
+        revision &+= 1
+        return MCPDomainToolUnregistrationResult(
+            removal: .removed,
+            impact: MCPDomainToolRegistryMutationImpact(
+                affectedScopes: [registration.scope],
+                sharedDefinitionsChanged: canonicalFingerprints(for: candidateToolNames) != priorCanonicalFingerprints
+            )
+        )
+    }
+
+    package func unregisterWithResult(_ handle: MCPDomainToolRegistrationHandle) -> MCPDomainToolUnregistrationResult {
+        guard handle.registryID == registryID else {
+            return MCPDomainToolUnregistrationResult(removal: .unchanged, impact: .none)
+        }
+        return unregisterWithResult(
             registrationID: handle.registrationID,
             expectedGeneration: handle.generation
         )

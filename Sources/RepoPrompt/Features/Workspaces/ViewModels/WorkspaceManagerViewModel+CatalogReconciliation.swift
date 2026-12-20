@@ -307,7 +307,7 @@ extension WorkspaceManagerViewModel {
     /// Shared identity-checked record decode for catalog projection and scoped restore classification.
     func decodeDomainWorkspaceCatalogRecord(_ record: DomainWorkspaceSnapshot) throws -> WorkspaceModel {
         try checkDomainWorkspaceCatalogRecordDecoding(record)
-        return try Self.decodeDomainWorkspaceCatalogRecordBytes(record)
+        return try WorkspaceDocumentPreparation.decodeRecordBytes(record)
     }
 
     /// Fault injection stays on the manager's actor; immutable bytes are decoded separately.
@@ -317,17 +317,39 @@ extension WorkspaceManagerViewModel {
         #endif
     }
 
-    nonisolated static func decodeDomainWorkspaceCatalogRecordBytes(_ record: DomainWorkspaceSnapshot) throws -> WorkspaceModel {
-        let model = try Self.decodeDomainWorkspaceProjection(
-            documentBytes: record.document.documentBytes,
-            fileURL: record.document.fileURL
-        )
-        guard model.id == record.document.workspaceID else {
-            throw NSError(domain: "WorkspaceChooserCatalog", code: 2, userInfo: [
-                NSLocalizedDescriptionKey: "Decoded workspace identity does not match authoritative record identity."
-            ])
+    /// Decode every record before changing membership. Read local edits only
+    /// after preparation returns, and only for the exact canonical lineage.
+    func prepareAndApplyFullCatalog(
+        _ snapshot: DomainWorkspaceCatalogSnapshot, attempt: DomainCatalogAttempt, preserveLocalEdits: Bool
+    ) async -> DomainCatalogApplicationResult {
+        do {
+            try snapshot.workspaces.forEach(checkDomainWorkspaceCatalogRecordDecoding)
+            let decoded = try await WorkspaceFileDecodeCache.shared.documentPreparation.decodeAllOrThrow(snapshot.workspaces)
+            #if DEBUG
+                await didPrepareFullCatalogForTesting?(decoded.wasOnMainThread)
+            #endif
+            if let rejection = catalogReadRejection(snapshot, attempt: attempt) { return .rejected(rejection) }
+            // A point read can advance a working or saved revision without
+            // moving the publication sequence or catalog revision.
+            if snapshot.workspaces.contains(where: { isOlderDomainRevision($0.revisions, workspaceID: $0.document.workspaceID) }) {
+                return .rejected(.superseded)
+            }
+            var models = decoded.models
+            if preserveLocalEdits {
+                for (index, record) in snapshot.workspaces.enumerated() {
+                    if let local = qualifiedDomainWorkspaceDescendant(record) { models[index] = local }
+                }
+            }
+            return applyDomainWorkspaceCatalog(
+                snapshot, projection: .full(models), preferredActiveWorkspaceID: activeWorkspaceID,
+                rootMapPolicy: preserveLocalEdits ? .snapshotMetadata : .decodedModels, attempt: attempt
+            )
+        } catch is CancellationError {
+            return .rejected(.cancelled)
+        } catch {
+            reportDomainCatalogFailure(.modelProjection(error.localizedDescription), error: error, snapshot: snapshot, attempt: attempt)
+            return .rejected(.invalidCatalog(error.localizedDescription))
         }
-        return model
     }
 
     /// Local provenance observed across CPU preparation. Even an equal-value setter or a point
@@ -695,6 +717,7 @@ extension WorkspaceManagerViewModel {
             projectedDigestsByWorkspaceID: digestsByWorkspaceID
         )
         var reconciledWorkspaces = recoveryOverlay.workspaces
+        preserveLocalUnpublishedComposeTabs(in: &reconciledWorkspaces)
         applyVisibleComposeTabSelection(to: &reconciledWorkspaces)
         for projected in reconciledWorkspaces
             where decodedWorkspaceIDs.contains(projected.id) && !staleWorkspaceIDs.contains(projected.id)
@@ -730,14 +753,64 @@ extension WorkspaceManagerViewModel {
         reconcileProjectedWorkspaceSelection(
             preferredActiveWorkspaceID: preferredActiveWorkspaceID
         )
+        if !isSwitchingWorkspace,
+           let active = activeWorkspace,
+           promptViewModel.sidebarWorkspaceSnapshot?.workspaceID == active.id
+        {
+            let previousNamesByID = Dictionary(
+                promptViewModel.currentComposeTabs.map { ($0.id, $0.name) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            if promptViewModel.currentComposeTabs != active.composeTabs
+                || promptViewModel.currentStashedTabs != active.stashedTabs
+            {
+                promptViewModel.refreshComposeTabsFromWorkspace(active)
+                for tab in active.composeTabs where previousNamesByID[tab.id] != nil && previousNamesByID[tab.id] != tab.name {
+                    promptViewModel.notifyComposeTabRenamed(tab.id, to: tab.name)
+                }
+            }
+        }
         if let protectedWorkspaceIDs = lifecycleProjection?.newlyRequiredRepairWorkspaceIDs {
             for workspaceID in protectedWorkspaceIDs {
                 bumpStateVersion(for: workspaceID)
             }
         }
+        presentAdoptedHostContextCommits(lifecycleProjection?.adoptedHostContextTabs ?? [:])
         // Projection-issue recovery is scoped by witness at `applyDomainWorkspaceCatalog`.
         synchronizeDomainAuthorityIssueForActiveWorkspace(operation: "authority_projection")
         return true
+    }
+
+    /// Host writes are not tab switches. Avoid replaying a stale editor, folder
+    /// expansion or subview when only the canonical file selection has changed.
+    func presentAdoptedHostContextCommits(
+        _ commits: [WorkspaceSelectionIdentity: AgentSessionLifecycleAuthority.HostContextCommit]
+    ) {
+        for (identity, commit) in commits {
+            guard let tab = composeTab(for: identity), tab.activeAgentSessionID == commit.after.sessionID else { continue }
+            let changedSelection = commit.before.selection != commit.after.selection && tab.selection == commit.after.selection
+            if changedSelection {
+                selectionCoordinator?.protectCanonicalMCPSelectionFromDeferredUISnapshots(tab.selection, for: identity)
+            }
+            guard !isSwitchingWorkspace, activeWorkspaceID == identity.workspaceID,
+                  promptViewModel.presentedComposeTabSelection?.workspaceID == identity.workspaceID,
+                  promptViewModel.activeComposeTabID == identity.tabID
+            else { continue }
+            if commit.before.promptText != commit.after.promptText, tab.promptText == commit.after.promptText,
+               promptViewModel.promptText == commit.before.promptText
+            {
+                promptViewModel.promptText = tab.promptText
+            }
+            guard changedSelection else { continue }
+            Task { @MainActor [weak self] in
+                guard let self, !isSwitchingWorkspace, activeWorkspaceID == identity.workspaceID,
+                      promptViewModel.activeComposeTabID == identity.tabID,
+                      let current = composeTab(for: identity), current.activeAgentSessionID == tab.activeAgentSessionID,
+                      current.selection == tab.selection
+                else { return }
+                _ = await applyStoredSelectionMirror(for: identity)
+            }
+        }
     }
 
     /// Apply the window's tab selection after document and carrier reconciliation. This is a
@@ -821,6 +894,22 @@ extension WorkspaceManagerViewModel {
         for (tabID, edit) in write.acknowledgedComposeTabEdits {
             let identity = WorkspaceSelectionIdentity(workspaceID: write.workspaceID, tabID: tabID)
             if unpublishedComposeTabEdits[identity] == edit { unpublishedComposeTabEdits.removeValue(forKey: identity) }
+        }
+        for (tabID, revision) in write.acknowledgedDraftPresentations {
+            let key = WorkspaceSelectionIdentity(workspaceID: write.workspaceID, tabID: tabID)
+            if pendingDraftPresentations[key]?.revision == revision {
+                pendingDraftPresentations.removeValue(forKey: key)
+            }
+        }
+        if !write.acknowledgedLocalUnpublishedComposeTabIDs.isEmpty,
+           var pendingTabIDs = localUnpublishedComposeTabIDs[write.workspaceID]
+        {
+            pendingTabIDs.subtract(write.acknowledgedLocalUnpublishedComposeTabIDs)
+            if pendingTabIDs.isEmpty {
+                localUnpublishedComposeTabIDs.removeValue(forKey: write.workspaceID)
+            } else {
+                localUnpublishedComposeTabIDs[write.workspaceID] = pendingTabIDs
+            }
         }
     }
 
@@ -1047,36 +1136,17 @@ extension WorkspaceManagerViewModel {
         captureActiveUIState: Bool,
         flushPendingUISelection: Bool
     ) -> (workspaceID: UUID, snapshot: ComposeTabState)? {
-        let workspaceIndex: Int? = if let requestedWorkspaceID {
-            workspaces.firstIndex(where: { $0.id == requestedWorkspaceID })
-        } else {
-            workspaces.firstIndex { workspace in
-                workspace.composeTabs.contains(where: { $0.id == tabID })
-            }
-        }
-
-        guard let workspaceIndex,
-              workspaces.indices.contains(workspaceIndex),
-              let tabIndex = workspaces[workspaceIndex].composeTabs.firstIndex(where: { $0.id == tabID })
-        else {
-            return nil
-        }
-
-        let workspace = workspaces[workspaceIndex]
-        let base = workspace.composeTabs[tabIndex]
-        let isActiveTab = workspace.id == activeWorkspaceID && tabID == promptViewModel.activeComposeTabID
-        guard isActiveTab, captureActiveUIState else {
-            return (workspace.id, base)
-        }
-
-        var snapshot = collectComposeTabSnapshot(name: base.name, base: base)
-        if flushPendingUISelection,
+        guard let route = resolveComposeTabRoutingSnapshot(
+            for: tabID, workspaceID: requestedWorkspaceID, captureActiveUIState: captureActiveUIState
+        ) else { return nil }
+        var snapshot = route.snapshot
+        if route.usesLiveUIState, flushPendingUISelection,
            let activeSelectionSnapshot = selectionCoordinator?.activeSelectionSnapshot(flushPendingUI: true),
            activeSelectionSnapshot.tabID == tabID
         {
             snapshot.selection = activeSelectionSnapshot.selection
         }
-        return (workspace.id, snapshot)
+        return (route.workspaceID, snapshot)
     }
 
     /// Returns the current expanded folder paths for creating a new tab.
@@ -1226,22 +1296,7 @@ extension WorkspaceManagerViewModel {
                 ), snapshot: snapshot, attempt: attempt)
                 return false
             }
-            let result: DomainCatalogApplicationResult
-            do {
-                let projectedWorkspaces = try snapshot.workspaces.map { try decodeDomainWorkspaceCatalogRecord($0) }
-                result = applyDomainWorkspaceCatalog(
-                    snapshot,
-                    projection: .full(projectedWorkspaces),
-                    preferredActiveWorkspaceID: activeWorkspaceID,
-                    rootMapPolicy: .decodedModels,
-                    attempt: attempt
-                )
-            } catch {
-                reportDomainCatalogFailure(
-                    .modelProjection(error.localizedDescription), error: error, snapshot: snapshot, attempt: attempt
-                )
-                return false
-            }
+            let result = await prepareAndApplyFullCatalog(snapshot, attempt: attempt, preserveLocalEdits: false)
             if result.receipt != nil { return true }
             guard let reason = result.rejection,
                   [.stalePublication, .staleCatalogRevision, .reentrant, .superseded].contains(reason),

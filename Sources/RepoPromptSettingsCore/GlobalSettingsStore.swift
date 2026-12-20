@@ -2,6 +2,8 @@
     import Combine
 #endif
 import Foundation
+import Observation
+import os
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
@@ -15,7 +17,31 @@ package protocol CodexHookApprovalSettingsProviding {
     func codexHookApprovalStrictModeEnabled(workspaceID: UUID?) -> Bool
 }
 
+/// Synchronous provider helpers cannot hop to MainActor. Only the store publishes
+/// here, at the same boundary as an initial load, replacement, or scalar edit.
+package final class ModelOverrideReader: Sendable {
+    private let storage = OSAllocatedUnfairLock(initialState: GlobalScalarPreferences.ModelOverrideSettingsData())
+
+    package var snapshot: GlobalScalarPreferences.ModelOverrideSettingsData {
+        storage.withLock { $0 }
+    }
+
+    fileprivate func install(_ overrides: GlobalScalarPreferences.ModelOverrideSettingsData?) {
+        storage.withLock { $0 = overrides ?? .init() }
+    }
+}
+
 // MARK: - Global Settings Store (Persistent)
+
+/// The store keeps this private so views observe only the exact scalar preference they read.
+@Observable
+private final class ObservedScalarPreferences {
+    var showDates = false
+    var automaticWakesPaused = false
+    var claudeWakeCompactionThresholdPercent = 80
+    var fileMentionPickerStyleRaw: String?
+    var autoWorkflowEnabled = false
+}
 
 /// This is the single source of truth for workspace default settings.
 /// Primary persistence is the Application Support JSON document at
@@ -23,7 +49,9 @@ package protocol CodexHookApprovalSettingsProviding {
 /// Windows use WindowSettingsManager to maintain local overlays.
 @MainActor
 package class GlobalSettingsStore: ObservableObject, CodexHookApprovalSettingsProviding {
-    package static let shared = GlobalSettingsStore()
+    package nonisolated static let sharedModelOverrides = ModelOverrideReader()
+    package static let shared = GlobalSettingsStore(modelOverrideReader: sharedModelOverrides)
+    package nonisolated let modelOverrideReader: ModelOverrideReader
 
     /// App composition installs a synchronous adapter before settings-driven feature work.
     /// Events are emitted at the original memory/write boundary, including commit=false.
@@ -50,6 +78,62 @@ package class GlobalSettingsStore: ObservableObject, CodexHookApprovalSettingsPr
     @Published package private(set) var copySettings: [UUID: CopyGlobalSettings] = [:]
     @Published package private(set) var chatSettings: [UUID: ChatGlobalSettings] = [:]
     @Published package private(set) var agentModelsSettingsByWorkspaceID: [UUID: WorkspaceAgentModelsSettings] = [:]
+    package struct CodeMapSettingsSnapshot: Equatable {
+        package let nonGitCodeMapsEnabled: Bool
+        package let codeMapsGloballyDisabled: Bool
+        package let globalSettingRevision: UInt64
+        package let nonGitSettingRevision: UInt64
+
+        package init(
+            nonGitCodeMapsEnabled: Bool,
+            codeMapsGloballyDisabled: Bool,
+            globalSettingRevision: UInt64,
+            nonGitSettingRevision: UInt64 = 1
+        ) {
+            self.nonGitCodeMapsEnabled = nonGitCodeMapsEnabled
+            self.codeMapsGloballyDisabled = codeMapsGloballyDisabled
+            self.globalSettingRevision = globalSettingRevision
+            self.nonGitSettingRevision = nonGitSettingRevision
+        }
+    }
+
+    private let codeMapSettingsLock = OSAllocatedUnfairLock(
+        initialState: CodeMapSettingsSnapshot(
+            nonGitCodeMapsEnabled: false,
+            codeMapsGloballyDisabled: false,
+            globalSettingRevision: 1
+        )
+    )
+
+    package nonisolated func codeMapSettingsSnapshot() -> CodeMapSettingsSnapshot {
+        codeMapSettingsLock.withLock { $0 }
+    }
+
+    private func setCodeMapsGloballyDisabledValue(_ disabled: Bool) {
+        let changed = codeMapsGloballyDisabled != disabled
+        codeMapSettingsLock.withLock { state in
+            state = CodeMapSettingsSnapshot(
+                nonGitCodeMapsEnabled: state.nonGitCodeMapsEnabled,
+                codeMapsGloballyDisabled: disabled,
+                globalSettingRevision: changed ? state.globalSettingRevision &+ 1 : state.globalSettingRevision,
+                nonGitSettingRevision: state.nonGitSettingRevision
+            )
+        }
+        codeMapsGloballyDisabled = disabled
+    }
+
+    private func setNonGitCodeMapsEnabledValue(_ enabled: Bool) {
+        codeMapSettingsLock.withLock { state in
+            state = CodeMapSettingsSnapshot(
+                nonGitCodeMapsEnabled: enabled,
+                codeMapsGloballyDisabled: state.codeMapsGloballyDisabled,
+                globalSettingRevision: state.globalSettingRevision,
+                nonGitSettingRevision: state.nonGitCodeMapsEnabled == enabled ? state.nonGitSettingRevision : state.nonGitSettingRevision &+ 1
+            )
+        }
+        nonGitCodeMapsEnabled = enabled
+    }
+
     @Published package private(set) var codeMapsGloballyDisabled: Bool = false
     @Published package private(set) var nonGitCodeMapsEnabled: Bool = false
     @Published package private(set) var modelRouterSettingsRevision: UInt64 = 0
@@ -71,7 +155,53 @@ package class GlobalSettingsStore: ObservableObject, CodexHookApprovalSettingsPr
     @Published package private(set) var sessionDismissedPersistenceBlockReason: GlobalSettingsPersistenceBlockReason?
 
     package var globalDefaults = GlobalDefaults(discoverAgentRaw: nil, discoverModelsByAgent: nil)
-    package var scalarPreferences = GlobalScalarPreferences()
+    private let automaticWakePauseSubject = PassthroughSubject<Bool, Never>()
+    package var automaticWakePauseChanges: AnyPublisher<Bool, Never> {
+        automaticWakePauseSubject.eraseToAnyPublisher()
+    }
+
+    private let observedScalarPreferences = ObservedScalarPreferences()
+
+    private let optionalToolbarButtonsSubject = PassthroughSubject<Set<OptionalToolbarButton>, Never>()
+    package private(set) lazy var optionalToolbarButtonChanges = optionalToolbarButtonsSubject.eraseToAnyPublisher()
+
+    package var scalarPreferences = GlobalScalarPreferences() {
+        didSet {
+            if scalarPreferences.modelOverrides != oldValue.modelOverrides {
+                modelOverrideReader.install(scalarPreferences.modelOverrides)
+            }
+            let showDates = scalarPreferences.ui?.showDatesInMessageTimestamps ?? false
+            if observedScalarPreferences.showDates != showDates {
+                observedScalarPreferences.showDates = showDates
+            }
+            let paused = scalarPreferences.agentMode?.automaticWakesPaused ?? false
+            if observedScalarPreferences.automaticWakesPaused != paused {
+                observedScalarPreferences.automaticWakesPaused = paused
+            }
+            let threshold = Self.normalizedClaudeWakeCompactionThresholdPercent(
+                scalarPreferences.agentMode?.claudeWakeCompactionThresholdPercent
+            )
+            if observedScalarPreferences.claudeWakeCompactionThresholdPercent != threshold {
+                observedScalarPreferences.claudeWakeCompactionThresholdPercent = threshold
+            }
+            let fileMentionStyleRaw = scalarPreferences.ui?.fileMentionPickerStyle
+            if observedScalarPreferences.fileMentionPickerStyleRaw != fileMentionStyleRaw {
+                observedScalarPreferences.fileMentionPickerStyleRaw = fileMentionStyleRaw
+            }
+            let autoWorkflow = scalarPreferences.agentMode?.autoWorkflowEnabled == true
+            if observedScalarPreferences.autoWorkflowEnabled != autoWorkflow {
+                observedScalarPreferences.autoWorkflowEnabled = autoWorkflow
+            }
+            if paused != (oldValue.agentMode?.automaticWakesPaused ?? false) {
+                automaticWakePauseSubject.send(paused)
+            }
+            guard scalarPreferences.ui != oldValue.ui else { return }
+            let shown = shownOptionalToolbarButtons
+            if shown != Self.shownOptionalToolbarButtons(in: oldValue) {
+                optionalToolbarButtonsSubject.send(shown)
+            }
+        }
+    }
 
     private static let defaultAppearanceModeRaw = "System"
     private static let defaultFilePathDisplayOptionRaw = "Full"
@@ -86,8 +216,10 @@ package class GlobalSettingsStore: ObservableObject, CodexHookApprovalSettingsPr
     package init(
         defaults: UserDefaults? = nil,
         fileStore: GlobalSettingsFileStoring = GlobalSettingsFileStore(),
+        modelOverrideReader: ModelOverrideReader? = nil,
         invalidAgentModelsProfileAssertion: @escaping (String) -> Void = { assertionFailure($0) }
     ) {
+        self.modelOverrideReader = modelOverrideReader ?? ModelOverrideReader()
         self.defaults = defaults ?? Self.defaultUserDefaults
         persistence = GlobalSettingsPersistence(fileStore: fileStore)
         self.invalidAgentModelsProfileAssertion = invalidAgentModelsProfileAssertion
@@ -623,13 +755,32 @@ package class GlobalSettingsStore: ObservableObject, CodexHookApprovalSettingsPr
     }
 
     package func showDatesInMessageTimestamps() -> Bool {
-        scalarPreferences.ui?.showDatesInMessageTimestamps ?? false
+        observedScalarPreferences.showDates
+    }
+
+    package func fileMentionPickerStyleRaw() -> String? {
+        observedScalarPreferences.fileMentionPickerStyleRaw
     }
 
     package func setShowDatesInMessageTimestamps(_ enabled: Bool, commit: Bool = true) {
         updateUIScalar(commit: commit) { settings in
             settings.showDatesInMessageTimestamps = enabled
         }
+    }
+
+    package var shownOptionalToolbarButtons: Set<OptionalToolbarButton> {
+        Self.shownOptionalToolbarButtons(in: scalarPreferences)
+    }
+
+    private static func shownOptionalToolbarButtons(in preferences: GlobalScalarPreferences) -> Set<OptionalToolbarButton> {
+        Set(OptionalToolbarButton.allCases.filter { button in
+            preferences.ui?[keyPath: button.preference] ?? true
+        })
+    }
+
+    package func setOptionalToolbarButton(_ button: OptionalToolbarButton, shown: Bool) {
+        guard shownOptionalToolbarButtons.contains(button) != shown else { return }
+        updateUIScalar(commit: true) { $0[keyPath: button.preference] = shown }
     }
 
     package func experimentalAttributedTextEditor() -> Bool {
@@ -1163,7 +1314,7 @@ package class GlobalSettingsStore: ObservableObject, CodexHookApprovalSettingsPr
     }
 
     package func autoWorkflowEnabled() -> Bool {
-        scalarPreferences.agentMode?.autoWorkflowEnabled == true
+        observedScalarPreferences.autoWorkflowEnabled
     }
 
     package func setAutoWorkflowEnabled(_ enabled: Bool, commit: Bool = true) {
@@ -1422,10 +1573,32 @@ package class GlobalSettingsStore: ObservableObject, CodexHookApprovalSettingsPr
         return true
     }
 
+    package func allowsSelfWakeConfiguration() -> Bool {
+        scalarPreferences.agentMode?.allowsSelfWakeConfiguration ?? false
+    }
+
+    package func setAllowsSelfWakeConfiguration(_ allowed: Bool) {
+        guard allowsSelfWakeConfiguration() != allowed else { return }
+        updateAgentModeScalar(commit: true) { $0.allowsSelfWakeConfiguration = allowed }
+    }
+
+    package func automaticWakesPaused() -> Bool {
+        observedScalarPreferences.automaticWakesPaused
+    }
+
+    package func setAutomaticWakesPaused(_ paused: Bool, commit: Bool = true) {
+        guard automaticWakesPaused() != paused else { return }
+        updateAgentModeScalar(commit: commit) { $0.automaticWakesPaused = paused }
+    }
+
+    private static func normalizedClaudeWakeCompactionThresholdPercent(_ raw: Int?) -> Int {
+        let percent = raw ?? 80
+        return percent == 0 || (70 ... 90).contains(percent) ? percent : 80
+    }
+
     /// Zero disables proactive compaction. Invalid persisted values fall back to the default.
     package func claudeWakeCompactionThresholdPercent() -> Int {
-        let percent = scalarPreferences.agentMode?.claudeWakeCompactionThresholdPercent ?? 80
-        return percent == 0 || (70 ... 90).contains(percent) ? percent : 80
+        observedScalarPreferences.claudeWakeCompactionThresholdPercent
     }
 
     package func setClaudeWakeCompactionThresholdPercent(_ percent: Int) {
@@ -1946,7 +2119,7 @@ package class GlobalSettingsStore: ObservableObject, CodexHookApprovalSettingsPr
             return
         }
         globalDefaults.codeMapsGloballyDisabled = disabled
-        codeMapsGloballyDisabled = disabled
+        setCodeMapsGloballyDisabledValue(disabled)
         if commit {
             save()
         }
@@ -1957,7 +2130,7 @@ package class GlobalSettingsStore: ObservableObject, CodexHookApprovalSettingsPr
             return
         }
         globalDefaults.nonGitCodeMapsEnabled = enabled
-        nonGitCodeMapsEnabled = enabled
+        setNonGitCodeMapsEnabledValue(enabled)
         if commit {
             save()
         }
@@ -2262,8 +2435,8 @@ package class GlobalSettingsStore: ObservableObject, CodexHookApprovalSettingsPr
         if shouldSyncTelemetryMirror {
             syncTelemetryMirrorFromLoadedSettings(scalarPreferences)
         }
-        codeMapsGloballyDisabled = globalDefaults.codeMapsGloballyDisabled ?? false
-        nonGitCodeMapsEnabled = globalDefaults.nonGitCodeMapsEnabled ?? false
+        setCodeMapsGloballyDisabledValue(globalDefaults.codeMapsGloballyDisabled ?? false)
+        setNonGitCodeMapsEnabledValue(globalDefaults.nonGitCodeMapsEnabled ?? false)
         persistenceBlockReason = blockReason
         if persistenceBlockReason == nil,
            migratedContextBuilderState.didChange
@@ -2392,8 +2565,8 @@ package class GlobalSettingsStore: ObservableObject, CodexHookApprovalSettingsPr
             let seededFileSystemDefaults = Self.seedFileSystemGlobalIgnoreDefaults(in: &scalarPreferences)
             let disabledInvalidSync = disableInvalidLoadedAgentModelsSyncState()
             syncTelemetryMirrorFromLoadedSettings(scalarPreferences)
-            codeMapsGloballyDisabled = globalDefaults.codeMapsGloballyDisabled ?? false
-            nonGitCodeMapsEnabled = globalDefaults.nonGitCodeMapsEnabled ?? false
+            setCodeMapsGloballyDisabledValue(globalDefaults.codeMapsGloballyDisabled ?? false)
+            setNonGitCodeMapsEnabledValue(globalDefaults.nonGitCodeMapsEnabled ?? false)
             persistenceBlockReason = blockReason
             if persistenceBlockReason == nil,
                migratedContextBuilderState.didChange
@@ -2775,10 +2948,24 @@ package class GlobalSettingsStore: ObservableObject, CodexHookApprovalSettingsPr
 
 /// The main actor is the sole submitter. Synchronous mutations drain the queue before
 /// accessing transaction state, preserving their write-through contracts. Deferred writes
-/// use the same transaction state. Snapshot reads are stateless and skip the queue.
+/// coalesce intermediate snapshots to the latest pending document while a disk write is in
+/// flight, using the same transaction state. Snapshot reads are stateless and skip the queue.
 private final class GlobalSettingsPersistence: @unchecked Sendable {
+    typealias SaveCompletion = @MainActor @Sendable (GlobalSettingsPersistenceBlockReason?) -> Void
+
+    private struct PendingSave {
+        let document: GlobalSettingsDocument
+        let completion: SaveCompletion
+    }
+
+    private struct PendingState {
+        var latest: PendingSave?
+        var workerScheduled = false
+    }
+
     let fileStore: GlobalSettingsFileStoring
     private let queue = DispatchQueue(label: "com.repoprompt.settings.profile-saves", qos: .userInitiated)
+    private let pendingState = OSAllocatedUnfairLock(initialState: PendingState())
 
     init(fileStore: GlobalSettingsFileStoring) {
         self.fileStore = fileStore
@@ -2787,16 +2974,43 @@ private final class GlobalSettingsPersistence: @unchecked Sendable {
     @MainActor
     func enqueueSave(
         _ document: GlobalSettingsDocument,
-        completion: @escaping @MainActor @Sendable (GlobalSettingsPersistenceBlockReason?) -> Void
+        completion: @escaping SaveCompletion
     ) {
+        let shouldSchedule = pendingState.withLock { state -> Bool in
+            // Only the newest pending ID may publish a result in completeProfileSave.
+            state.latest = PendingSave(document: document, completion: completion)
+            if state.workerScheduled {
+                return false
+            }
+            state.workerScheduled = true
+            return true
+        }
+        guard shouldSchedule else { return }
         queue.async { [self] in
+            drainPendingSavesOnQueue()
+        }
+    }
+
+    private func drainPendingSavesOnQueue() {
+        while true {
+            let batch = pendingState.withLock { state -> PendingSave? in
+                guard let pending = state.latest else {
+                    state.workerScheduled = false
+                    return nil
+                }
+                state.latest = nil
+                return pending
+            }
+            guard let batch else { return }
             do {
-                try fileStore.save(document)
+                try fileStore.save(batch.document)
             } catch {
                 print("⚠️ Failed to save global settings JSON at \(fileStore.fileURL.path): \(error)")
             }
             let blockReason = fileStore.blockReason
-            DispatchQueue.main.async { completion(blockReason) }
+            DispatchQueue.main.async { [completion = batch.completion] in
+                completion(blockReason)
+            }
         }
     }
 

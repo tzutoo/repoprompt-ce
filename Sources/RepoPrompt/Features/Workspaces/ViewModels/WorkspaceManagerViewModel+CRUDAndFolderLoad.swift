@@ -309,6 +309,16 @@ extension WorkspaceManagerViewModel {
         guard !finalName.isEmpty else { return }
 
         let previousName = workspaces[index].name
+        // Check before publishing an optimistic name that would bypass the sibling veto.
+        let current = workspaces[index]
+        if previousName != finalName, !current.isEphemeral, current.customStoragePath == nil,
+           !DomainWorkspaceStoragePath.permitsRename(
+               id: current.id, name: previousName, to: finalName,
+               document: current.registeredDocumentURL ?? workspaceFileURL(for: current)
+           )
+        {
+            return
+        }
         let intentDateModified = Date()
         workspaces[index].name = finalName
         workspaces[index].dateModified = intentDateModified
@@ -480,7 +490,7 @@ extension WorkspaceManagerViewModel {
     /// colour in memory only; System workspaces and consolidated recovery copies are never coloured.
     func setWorkspaceColor(_ workspace: WorkspaceModel, color: WorkspaceColor?) {
         guard let index = workspaces.firstIndex(where: { $0.id == workspace.id }),
-              Self.acceptsWorkspaceColor(workspaces[index])
+              workspaces[index].acceptsWorkspaceColor
         else { return }
         let colorID = color?.rawValue
         let workspaceID = workspace.id
@@ -551,7 +561,7 @@ extension WorkspaceManagerViewModel {
                 } else {
                     guard let index = workspaceIndex(for: workspaceID) else { return }
                     var workspaceToSave = workspaces[index]
-                    guard Self.acceptsWorkspaceColor(workspaceToSave),
+                    guard workspaceToSave.acceptsWorkspaceColor,
                           priorColorIDs.contains(workspaceToSave.color) || workspaceToSave.color == colorID
                     else { return }
                     workspaceToSave.color = colorID
@@ -589,8 +599,20 @@ extension WorkspaceManagerViewModel {
         guard persisted else { throw WorkspacePersistenceFailure(category: .workspaceChanged) }
     }
 
-    private static func acceptsWorkspaceColor(_ workspace: WorkspaceModel) -> Bool {
-        !workspace.isSystemWorkspace && workspace.consolidatedIntoWorkspaceID == nil
+    func colorableWorkspace(withID id: UUID?) -> WorkspaceModel? {
+        guard let workspace = workspace(withID: id), workspace.acceptsWorkspaceColor else { return nil }
+        return workspace
+    }
+
+    /// A menu belongs to one activation, even if the user switches back to the same workspace.
+    func activeWorkspaceColorAction(for workspaceID: UUID) -> ((WorkspaceColor?) -> Void)? {
+        guard activeWorkspaceID == workspaceID, colorableWorkspace(withID: workspaceID) != nil else { return nil }
+        return { [weak self, workspaceColorMenuGeneration] color in
+            guard let self, !isPreparingForWindowClose, self.workspaceColorMenuGeneration == workspaceColorMenuGeneration,
+                  activeWorkspaceID == workspaceID, let workspace = colorableWorkspace(withID: workspaceID)
+            else { return }
+            setWorkspaceColor(workspace, color: color)
+        }
     }
 
     func validateConsolidationLifecycle(_ workspace: WorkspaceModel) throws {

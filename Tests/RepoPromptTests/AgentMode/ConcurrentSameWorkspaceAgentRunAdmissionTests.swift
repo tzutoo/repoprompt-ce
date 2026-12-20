@@ -1139,6 +1139,24 @@ import XCTest
             }
         }
 
+        func testTablessLinkPrefersCurrentWriterOverAnAgreeingReplicaWindowHint() async throws {
+            let fixture = try await DurableAgentAdmissionFixture.make()
+            trackCleanup { await fixture.cleanup() }
+            let shared = try await presentSharedAgentTab(in: fixture)
+            fixture.window.promptManager.loadComposeTabsFromWorkspace(shared.workspace, syncPromptText: true)
+            let original = try XCTUnwrap(shared.writer.agentModeViewModel.sessions[shared.tab])
+            let foreground = try XCTUnwrap(shared.workspace.composeTabs.first { $0.id != shared.tab })
+            await shared.writer.promptManager.switchComposeTab(foreground.id)
+            XCTAssertEqual(shared.writer.promptManager.activeComposeTabID, foreground.id)
+            let registry = WindowStatesManager.shared
+            let router = AppDeepLinkRouter(windowStatesManager: registry, workspaceStore: fixture.runtime.workspaceStore)
+            let url = try XCTUnwrap(URL(string: "repoprompt-ce://agent/session?workspace_id=\(fixture.workspaceID)&session_id=\(shared.session)&window_id=\(fixture.window.windowID)"))
+            await router.route(url: url)
+            XCTAssertEqual(shared.writer.promptManager.activeComposeTabID, shared.tab)
+            XCTAssertNil(fixture.window.agentModeViewModel.sessions[shared.tab])
+            XCTAssertTrue(shared.writer.agentModeViewModel.sessions[shared.tab] === original)
+        }
+
         func testCommandCenterReadsUniqueWriterWithAgreeingWorkspaceReplicas() async throws {
             let fixture = try await DurableAgentAdmissionFixture.make()
             trackCleanup { await fixture.cleanup() }
@@ -1285,10 +1303,10 @@ import XCTest
                     sessionID: shared.session, expectedWorkspaceID: fixture.workspaceID
                 ) else { return XCTFail("Expected one live writer") }
                 XCTAssertTrue(writer.session === original)
-                XCTAssertEqual(manager.agentSessionLinkCandidates(
+                XCTAssertEqual(manager.sessionLinkHost.agentSessionLinkCandidates(
                     forSessionIDs: [shared.session], includeLocation: false
                 )[shared.session]?.count, 1)
-                XCTAssertEqual(manager.agentSessionLinkCandidates(includeLocation: false).count(where: { $0.sessionID == shared.session }), 1)
+                XCTAssertEqual(manager.sessionLinkHost.agentSessionLinkCandidates(includeLocation: false).count(where: { $0.sessionID == shared.session }), 1)
             }
             try assertSingleEndpoint()
             shared.writer.beginClose()
@@ -1341,6 +1359,18 @@ import XCTest
                 XCTAssertEqual(reply.rootsCount, 1)
                 XCTAssertNil(reply.errorCode)
             }
+            let replicaBatchBindings = replica.agentModeViewModel.worktreeBindingStates(forAgentSessionIDs: [shared.session])
+            XCTAssertEqual(replicaBatchBindings[shared.session], .hydrated([]))
+            let replicaResolvedBindings = await replica.agentModeViewModel.resolveWorktreeBindingStateEnsuringOwnership(
+                sessionID: shared.session,
+                tabID: shared.tab
+            )
+            XCTAssertEqual(replicaResolvedBindings, .hydrated([]))
+            let wrongTab = await replica.agentModeViewModel.resolveWorktreeBindingStateEnsuringOwnership(
+                sessionID: shared.session, tabID: UUID()
+            )
+            XCTAssertEqual(wrongTab, .unavailable)
+            XCTAssertEqual(replica.agentModeViewModel.mcpWorktreeBindingState(sessionID: shared.session, tabID: nil), .unavailable)
             XCTAssertNil(replica.agentModeViewModel.sessions[shared.tab])
 
             let tab = ComposeTabState(name: "Other context")
@@ -1353,6 +1383,8 @@ import XCTest
             let switched = await manager.switchWorkspace(to: other, saveState: false)
             XCTAssertTrue(switched.didSwitch)
 
+            let staleBindings = replica.agentModeViewModel.worktreeBindingStates(forAgentSessionIDs: [shared.session])
+            XCTAssertEqual(staleBindings[shared.session], .unavailable)
             let stale = try await roots(in: replica, workspaceID: fixture.workspaceID, tabID: shared.tab)
             XCTAssertNotNil(stale.errorCode, stale.tree)
             XCTAssertEqual(stale.rootsCount, 0)

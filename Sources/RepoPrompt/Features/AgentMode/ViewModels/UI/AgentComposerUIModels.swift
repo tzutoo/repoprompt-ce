@@ -55,16 +55,6 @@ struct OracleBackgroundCancelTarget: Equatable {
     }
 }
 
-struct AgentRunCancelTarget: Equatable {
-    let tabID: UUID
-    let expectedRunID: UUID?
-    let expectedActiveAgentSessionID: UUID?
-    let expectedRunAttemptID: UUID?
-    let expectedPendingUserInputReceipt: CodexServerRequestReceipt?
-    var expectedPendingComposerAttemptID: UUID?
-    var expectedPendingComposerSession: ObjectIdentifier?
-}
-
 /// A locally admitted message waiting for routing/session preparation, not yet provider-dispatched.
 /// Kept out of chatItems so it cannot change fresh-task routing eligibility or be persisted as sent.
 struct AgentComposerPendingSubmission: Equatable, Identifiable {
@@ -214,11 +204,28 @@ struct AgentComputerUseComposerProps: Equatable {
     static let hidden = Self(isVisible: false, isOn: false, isBusy: false)
 }
 
-/// A one-shot composer notice explaining why an image paste or drop was not attached.
+extension AgentTabSession {
+    var imageAttachmentNotice: AgentImageAttachmentNoticeProps? {
+        attachmentNotice.map { .init(id: $0.id, tabID: tabID, message: $0.message) }
+    }
+}
+
+/// A one-shot composer notice explaining why files could not be attached.
 struct AgentImageAttachmentNoticeProps: Equatable {
     let id: UUID
     let tabID: UUID
     let message: String
+}
+
+/// Compact display model for one user-queued composer message shown above the editor.
+struct AgentQueuedComposerMessageProps: Equatable, Identifiable {
+    let id: UUID
+    let displayText: String
+    let attachmentCount: Int
+    let taggedFileCount: Int
+    let workflowName: String?
+    let isReserved: Bool
+    let canPromoteNow: Bool
 }
 
 struct AgentComposerProps: Equatable {
@@ -272,6 +279,10 @@ struct AgentComposerProps: Equatable {
     let draftRestorationEvent: AgentDraftRestorationProps?
     let fileTagLookupContextIdentity: AgentWorkspaceLookupContextIdentity
     var draftText: String?
+    var draftReplacementSequence: UInt64 = 0
+    var canQueueWhileRunning: Bool = false
+    var hasSelectedWorkflow: Bool = false
+    var queuedMessages: [AgentQueuedComposerMessageProps] = []
 
     func backgroundStopTarget(inputText: String) -> OracleBackgroundCancelTarget? {
         guard cancelTarget == nil, !isRoutingFreshTask,

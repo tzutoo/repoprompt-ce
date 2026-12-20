@@ -1,5 +1,6 @@
 import Foundation
 import RepoPromptAIContracts
+import RepoPromptCodexProvider
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
 import RepoPromptSettingsCore
@@ -217,10 +218,8 @@ package extension AgentSessionDataService {
         return stored
     }
 
-    func normalizeLoadedSession(
-        _ session: AgentSession,
-        fileURL: URL
-    ) -> NormalizedLoadedSession {
+    /// Pure cold-restore projection shared by read-only exports and runtime hydration.
+    func normalizedRuntimeSession(_ session: AgentSession, fileURL: URL) -> AgentSession {
         let policy = AgentTranscriptImportPolicy.canonical
         let persistedLastRunState = session.lastRunState.flatMap(AgentSessionRunState.init(rawValue:))
         let restoredLastRunStateRaw = AgentSessionRestoreSupport.coldRestoredLastRunStateRaw(session.lastRunState)
@@ -300,6 +299,14 @@ package extension AgentSessionDataService {
             )
             runtimeSession.lastUserMessageAt = computeLastUserMessageAt(in: runtimeSession.items)
         }
+        return runtimeSession
+    }
+
+    func normalizeLoadedSession(
+        _ session: AgentSession,
+        fileURL: URL
+    ) -> NormalizedLoadedSession {
+        let runtimeSession = normalizedRuntimeSession(session, fileURL: fileURL)
         let persistedSession = sessionPreparedForStorage(
             runtimeSession,
             fileURL: fileURL,
@@ -319,10 +326,6 @@ package extension AgentSessionDataService {
             runtimeSession: runtimeSession,
             persistedSessionToRewrite: needsRewrite ? persistedSession : nil
         )
-    }
-
-    private func writeDataAtomically(_ data: Data, to fileURL: URL) async throws -> AgentSessionDiskWriter.Receipt? {
-        try await diskWriter.enqueueAndWait(data: data, url: fileURL.standardizedFileURL, protectsSubscriptionBinding: true)
     }
 
     func finishMetadataPublication(for fileURL: URL) {
@@ -360,9 +363,9 @@ package extension AgentSessionDataService {
         _ operations: [AgentSessionWorktreeMergeOperation]
     ) async -> [AgentSessionWorktreeMergeOperation] {
         #if DEBUG
-            let hooks = testWorktreeMergeReconciliationHooks ?? resolvedRuntimeHooks.defaultWorktreeMergeReconciliationHooks()
+            let hooks = testWorktreeMergeReconciliationHooks ?? resolvedRuntimeDelegate.defaultWorktreeMergeReconciliationHooks()
         #else
-            let hooks = resolvedRuntimeHooks.defaultWorktreeMergeReconciliationHooks()
+            let hooks = resolvedRuntimeDelegate.defaultWorktreeMergeReconciliationHooks()
         #endif
         return await AgentSessionWorktreeMergeReconciler.reconcile(operations, hooks: hooks)
     }
@@ -384,6 +387,8 @@ package extension AgentSessionDataService {
         fileURL: URL,
         folder: URL,
         isLoadRepair: Bool,
+        location: WorkspaceSessionLocation? = nil,
+        repairSource: Data? = nil,
         durability: SaveDurability = .allowCoalescing
     ) async throws {
         let fileURL = fileURL.standardizedFileURL
@@ -396,13 +401,24 @@ package extension AgentSessionDataService {
             }
         #endif
         try ensureSessionWriteAllowed(session.id, fileURL: fileURL)
-        let receipt = try await writeDataAtomically(encodedData, to: fileURL)
+        let sessionID = session.id
+        let receipt = try await diskWriter.enqueueAndWait(
+            data: encodedData, url: fileURL, protectsSubscriptionBinding: true, location: location, isLoadRepair: isLoadRepair,
+            queuedFiles: session.pendingComposerQueueRecovery?.flatMap(\.attachments) ?? []
+        ) {
+            try location?.validateAgent(sessionID)
+            if let repairSource, try Data(contentsOf: fileURL, options: .mappedIfSafe) != repairSource {
+                throw WorkspaceSessionLocation.Failure.unavailable
+            }
+        }
         #if DEBUG
             if let testAfterSessionWriteHook {
                 await testAfterSessionWriteHook(fileURL)
             }
         #endif
-        try await discardSaveIfSessionWasDeleted(session.id, fileURL: fileURL, folder: folder)
+        try await discardSaveIfSessionWasDeleted(session.id, fileURL: fileURL, folder: folder, location: location, receipt: receipt)
+        try location?.validateAgent(sessionID)
+        if let location { bindMetadataLocation(location, folder: folder) }
         if durability == .requireOwnCommit, receipt == nil { throw StrictSaveError.superseded }
         if let receipt {
             let record = AgentSessionMetadataRecord.record(
@@ -412,13 +428,14 @@ package extension AgentSessionDataService {
             )
             await upsertMetadataRecord(record, folder: folder, fileURL: fileURL, receipt: receipt)
         }
-        try await discardSaveIfSessionWasDeleted(session.id, fileURL: fileURL, folder: folder)
+        try await discardSaveIfSessionWasDeleted(session.id, fileURL: fileURL, folder: folder, location: location, receipt: receipt)
     }
 
     func persistLoadedMetadataIfIndexPresent(
         _ session: AgentSession,
         fileURL: URL,
-        observedData: Data
+        observedData: Data,
+        location: WorkspaceSessionLocation?
     ) async throws {
         let fileURL = fileURL.standardizedFileURL
         let folder = fileURL.deletingLastPathComponent()
@@ -432,8 +449,10 @@ package extension AgentSessionDataService {
         #endif
         try ensureSessionWriteAllowed(session.id, fileURL: fileURL)
         if let receipt = await diskWriter.metadataReceiptIfUnchanged(data: observedData, url: fileURL) {
+            try location?.validateAgent(session.id)
+            if let location { bindMetadataLocation(location, folder: folder) }
             await upsertMetadataRecordIfIndexPresent(session, fileURL: fileURL, receipt: receipt)
         }
-        try await discardSaveIfSessionWasDeleted(session.id, fileURL: fileURL, folder: folder)
+        try await discardSaveIfSessionWasDeleted(session.id, fileURL: fileURL, folder: folder, location: location)
     }
 }

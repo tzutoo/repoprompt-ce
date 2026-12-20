@@ -54,7 +54,10 @@ extension OracleViewModel {
             if target == nil, let id = session.workspaceID, let workspace = workspaceManager.workspace(withID: id) {
                 target = try await chatData.oracleSession(id: session.id, workspace: workspace)?.fileURL
             }
-            if let target, invalidateDeletedSnapshot.isCurrent() { try await chatData.deleteChatSessionFile(target) }
+            if let target, invalidateDeletedSnapshot.isCurrent() {
+                guard let workspace = workspaceForOracleAdmission(session.workspaceID) else { throw OracleGroupClaimError.conflict }
+                try await chatData.deleteChatSessionFile(target, id: session.id, for: workspace)
+            }
         } catch {
             setSessionOperationError(error.asFriendlyString())
             return
@@ -114,15 +117,20 @@ extension OracleViewModel {
 
         // 2) Delete chat JSON files only for this workspace
         do {
+            _ = try await chatData.chatSessionFiles(for: activeWS, requiringCompleteHistory: true)
+            guard invalidateDeletedSnapshot.isCurrent(), isActiveChatWorkspace(activeWS) else { return }
             let store = AppDomainRuntimeComposition.shared.oracleConversationStore
             try await store.deleteAllGroups(
                 ownerKind: "app-tab",
-                identifierPrefix: "workspace:\(activeWS.id.uuidString):tab:"
+                identifierPrefix: "workspace:\(activeWS.id.uuidString):tab:",
+                validateDeletion: chatData.groupDeletionGuard(for: activeWS, requiringCompleteHistory: true)
             )
-            let files = try await chatData.listChatSessions(for: activeWS)
+            let files = try await chatData.chatSessionFiles(for: activeWS, requiringCompleteHistory: true)
             for file in files {
-                try await chatData.deleteChatSessionFile(file)
+                try await chatData.deleteChatSessionFile(file, id: nil, for: activeWS, requiringCompleteHistory: true)
             }
+            guard try await chatData.chatSessionFiles(for: activeWS, requiringCompleteHistory: true).isEmpty
+            else { throw WorkspaceSessionLocation.Failure.conflictingHistory }
         } catch {
             setSessionOperationError(error.asFriendlyString())
             return
@@ -193,9 +201,13 @@ extension OracleViewModel {
         guard needsLoad else { return session }
 
         var resolved = session
-        if session.isListStub, let fileURL = session.fileURL {
+        if session.isListStub {
             do {
-                resolved = try await chatData.loadChatSession(from: fileURL)
+                guard let workspace = workspaceManager.activeWorkspace,
+                      session.workspaceID == nil || session.workspaceID == workspace.id,
+                      let full = try await chatData.oracleSession(id: session.id, workspace: workspace),
+                      full.composeTabID == session.composeTabID, isActiveChatWorkspace(workspace) else { return nil }
+                resolved = full
             } catch {
                 print("Warning: Failed to load full session for background use: \(error)")
                 return nil
@@ -317,7 +329,8 @@ extension OracleViewModel {
 
     func isActiveChatWorkspace(_ workspace: WorkspaceModel?) -> Bool {
         workspace?.id == workspaceManager.activeWorkspace?.id &&
-            workspace?.customStoragePath?.standardizedFileURL == workspaceManager.activeWorkspace?.customStoragePath?.standardizedFileURL
+            workspace?.customStoragePath?.standardizedFileURL == workspaceManager.activeWorkspace?.customStoragePath?.standardizedFileURL &&
+            workspace?.registeredDocumentURL?.standardizedFileURL == workspaceManager.activeWorkspace?.registeredDocumentURL?.standardizedFileURL
     }
 
     @MainActor
@@ -395,7 +408,7 @@ extension OracleViewModel {
             let listSessionsStartMS = restorePerfRecorder.timestampMSIfEnabled()
         #endif
         do {
-            let files = try await chatData.listChatSessions(for: workspace)
+            let files = try await chatData.chatSessionFiles(for: workspace)
             #if DEBUG
                 listedFiles = files
             #endif
@@ -413,8 +426,8 @@ extension OracleViewModel {
             #if DEBUG
                 let loadStubsStartMS = restorePerfRecorder.timestampMSIfEnabled()
             #endif
-            let batch = await chatData.loadChatSessionStubs(
-                from: files,
+            let batch = try await chatData.listedChatSessionStubs(
+                from: files, for: workspace,
                 maxConcurrent: workspaceSwitchChatStubLoadConcurrency
             )
 
@@ -653,35 +666,34 @@ extension OracleViewModel {
 
     // MARK: - Clone Sessions for Agent Fork
 
-    /// Clones all tab-scoped chat sessions (Oracle) from one compose tab to another.
-    /// Creates deep copies with new IDs, sets `composeTabID` to the destination, persists them,
-    /// and optionally sets the destination tab's active chat session to the clone of the source's active session.
-    ///
-    /// - Parameters:
-    ///   - sourceTabID: The compose tab to copy sessions from.
-    ///   - destTabID: The compose tab to copy sessions into.
-    ///   - setActiveSessionToClonedSourceActive: When true (default), sets the destination tab's
-    ///     `activeChatSessionID` to the clone of the source tab's active chat session.
-    /// - Returns: A mapping of source session ID → cloned session ID.
+    /// Clone the captured history only while both handoff endpoints and selections still match.
+    /// Read stubs without hydrating the live Oracle model across a workspace change.
     @MainActor
-    @discardableResult
     func cloneChatSessions(
-        fromTabID sourceTabID: UUID,
-        toTabID destTabID: UUID,
-        setActiveSessionToClonedSourceActive: Bool = true
-    ) async throws -> [UUID: UUID] {
-        let sourceSessions = sessions(forTabID: sourceTabID)
-        guard !sourceSessions.isEmpty else { return [:] }
-
-        let sourceActiveID = workspaceManager.activeChatSessionID(forTabID: sourceTabID)
-        var idMapping: [UUID: UUID] = [:]
-
+        _ sourceSessions: [ChatSession], activeID: UUID?, toTabID destTabID: UUID, isCurrent: @MainActor () -> Bool
+    ) async -> UUID? {
+        var firstClone: UUID?
+        var activeClone: UUID?
         for sourceSession in sourceSessions {
-            // Force-load the full session to avoid copying empty stubs
-            guard let fullSession = await ensureSessionLoadedForBackground(sourceSession) else {
-                print("[OracleVM] Warning: skipping session \(sourceSession.id) (\(sourceSession.name)) during fork clone — could not load")
-                continue
+            guard isCurrent() else { return nil }
+            func matchesSource(_ chat: ChatSession) -> Bool {
+                chat.id == sourceSession.id && chat.workspaceID == sourceSession.workspaceID
+                    && chat.composeTabID == sourceSession.composeTabID && chat.agentModeSessionID == sourceSession.agentModeSessionID
             }
+            let fullSession: ChatSession
+            if sourceSession.isListStub {
+                guard let workspace = workspaceManager.activeWorkspace,
+                      sourceSession.workspaceID == nil || sourceSession.workspaceID == workspace.id,
+                      let loaded = try? await chatData.oracleSession(id: sourceSession.id, workspace: workspace),
+                      isActiveChatWorkspace(workspace), matchesSource(loaded) else { continue }
+                fullSession = loaded
+            } else {
+                fullSession = sourceSession
+            }
+            guard isCurrent() else { return nil }
+            // Disk saves apply their own timestamp, so compare the list revision to the
+            // captured list entry and the disk identity to its requested owner.
+            guard sessions.contains(where: { matchesSource($0) && $0.savedAt == sourceSession.savedAt }) else { continue }
 
             let clonedID = UUID()
 
@@ -716,50 +728,30 @@ extension OracleViewModel {
                 continue
             }
 
-            // Register as a list stub in memory (lazy-loaded when activated)
+            guard isCurrent() else { return nil }
             sessions.append(cloned.listStub())
-            idMapping[fullSession.id] = clonedID
+            if firstClone == nil { firstClone = clonedID }
+            if fullSession.id == activeID { activeClone = clonedID }
         }
 
-        // Set destination tab's active chat session to the clone of the source active.
-        // If the source active wasn't cloned (or was nil), fall back to the first clone
-        // to prevent ensureActiveSessionForCurrentTab from creating a blank "New Chat".
-        if setActiveSessionToClonedSourceActive, !idMapping.isEmpty {
-            let clonedActive: UUID = if let srcActive = sourceActiveID, let mapped = idMapping[srcActive] {
-                mapped
-            } else {
-                // Deterministic fallback: use the clone of the first source session
-                idMapping[sourceSessions.first!.id] ?? idMapping.values.first!
-            }
-            workspaceManager.setActiveChatSessionID(clonedActive, forTabID: destTabID)
-        }
-
+        guard let selected = activeClone ?? firstClone, isCurrent() else { return nil }
+        workspaceManager.setActiveChatSessionID(selected, forTabID: destTabID)
         refreshSessionLists()
-        return idMapping
+        return selected
     }
 
     /// Forks the current chat session from the specified message ID.
     @MainActor
-    func forkChatSession(from messageId: UUID) async {
-        guard let originalSession = currentSession else {
-            print("Error: No current session to fork from.")
-            return
-        }
-
-        // Find the index of the message to fork from
-        let liveMessages = messageStore[originalSession.id] ?? messages
-        guard let forkMessageIndex = liveMessages.firstIndex(where: { $0.id == messageId }) else {
-            print("Error: Could not find the message to fork from in the current session.")
-            return
-        }
-
-        // Ensure the original session is saved before forking
-        do {
-            try await autosaveSession(originalSession)
-        } catch {
-            print("Warning: Failed to save original session before forking: \(error)")
-            // Continue anyway, but log the warning
-        }
+    @discardableResult
+    func forkChatSession(from messageId: UUID, in sessionID: UUID) async -> UUID? {
+        let generation = sessionSwitchGeneration
+        let admission = OracleHistoryAdmission.shared
+        guard !Task.isCancelled, sessionSwitchInProgressID == nil,
+              let originalSession = currentSession, originalSession.id == sessionID,
+              let workspace = workspaceManager.activeWorkspace, originalSession.workspaceID == workspace.id,
+              let ticket = try? admission.capture(workspaceID: workspace.id), admission.isCurrent(ticket, sessionID: sessionID),
+              let liveMessages = messageStore[sessionID],
+              let forkMessageIndex = liveMessages.firstIndex(where: { $0.id == messageId }) else { return nil }
 
         // Create the list of messages for the new session (up to and including the fork point)
         let messagesToCopy = Array(liveMessages.prefix(through: forkMessageIndex)).map { msg in
@@ -812,7 +804,7 @@ extension OracleViewModel {
         let newName = nextForkCount == 1 ? "\(baseName) (Forked)" : "\(baseName) (Forked \(nextForkCount))"
 
         // Create the new forked session
-        let newSession = ChatSession(
+        var newSession = ChatSession(
             id: UUID(), // New unique ID
             workspaceID: originalSession.workspaceID,
             composeTabID: originalSession.composeTabID,
@@ -827,12 +819,24 @@ extension OracleViewModel {
             oracleExecutionAuthority: originalSession.oracleExecutionAuthority
         )
 
-        // Add the new session to the list and switch to it
+        // Persist the new transcript before switching. An unchanged in-memory
+        // copy can otherwise pass autosave's no-change check without a first write.
+        do {
+            newSession.fileURL = try await autosaveSession(newSession)
+        } catch {
+            if currentSessionID == sessionID, sessionSwitchGeneration == generation, isActiveChatWorkspace(workspace) {
+                setSessionOperationError(error.asFriendlyString())
+            }
+            return nil
+        }
+        guard !Task.isCancelled, currentSessionID == sessionID, sessionSwitchGeneration == generation,
+              isActiveChatWorkspace(workspace), admission.isCurrent(ticket, sessionID: sessionID) else { return nil }
+        setSessionOperationError(nil)
         sessions.append(newSession)
         await switchToSession(newSession.id)
-
-        // Trigger an autosave for the newly created session
-        autosaveChatHistory() // This will save the *new* current session
+        guard !Task.isCancelled, currentSessionID == newSession.id, sessionSwitchGeneration == generation + 1,
+              sessionSwitchInProgressID == nil, isActiveChatWorkspace(workspace) else { return nil }
+        return newSession.id
     }
 
     @MainActor
@@ -917,10 +921,10 @@ extension OracleViewModel {
             return
         }
 
-        dropMessagesSafely()
         if let fileURL = session.fileURL {
             await loadChatSession(from: fileURL)
         } else {
+            dropMessagesSafely()
             await reloadSessionFromMemory(session)
         }
     }
@@ -1044,7 +1048,14 @@ extension OracleViewModel {
     /// Loads the specified file (a ChatSession JSON) from disk, then updates in-memory.
     func loadChatSession(from fileURL: URL) async {
         do {
-            let session = try await chatData.loadChatSession(from: fileURL)
+            let name = fileURL.deletingPathExtension().lastPathComponent
+            guard let workspace = workspaceManager.activeWorkspace, name.hasPrefix("ChatSession-"),
+                  let id = UUID(uuidString: String(name.dropFirst("ChatSession-".count))),
+                  let session = try await chatData.oracleSession(id: id, workspace: workspace),
+                  session.fileURL?.standardizedFileURL.resolvingSymlinksInPath().path == fileURL.standardizedFileURL.resolvingSymlinksInPath().path,
+                  isActiveChatWorkspace(workspace)
+            else { throw ChatSessionError.invalidFilename("Cannot reload a chat outside the active workspace.") }
+            dropMessagesSafely()
             if let idx = sessions.firstIndex(where: { $0.id == session.id }) {
                 sessions[idx] = session
             } else {
@@ -1159,9 +1170,10 @@ extension OracleViewModel {
 
         // Stub-safe: if the session is a stub (messages unloaded), we need to
         // load the full session from disk first to avoid wiping messages.
-        if session.isListStub, let fileURL = session.fileURL {
+        if session.isListStub {
             do {
-                let fullSession = try await chatData.loadChatSession(from: fileURL)
+                guard let fullSession = try await chatData.oracleSession(id: session.id, workspace: ws)
+                else { throw ChatSessionError.invalidFilename("Cannot locate the saved chat session.") }
                 // Merge any updated metadata from the stub into the full session
                 sessionToSave = fullSession
                 sessionToSave.name = session.name

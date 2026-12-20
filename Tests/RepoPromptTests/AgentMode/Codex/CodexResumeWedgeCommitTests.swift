@@ -119,6 +119,82 @@ final class CodexResumeWedgeCommitTests: XCTestCase {
         return fixture
     }
 
+    func testRunStartupPreservesContextOnlyFenceThroughCodexFallbackDrain() async throws {
+        let fixture = makeFixture(restored: true, [[.success(Self.oldThreadID)]], shouldManageCodexTooling: false)
+        let session = fixture.session
+        await fixture.coordinator.ensureCodexNativeSession(session: session)
+        try await enableStartupWithFakeCodex(fixture)
+        let controller = try XCTUnwrap(fixture.factory.controllers.first)
+        addTeardownBlock { @MainActor in
+            await fixture.coordinator.shutdownCodexSession(session)
+        }
+
+        // The active attempt has no authoritative steer target, so startup must enqueue.
+        @MainActor final class Route { var isCurrent = true }
+        let route = Route()
+        let fence = AgentDispatchFence { route.isCurrent }
+        let context = AgentTabSession.CodexFallbackSubmissionContext(
+            queueID: UUID(), providerText: "external follow-up", attachments: [], taggedFileAttachments: [],
+            draftText: "", optimisticUserItemID: nil, origin: .manual, dispatchTicket: nil,
+            isLocalUserInput: false, externalInputFence: fence
+        )
+        let outcome = await fixture.viewModel.startAgentRun(
+            tabID: session.tabID, initialMessage: context.providerText, codexFallbackContext: context
+        )
+        guard case let .queuedFallback(queueID, _) = outcome else {
+            return XCTFail("Expected startup to queue the input, got \(String(describing: outcome))")
+        }
+        XCTAssertEqual(queueID, context.queueID)
+        let head = try XCTUnwrap(session.codexFallbackQueue.first)
+        XCTAssertEqual(head.id, queueID)
+        XCTAssertNil(head.blockingTurn)
+        XCTAssertEqual(controller.startedTurnCount, 0)
+        XCTAssertTrue(controller.steeredTexts.isEmpty)
+
+        route.isCurrent = false
+        let claimed = await fixture.coordinator.test_dispatchCodexFallbackHead(
+            session: session, expectedQueueID: queueID, beginsSuccessorAttempt: false
+        )
+        XCTAssertFalse(claimed)
+        XCTAssertTrue(session.codexFallbackQueue.isEmpty)
+        XCTAssertNil(session.codexFallbackDispatchInFlight)
+        XCTAssertEqual(controller.startedTurnCount, 0)
+        XCTAssertTrue(controller.steeredTexts.isEmpty)
+    }
+
+    func testRunStartupRechecksContextOnlyFenceBeforeDirectCodexDispatch() async throws {
+        var routeIsCurrent = true
+        let fixture = makeFixture(
+            restored: true, [[.success("fresh-thread")]],
+            mcpServerEnabler: { routeIsCurrent = false
+                return true
+            }, freshSession: true
+        )
+        try await enableStartupWithFakeCodex(fixture)
+        let context = AgentTabSession.CodexFallbackSubmissionContext(
+            queueID: UUID(), providerText: "external direct input", attachments: [], taggedFileAttachments: [],
+            draftText: "", optimisticUserItemID: nil, origin: .manual, dispatchTicket: nil,
+            isLocalUserInput: false, externalInputFence: AgentDispatchFence { routeIsCurrent }
+        )
+        let outcome = await fixture.viewModel.startAgentRun(
+            tabID: fixture.session.tabID, initialMessage: context.providerText, codexFallbackContext: context
+        )
+        guard case let .preDispatchRejected(message) = outcome else {
+            return XCTFail("Expected rejection before Codex dispatch, got \(String(describing: outcome))")
+        }
+        XCTAssertFalse(routeIsCurrent, "The test must reach the coordinator after MCP preparation")
+        XCTAssertEqual(message, "The input resource generation changed before Codex dispatch.")
+        XCTAssertTrue(fixture.factory.controllers.isEmpty)
+        XCTAssertTrue(fixture.session.codexFallbackQueue.isEmpty)
+    }
+
+    private func enableStartupWithFakeCodex(_ fixture: Fixture) async throws {
+        let prompt = fixture.workspaceManager.promptViewModel
+        await prompt.awaitInitialModelRefreshCompletion()
+        fixture.viewModel.promptManager = prompt
+        try XCTUnwrap(prompt.apiSettingsViewModel).isCodexConnected = true
+    }
+
     func testContextWindowSnapshotSurvivesReconnectAndResetsWithConversation() async throws {
         let suite = "codex-window-reconnect-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -401,6 +477,256 @@ final class CodexResumeWedgeCommitTests: XCTestCase {
             XCTAssertEqual(fixture.factory.controllers.count, 1)
             XCTAssertEqual(fixture.factory.controllers[0].startedTurnCount, 0)
         }
+    }
+
+    func testLocalComposerResendsUndeliveredCodexSwitchHandover() async throws {
+        try await assertCodexSwitchStartup(.rejected, reload: true)
+    }
+
+    func testCodexSwitchRejectionAllowsImmediateManualRetry() async throws {
+        try await assertCodexSwitchStartup(.rejected)
+    }
+
+    func testCodexSwitchStartupTimeoutKeepsDeliveryUnconfirmed() async throws {
+        try await assertCodexSwitchStartup(.timeout)
+    }
+
+    func testCodexSwitchRejectionCannotCrossStop() async throws {
+        try await assertCodexSwitchStartup(.stopped)
+    }
+
+    func testCodexSwitchRejectionCannotCrossControllerGeneration() async throws {
+        try await assertCodexSwitchStartup(.staleGeneration)
+    }
+
+    func testCodexSwitchRejectionPreservesNewerDraft() async throws {
+        try await assertCodexSwitchStartup(.newerDraft)
+    }
+
+    func testCodexSwitchRecoversFromRejectedReplacementController() async throws {
+        try await assertCodexSwitchStartup(.rejectedReplacement)
+    }
+
+    func testCodexSwitchRecoversWhenAuthGuidanceReplacesStartupError() async throws {
+        try await assertCodexSwitchStartup(.guidance)
+    }
+
+    func testCodexSwitchRecoverySaveFailureKeepsUnconfirmedCarrier() async throws {
+        try await assertCodexSwitchStartup(.saveFailure)
+    }
+
+    func testCodexSwitchRejectionCannotCrossReplacementWriter() async throws {
+        try await assertCodexSwitchStartup(.replacedWriter)
+    }
+
+    func testCodexSwitchRefreshCannotRetireSuccessorController() async throws {
+        try await assertCodexSwitchStartup(.replacedDuringRefresh)
+    }
+
+    private enum SwitchStartup {
+        case rejected, timeout, stopped, staleGeneration, newerDraft, replacedWriter, saveFailure
+        case rejectedReplacement, guidance, replacedDuringRefresh
+    }
+
+    private struct SwitchRefresh: CodexManagedAuthRecovering {
+        let gate: TestReleaseFence?
+        let guidance: String?
+
+        func refreshManagedAccount() async -> CodexManagedAuthRefreshResult {
+            await gate?.enterAndWait()
+            if let guidance { return .requiresUserLogin(message: guidance) }
+            return .recovered(account: nil)
+        }
+
+        func managedAccountSnapshot() async -> CodexManagedAccount? {
+            nil
+        }
+
+        func startManagedChatgptLogin(
+            openURL _: @escaping @Sendable (URL) async -> Void
+        ) async -> CodexManagedChatgptLoginResult {
+            .failed(message: "unused")
+        }
+
+        func startManagedChatgptDeviceCodeLogin(
+            presentDeviceCode _: @escaping @Sendable (CodexManagedChatgptDeviceCode, Bool) async -> Void
+        ) async -> CodexManagedChatgptLoginResult {
+            .failed(message: "unused")
+        }
+
+        func logoutManagedAccount() async -> CodexManagedAuthLogoutResult {
+            .signedOut
+        }
+    }
+
+    private func assertCodexSwitchStartup(_ scenario: SwitchStartup, reload: Bool = false) async throws {
+        let gate = TestReleaseFence(name: "Fresh Codex handover startup")
+        defer { gate.release() }
+        let response: WedgeFakeCodexController.Response = switch scenario {
+        case .rejected, .saveFailure: .discoveryFailure
+        case .timeout: .startTimeout
+        case .stopped, .staleGeneration, .newerDraft, .replacedWriter: .suspendedDiscoveryFailure(gate)
+        case .rejectedReplacement, .guidance, .replacedDuringRefresh: .startupAuthFailure
+        }
+        let guidance = scenario == .guidance ? "Fixture requires an explicit sign-in." : nil
+        let refresh = SwitchRefresh(gate: scenario == .replacedDuringRefresh ? gate : nil, guidance: guidance)
+        let retry = WedgeFakeCodexController.Response.success("retried-thread")
+        let fixture = try await makeCanonicalSwitchSubmissionFixture(
+            plans: scenario == .rejectedReplacement ? [[response], [.discoveryFailure, retry], [retry]] : [[response, retry], [retry]],
+            authRecovery: refresh
+        )
+        let vm = fixture.viewModel
+        let session = fixture.session
+        let api = try XCTUnwrap(fixture.workspaceManager.promptViewModel.apiSettingsViewModel)
+        api.isCodexConnected = true
+        vm.providerSwitchExactOwnerProbe = { [weak session] candidate in candidate === session }
+        session.selectedAgent = .claudeCode
+        session.providerSessionID = "prior-claude-conversation"
+        session.runState = .completed
+        let history = "Prior conversation context retained on retry"
+        session.appendItem(.user(history, sequenceIndex: session.nextSequenceIndex))
+        session.appendItem(.assistant("Prior answer", sequenceIndex: session.nextSequenceIndex))
+        let historyIDs = session.items.map(\.id)
+        let text = "Retry this local composer message"
+        vm.storeDraftText(for: session.tabID, text)
+        let opened = await vm.openProviderSwitchPreview(agent: .codexExec, model: AgentModel.gpt61SolMedium.rawValue, tabID: session.tabID)
+        let previewID = try XCTUnwrap(opened)
+        vm.selectProviderSwitchChoice(.newestTurns, previewID: previewID)
+        guard await vm.applyProviderSwitch(previewID) else { return XCTFail(vm.providerSwitchPreview?.failure ?? "Switch refused") }
+        let payload = try XCTUnwrap(session.pendingHandoff.payload)
+        XCTAssertTrue(payload.contains(history))
+
+        var inputID: UUID?
+        var readySave: AgentSession?
+        var refusedSave = false
+        vm.test_setAgentSessionSaver { saved, workspace, _ in
+            if scenario == .saveFailure, inputID != nil, saved.pendingHandoffProviderSwitchDelivery == .ready {
+                refusedSave = true
+                throw CocoaError(.fileWriteUnknown)
+            }
+            let url = try await AgentSessionDataService.shared.saveAgentSession(saved, for: AgentSessionWorkspaceDescriptor(workspace))
+            if saved.pendingHandoffProviderSwitchDelivery == .sending, inputID == nil {
+                inputID = saved.transcript?.turns.last(where: { $0.request?.text == text })?.request?.id
+            } else if saved.pendingHandoffProviderSwitchDelivery == .ready, inputID != nil {
+                readySave = saved
+            }
+            return url
+        }
+        func submitDraft() async throws {
+            api.isCodexConnected = true
+            let draft = session.draftText
+            let claim = try claimLocalComposerTurn(draft, session: session, viewModel: vm, presented: true)
+            let submission = await vm.executePresentedComposerSubmitAttempt(text: draft, claim: claim)
+            XCTAssertEqual(submission, .submitted)
+        }
+        try await submitDraft()
+        if [.newerDraft, .stopped, .staleGeneration, .replacedWriter, .replacedDuringRefresh].contains(scenario) {
+            guard await gate.waitUntilEntered(timeout: 4) else { return XCTFail("Startup did not reach the rejection gate") }
+            let task = try XCTUnwrap(session.agentTask)
+            var successor: WedgeFakeCodexController?
+            if scenario == .replacedDuringRefresh {
+                successor = WedgeFakeCodexController(runID: UUID(), responses: [])
+                successor?.setRecoverySnapshotFailure()
+                session.codexController = successor
+                session.codexNeedsReconnect = false
+            } else if scenario == .replacedWriter {
+                let replacement = AgentTabSession(tabID: session.tabID)
+                try replacement.testInstallPersistentSessionBinding(sessionID: XCTUnwrap(session.activeAgentSessionID))
+                vm.test_replaceSessionForDeferredHydration(tabID: session.tabID, with: replacement)
+            } else if scenario == .newerDraft {
+                vm.storeDraftText(for: session.tabID, "Newer draft")
+            } else if scenario == .stopped {
+                session.stopState.invalidateScheduledStarts()
+            } else {
+                // Reinstall the same controller so only the generation distinguishes the stale result.
+                let controller = try XCTUnwrap(session.codexController)
+                let generation = session.codexControllerGeneration
+                session.codexController = nil
+                session.codexController = controller
+                XCTAssertNotEqual(session.codexControllerGeneration, generation)
+            }
+            gate.release()
+            await task.value
+            await vm.runtimeSessionStore.messageDelivery.drain(for: ObjectIdentifier(session))
+            if let successor {
+                XCTAssertTrue(session.codexController === successor)
+                XCTAssertTrue(successor.hasActiveThread)
+                XCTAssertFalse(session.codexNeedsReconnect)
+                XCTAssertEqual(successor.startedTurnCount, 0)
+            }
+            if scenario == .replacedWriter {
+                XCTAssertTrue(vm.sessions[session.tabID]?.items.isEmpty == true)
+                await fixture.coordinator.shutdownCodexSession(session)
+            } else {
+                XCTAssertNil(session.activeRunOwnership)
+                XCTAssertNil(session.agentTask)
+            }
+        } else {
+            let detail = guidance ?? (scenario == .timeout ? "timed out" : "Tool catalog not ready")
+            try await AsyncTestWait.waitUntil("Fresh startup failure settles", timeout: 10) {
+                session.items.contains { $0.kind == .error && $0.text.contains(detail) }
+                    && session.activeRunOwnership == nil && session.agentTask == nil
+            }
+        }
+        let rejectedID = try XCTUnwrap(inputID)
+        let starts = scenario == .rejectedReplacement ? 2 : 1
+        XCTAssertEqual(fixture.factory.controllers.flatMap(\.receivedExistingIDs), Array(repeating: nil, count: starts))
+        XCTAssertTrue(fixture.factory.controllers.allSatisfy { $0.startedTurnCount == 0 })
+        XCTAssertEqual(session.pendingHandoff.payload, payload)
+        if scenario == .newerDraft {
+            XCTAssertEqual(session.draftText, "Newer draft")
+            XCTAssertTrue(session.items.contains { $0.id == rejectedID })
+            XCTAssertEqual(session.pendingHandoff.providerSwitchDelivery, .ready)
+            XCTAssertTrue(AgentSessionLinkDeliveryReadiness.providerSwitchNeedsReview(session))
+            return
+        }
+        if scenario == .saveFailure {
+            XCTAssertTrue(refusedSave)
+            XCTAssertNil(readySave)
+            XCTAssertTrue(AgentSessionLinkDeliveryReadiness.providerSwitchUnconfirmed(session))
+            XCTAssertEqual(session.draftText, text)
+            return
+        }
+        guard [.rejected, .rejectedReplacement, .guidance].contains(scenario) else {
+            XCTAssertNil(readySave)
+            XCTAssertEqual(session.pendingHandoff.providerSwitchDelivery, .sending)
+            XCTAssertTrue(session.items.contains { $0.id == rejectedID })
+            XCTAssertTrue(session.draftText.isEmpty)
+            return
+        }
+        XCTAssertEqual(session.pendingHandoff.providerSwitchDelivery, .ready)
+        XCTAssertEqual(session.draftText, text)
+        let saved = try XCTUnwrap(readySave)
+        XCTAssertEqual(saved.pendingHandoffPayload, payload)
+        XCTAssertFalse(try XCTUnwrap(saved.transcript).turns.contains { $0.request?.id == rejectedID })
+
+        if reload {
+            // Clear the in-memory carrier so only hydration can restore it. The open tab owns the draft.
+            await vm.runtimeSessionStore.persistence.flushSave(for: session.tabID)
+            session.pendingHandoff = .init()
+            session.hasLoadedPersistedState = false
+            let restored = await vm.ensureSessionReady(tabID: session.tabID, reconnectActiveProviders: false)
+            XCTAssertTrue(restored === session)
+            XCTAssertTrue(restored.hasLoadedPersistedState)
+            XCTAssertEqual(restored.pendingHandoff.providerSwitchDelivery, .ready)
+            XCTAssertEqual(restored.pendingHandoff.payload, payload)
+            XCTAssertEqual(restored.draftText, text)
+        }
+        XCTAssertEqual(session.items.prefix(historyIDs.count).map(\.id), historyIDs)
+        XCTAssertFalse(session.items.contains { $0.id == rejectedID })
+        XCTAssertFalse(AgentSessionLinkDeliveryReadiness.providerSwitchNeedsReview(session))
+        try await submitDraft()
+        try await AsyncTestWait.waitUntil("Explicit retry clears the handover", timeout: 10) {
+            session.pendingHandoff.providerSwitchDelivery == nil && fixture.factory.controllers.contains { $0.startedTurnCount > 0 }
+        }
+        XCTAssertEqual(fixture.factory.controllers.flatMap(\.receivedExistingIDs), Array(repeating: nil, count: starts + 1))
+        XCTAssertEqual(fixture.factory.controllers.reduce(0) { $0 + $1.startedTurnCount }, 1)
+        let turns = fixture.factory.controllers.flatMap(\.startedTexts)
+        XCTAssertEqual(turns.count, 1)
+        let sent = try XCTUnwrap(turns.first)
+        XCTAssertEqual(sent.components(separatedBy: history).count, 2)
+        XCTAssertEqual(sent.components(separatedBy: text).count, 2)
+        XCTAssertEqual(session.items.count(where: { $0.kind == .user && $0.text == text }), 1)
     }
 
     func testLocalCompactResumesIdlePersistedThreadWithoutStartingTurn() async throws {
@@ -1040,7 +1366,7 @@ final class CodexResumeWedgeCommitTests: XCTestCase {
     func testManagedSteerStoresExactProviderPayloadInArmedAndUnarmedChats() async throws {
         CodexComputerUseWorkflow.setEnabledForTesting(true)
         defer { CodexComputerUseWorkflow.setEnabledForTesting(nil) }
-        for armed in [true, false] {
+        for (armed, external) in [(true, false), (false, false), (true, true), (false, true)] {
             let fixture = try makeSubmissionFixture()
             let vm = fixture.viewModel
             let session = fixture.session
@@ -1060,17 +1386,32 @@ final class CodexResumeWedgeCommitTests: XCTestCase {
                 .turnStarted(turnID: "armed-turn"), session: session, sourceController: controller
             )
             let request = computerUseRemoteRequest("continue remotely")
-            let envelope = AgentSessionLinkMessageEnvelope.render(
-                sourceSessionID: request.observerSessionID, sourceName: request.observerDisplayName,
-                linkID: request.linkID, linkGeneration: request.linkGeneration,
-                message: request.message, framing: .management
-            )
+            let metadata: AgentExternalInputMetadata? = external ? .init(origin: .externalClient, context: "ref <x>") : nil
+            let envelope = if external {
+                AgentSessionMCPRuntime.externalClientMessageFrame(request.message, context: metadata?.context)
+            } else {
+                AgentSessionLinkMessageEnvelope.render(
+                    sourceSessionID: request.observerSessionID, sourceName: request.observerDisplayName,
+                    linkID: request.linkID, linkGeneration: request.linkGeneration,
+                    message: request.message, framing: .management
+                )
+            }
             let sink = AgentSessionLinkManagedSteerSink()
-            XCTAssertTrue(vm.submitAgentSessionLinkManagedSteer(
-                tabID: session.tabID, session: session, displayText: request.message,
-                turn: .init(candidate: candidate, providerText: envelope, attribution: request.attribution, sink: sink),
-                route: .codex
-            ))
+            if external {
+                XCTAssertTrue(vm.submitNoncomposerSteer(
+                    tabID: session.tabID,
+                    session: session,
+                    displayText: request.message,
+                    turn: .init(endpoint: candidate.domainEndpoint, providerText: envelope, externalInputMetadata: metadata, sink: sink),
+                    route: .codex
+                ))
+            } else {
+                XCTAssertTrue(vm.submitAgentSessionLinkManagedSteer(
+                    tabID: session.tabID, session: session, displayText: request.message,
+                    turn: .init(candidate: candidate, providerText: envelope, attribution: request.attribution, sink: sink),
+                    route: .codex
+                ))
+            }
             let outcome = await sink.awaitOutcome(timeoutSeconds: 4)
             XCTAssertEqual(outcome, .delivered(.steered))
             let expected = armed ? CodexComputerUseWorkflow.renderProviderPrompt(userInstructions: envelope) : envelope
@@ -1078,6 +1419,10 @@ final class CodexResumeWedgeCommitTests: XCTestCase {
             let row = try XCTUnwrap(session.items.last(where: { $0.kind == .user }))
             XCTAssertEqual(row.dispatchedProviderText, controller.steeredTexts.last, "Stored managed payload must equal transport payload (armed: \(armed))")
             XCTAssertEqual(row.dispatchedProviderText, expected)
+            XCTAssertEqual(row.text, request.message)
+            XCTAssertEqual(row.externalInputMetadata, metadata)
+            XCTAssertEqual(row.crossSessionAttribution, external ? nil : request.attribution)
+            XCTAssertNil(row.userInputOrigin)
             XCTAssertEqual(fixture.factory.computerUseEnabledFlags, [armed])
             XCTAssertEqual(session.isCodexComputerUseArmed, armed)
             XCTAssertEqual(controller.startedTurnCount, 1)
@@ -1144,6 +1489,71 @@ final class CodexResumeWedgeCommitTests: XCTestCase {
         return sessionID
     }
 
+    private func makeCanonicalSwitchSubmissionFixture(
+        plans: [[WedgeFakeCodexController.Response]], authRecovery: any CodexManagedAuthRecovering
+    ) async throws -> Fixture {
+        let factory = WedgeControllerFactory(plans: plans)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("CanonicalCodexSwitch-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let tabID = UUID()
+        let sessionID = UUID()
+        let vm = AgentModeViewModel(
+            testWindowID: 1, testWorkspacePath: root.path, shouldManageCodexTooling: false,
+            codexControllerFactory: { runID, _, _, _, _, _ in factory.make(runID: runID) },
+            mcpServerEnabler: { true }, testCodexManagedAuthRecovery: authRecovery
+        )
+        let manager = AgentSessionLinkEndpointTestSupport.installWorkspace(on: vm, tabID: tabID, name: "Canonical Codex switch")
+        let workspace = WorkspaceModel(
+            name: "Canonical Codex switch", repoPaths: [], customStoragePath: root,
+            composeTabs: [.init(id: tabID, name: "Source", activeAgentSessionID: sessionID)], activeComposeTabID: tabID
+        )
+        manager.workspaces = [workspace]
+        manager.activeWorkspace = workspace
+        let prompt = manager.promptViewModel
+        prompt.loadComposeTabsFromWorkspace(workspace)
+        vm.promptManager = prompt
+        let api = try XCTUnwrap(prompt.apiSettingsViewModel)
+        let lease = try XCTUnwrap(APISettingsRuntimeLease.acquire(from: api))
+        let domain = MCPDomainRuntime(configuration: .init(
+            mode: .app, profileIdentifier: "canonical-codex-switch-\(UUID())", storageDirectory: root,
+            workspaceStorageDirectory: root.appendingPathComponent("workspaces"),
+            eventDirectory: root.appendingPathComponent("events"), temporaryDirectory: root.appendingPathComponent("tmp"),
+            externalReloadInterval: nil
+        ))
+        addTeardownBlock { @MainActor in
+            for session in vm.sessions.values {
+                await vm.test_codexCoordinator.shutdownCodexSession(session)
+            }
+            await vm.runtimeHost.workspaceActivation?.release()
+            lease.release()
+            _ = await domain.shutdown()
+            try? FileManager.default.removeItem(at: root)
+        }
+        try await domain.start()
+        let authority = DomainWorkspaceAuthorityClient(store: domain.workspaceStore, windowID: vm.runtimeHost.routeID)
+        _ = try await authority.create(workspace, fileURL: root.appendingPathComponent("workspace.json"))
+        let activations = AgentWorkspaceSessionIndexStore()
+        activations.receiveWorkspaceSwitchNotification(workspace)
+        vm.runtimeSessionStore.attachments.configuration = nil
+        try await vm.runtimeHost.installWorkspaceActivation(
+            .init(
+                windowID: vm.runtimeHost.routeID,
+                authority: authority,
+                activations: activations,
+                resources: .init(files: prompt.workspaceFileContextStore, contexts: domain.contextStore),
+                settings: lease
+            ),
+            attachmentWorkspaceDirectory: root, suppressesAttachmentPersistence: true
+        )
+        try await vm.runtimeHost.workspaceActivation?.retainHostFileResources(rootIDs: [])
+        let session = vm.session(for: tabID)
+        _ = try XCTUnwrap(vm.test_installPersistentSessionBinding(sessionID: sessionID, on: session, updateWorkspaceMetadata: true))
+        session.hasLoadedPersistedState = true
+        session.recordRestorationAuthoritative(.persistedPayloadApplied)
+        vm.test_setAgentSessionSaver { _, _, _ in root.appendingPathComponent("switch-retry.json") }
+        return .init(viewModel: vm, workspaceManager: manager, session: session, factory: factory)
+    }
+
     private func makeSubmissionFixture(
         runtimeUnavailableMessage: @escaping () -> String? = { nil },
         runtimePreflight: (() async -> String?)? = nil
@@ -1176,13 +1586,16 @@ final class CodexResumeWedgeCommitTests: XCTestCase {
     private func claimLocalComposerTurn(
         _ text: String,
         session: AgentTabSession,
-        viewModel: AgentModeViewModel
+        viewModel: AgentModeViewModel,
+        presented: Bool = false
     ) throws -> AgentModeViewModel.AgentComposerSubmitClaim {
         let target = try XCTUnwrap(viewModel.makeComposerSubmitTarget(tabID: session.tabID, session: session))
         let attempt = AgentComposerSubmitAttempt(
             id: UUID(), target: target, inputRevision: 0, noticeRevision: 0, rawDraftSnapshot: text
         )
-        guard case let .claimed(claim) = viewModel.claimComposerSubmitAttempt(attempt, requireActiveTabOwnership: true) else {
+        let result = presented ? viewModel.claimComposerSubmitForImmediatePresentation(attempt)
+            : viewModel.claimComposerSubmitAttempt(attempt, requireActiveTabOwnership: true)
+        guard case let .claimed(claim) = result else {
             throw NSError(domain: "CodexResumeWedge.composerClaim", code: 1)
         }
         return claim
@@ -1297,35 +1710,10 @@ final class CodexResumeWedgeCommitTests: XCTestCase {
         var publications = 0
         let barrier = AgentRunTerminalCommitBarrier()
         coordinator.installTerminalCommitBarrier(barrier, terminalSessionBinder: { owned in
-            AgentRunTerminalSessionBinding(
-                tabID: owned.tabID, lifecycle: owned.runLifecycle,
-                hooks: .init(
-                    flushPendingAssistantDelta: {},
-                    finalizeStreamingItems: {},
-                    finalizePendingToolCalls: { _ in },
-                    finalizeNonCodexTurnUsage: {},
-                    cancelPendingInteractions: { _ in },
-                    finalizeAttachments: { _, _ in },
-                    setAgentRunInactive: {},
-                    prepareTerminalPublication: {},
-                    makeTerminalPublicationEnvelope: { _, _, _, _ in nil },
-                    updateBindings: {},
-                    notifyAgentTurnComplete: {},
-                    scheduleSave: {},
-                    publishTerminalCommit: { _, _ in publications += 1
-                        return .accepted(successorEpoch: nil)
-                    },
-                    startFollowUpRun: { _ in }
-                ),
-                validatesOwnership: { owned.isCurrentRunAttemptForCurrentBinding($0, expectedRunID: $1) },
-                providerDrainGeneration: { owned.providerTerminalDrainGeneration },
-                terminalTurnID: { nil }, queuedFollowUp: { nil }, setFollowUpPending: { _ in },
-                removeFirstQueuedFollowUp: { nil }, appendError: { _ in },
-                finishActiveState: { ownership, state, source in
-                    owned.runState = state
-                    _ = owned.endRunAttempt(ifCurrent: ownership, source: source)
-                }, retainProcessRunIdentity: { _, _ in }, sourceItemsRevision: { owned.items.count },
-                assistantDeltaFlushGeneration: { 0 }, latestFailureText: { nil }
+            CodexTestTerminalSessionBinding(
+                session: owned,
+                appendsErrors: false,
+                onPublish: { _ in publications += 1 }
             )
         })
         session.pendingCodexComputerUseActivation = .init(id: UUID(), createdAt: Date())
@@ -1359,10 +1747,18 @@ final class CodexResumeWedgeCommitTests: XCTestCase {
         XCTAssertTrue(followUp.didSend, "Plain local input must steer an active Computer Use operation")
         XCTAssertEqual(controller.startedTurnCount, 1)
         XCTAssertEqual(controller.steeredTexts, ["continue locally"])
-        for nonLocal in [nil, context(false), context(true, origin: .mcp(attemptID: UUID()))] {
+        // This direct coordinator call bypasses the producer that normally claims MCP dispatch.
+        let tracker = session.codexSteerAckTracker
+        let attempt = tracker.beginAttempt()
+        tracker.authorizeDispatch(attemptID: attempt)
+        let authorized = await tracker.awaitDispatchAuthorization(attemptID: attempt)
+        XCTAssertTrue(authorized)
+        for nonLocal in [nil, context(false), context(true, origin: .mcp(attemptID: attempt))] {
             let result = await coordinator.test_sendCodexNativeMessage(session: session, ownership: session.activeRunOwnership ?? session.beginRunAttempt(source: "test.codex.send"), text: "untrusted input", attachments: [], fallbackContext: nonLocal)
             XCTAssertTrue(result.didSend, "Local consent authorizes remote turns in the armed chat")
         }
+        let receipt = await tracker.awaitTerminalState(attemptID: attempt)
+        XCTAssertEqual(receipt, .steerAccepted)
         XCTAssertEqual(controller.steeredTexts, ["continue locally", "untrusted input", "untrusted input", "untrusted input"])
         XCTAssertEqual(controller.startedTurnCount, 1)
         XCTAssertEqual(session.codexControllerFeatureState?.computerUseEnabled, true)
@@ -2047,31 +2443,11 @@ final class CodexResumeWedgeCommitTests: XCTestCase {
         var reasons: [DomainAgentRunSnapshot.FailureReason?] = []
         fixture.session.appendItem(.user("continue the task"))
         let barrier = AgentRunTerminalCommitBarrier()
-        let makeBinding: (AgentTabSession) -> AgentRunTerminalSessionBinding = { owned in
-            AgentRunTerminalSessionBinding(
-                tabID: owned.tabID, lifecycle: owned.runLifecycle,
-                hooks: .init(
-                    flushPendingAssistantDelta: {}, finalizeStreamingItems: {}, finalizePendingToolCalls: { _ in },
-                    finalizeNonCodexTurnUsage: {}, cancelPendingInteractions: { _ in }, finalizeAttachments: { _, _ in },
-                    setAgentRunInactive: {}, prepareTerminalPublication: {},
-                    makeTerminalPublicationEnvelope: { _, _, _, _ in nil }, updateBindings: {},
-                    notifyAgentTurnComplete: {}, notifyAgentTurnFailed: { notifications.append($0) }, scheduleSave: {},
-                    publishTerminalCommit: { revision, _ in
-                        reasons.append(revision.failureReason)
-                        return .accepted(successorEpoch: nil)
-                    }, startFollowUpRun: { _ in }
-                ),
-                validatesOwnership: { owned.isCurrentRunAttemptForCurrentBinding($0, expectedRunID: $1) },
-                providerDrainGeneration: { owned.providerTerminalDrainGeneration },
-                terminalTurnID: { owned.items.last(where: { $0.kind == .user })?.id },
-                queuedFollowUp: { nil }, setFollowUpPending: { _ in }, removeFirstQueuedFollowUp: { nil },
-                appendError: { owned.appendItem(.error($0, sequenceIndex: owned.nextSequenceIndex)) },
-                finishActiveState: { ownership, state, source in
-                    owned.runState = state
-                    _ = owned.endRunAttempt(ifCurrent: ownership, source: source)
-                }, retainProcessRunIdentity: { _, _ in }, sourceItemsRevision: { owned.sourceItemsRevision },
-                assistantDeltaFlushGeneration: { owned.assistantDeltaFlushGeneration },
-                latestFailureText: { AgentTranscriptIO.latestErrorText(from: owned.transcript, latestTurnOnly: true) }
+        let makeBinding: (AgentTabSession) -> any AgentRunTerminalSessionBinding = { owned in
+            CodexTestTerminalSessionBinding(
+                session: owned,
+                onTurnFailed: { notifications.append($0) },
+                onPublish: { reasons.append($0.failureReason) }
             )
         }
         fixture.coordinator.installTerminalCommitBarrier(barrier, terminalSessionBinder: makeBinding)
@@ -2296,30 +2672,10 @@ final class CodexResumeWedgeCommitTests: XCTestCase {
         var notifications: [String?] = []
         fixture.session.appendItem(.user("continue the current task"))
         fixture.coordinator.installTerminalCommitBarrier(AgentRunTerminalCommitBarrier(), terminalSessionBinder: { owned in
-            AgentRunTerminalSessionBinding(
-                tabID: owned.tabID, lifecycle: owned.runLifecycle,
-                hooks: .init(
-                    flushPendingAssistantDelta: {}, finalizeStreamingItems: {}, finalizePendingToolCalls: { _ in },
-                    finalizeNonCodexTurnUsage: {}, cancelPendingInteractions: { _ in }, finalizeAttachments: { _, _ in },
-                    setAgentRunInactive: {}, prepareTerminalPublication: {},
-                    makeTerminalPublicationEnvelope: { _, _, _, _ in nil }, updateBindings: {},
-                    notifyAgentTurnComplete: {}, notifyAgentTurnFailed: { notifications.append($0) }, scheduleSave: {},
-                    publishTerminalCommit: { revision, _ in
-                        reasons.append(revision.failureReason)
-                        return .accepted(successorEpoch: nil)
-                    }, startFollowUpRun: { _ in }
-                ),
-                validatesOwnership: { owned.isCurrentRunAttemptForCurrentBinding($0, expectedRunID: $1) },
-                providerDrainGeneration: { owned.providerTerminalDrainGeneration },
-                terminalTurnID: { owned.items.last(where: { $0.kind == .user })?.id },
-                queuedFollowUp: { nil }, setFollowUpPending: { _ in }, removeFirstQueuedFollowUp: { nil },
-                appendError: { owned.appendItem(.error($0, sequenceIndex: owned.nextSequenceIndex)) },
-                finishActiveState: { ownership, state, source in
-                    owned.runState = state
-                    _ = owned.endRunAttempt(ifCurrent: ownership, source: source)
-                }, retainProcessRunIdentity: { _, _ in }, sourceItemsRevision: { owned.sourceItemsRevision },
-                assistantDeltaFlushGeneration: { owned.assistantDeltaFlushGeneration },
-                latestFailureText: { AgentTranscriptIO.latestErrorText(from: owned.transcript, latestTurnOnly: true) }
+            CodexTestTerminalSessionBinding(
+                session: owned,
+                onTurnFailed: { notifications.append($0) },
+                onPublish: { reasons.append($0.failureReason) }
             )
         })
         let send = Task {
@@ -2529,31 +2885,11 @@ final class CodexResumeWedgeCommitTests: XCTestCase {
         var reasons: [DomainAgentRunSnapshot.FailureReason?] = []
         fixture.session.appendItem(.user("continue the task"))
         let barrier = AgentRunTerminalCommitBarrier()
-        let makeBinding: (AgentTabSession) -> AgentRunTerminalSessionBinding = { owned in
-            AgentRunTerminalSessionBinding(
-                tabID: owned.tabID, lifecycle: owned.runLifecycle,
-                hooks: .init(
-                    flushPendingAssistantDelta: {}, finalizeStreamingItems: {}, finalizePendingToolCalls: { _ in },
-                    finalizeNonCodexTurnUsage: {}, cancelPendingInteractions: { _ in }, finalizeAttachments: { _, _ in },
-                    setAgentRunInactive: {}, prepareTerminalPublication: {},
-                    makeTerminalPublicationEnvelope: { _, _, _, _ in nil }, updateBindings: {},
-                    notifyAgentTurnComplete: {}, notifyAgentTurnFailed: { notifications.append($0) }, scheduleSave: {},
-                    publishTerminalCommit: { revision, _ in
-                        reasons.append(revision.failureReason)
-                        return .accepted(successorEpoch: nil)
-                    }, startFollowUpRun: { _ in }
-                ),
-                validatesOwnership: { owned.isCurrentRunAttemptForCurrentBinding($0, expectedRunID: $1) },
-                providerDrainGeneration: { owned.providerTerminalDrainGeneration },
-                terminalTurnID: { owned.items.last(where: { $0.kind == .user })?.id },
-                queuedFollowUp: { nil }, setFollowUpPending: { _ in }, removeFirstQueuedFollowUp: { nil },
-                appendError: { owned.appendItem(.error($0, sequenceIndex: owned.nextSequenceIndex)) },
-                finishActiveState: { ownership, state, source in
-                    owned.runState = state
-                    _ = owned.endRunAttempt(ifCurrent: ownership, source: source)
-                }, retainProcessRunIdentity: { _, _ in }, sourceItemsRevision: { owned.sourceItemsRevision },
-                assistantDeltaFlushGeneration: { owned.assistantDeltaFlushGeneration },
-                latestFailureText: { AgentTranscriptIO.latestErrorText(from: owned.transcript, latestTurnOnly: true) }
+        let makeBinding: (AgentTabSession) -> any AgentRunTerminalSessionBinding = { owned in
+            CodexTestTerminalSessionBinding(
+                session: owned,
+                onTurnFailed: { notifications.append($0) },
+                onPublish: { reasons.append($0.failureReason) }
             )
         }
         fixture.coordinator.installTerminalCommitBarrier(barrier, terminalSessionBinder: makeBinding)
@@ -2947,12 +3283,14 @@ private final class WedgeControllerFactory {
     }
 }
 
-final class WedgeFakeCodexController: CodexSessionControllerPassiveStubDefaults, @unchecked Sendable {
+final class WedgeFakeCodexController: CodexSessionControllerPassiveStubDefaults, CodexRoutingCleanupRetaining, @unchecked Sendable {
     enum Response {
         case timeout
         case initializationTimeout
         case startTimeout
         case discoveryFailure
+        case suspendedDiscoveryFailure(TestReleaseFence)
+        case startupAuthFailure
         case policyRequiredResume
         case routedThenResumeFailure(TestReleaseFence)
         case routedTimeout
@@ -3203,7 +3541,12 @@ final class WedgeFakeCodexController: CodexSessionControllerPassiveStubDefaults,
                 message: "Request timed out after 120.0s",
                 data: nil
             ))
-        case .discoveryFailure:
+        case .startupAuthFailure:
+            throw CodexAppServerClient.ClientError.requestFailed(.init(
+                method: "thread/start", code: -32603, message: "account/chatgptAuthTokens/refresh failed", data: nil
+            ))
+        case .discoveryFailure, .suspendedDiscoveryFailure:
+            if case let .suspendedDiscoveryFailure(gate) = response { await gate.enterAndWait() }
             throw CodexAppServerClient.ClientError.requestFailed(.init(
                 method: existing == nil ? "thread/start" : "thread/resume",
                 code: -32603,
@@ -5761,4 +6104,112 @@ extension CodexResumeWedgeCommitTests {
         XCTAssertEqual(fixture.session.selectedModelRaw, "gpt-5.3-codex")
         XCTAssertEqual(fixture.viewModel.selectedModelRaw, previousVMModel, "Detached presentation must not receive Codex binding pushes")
     }
+}
+
+@MainActor
+private final class CodexTestTerminalSessionBinding: AgentRunTerminalSessionBinding {
+    private let session: AgentTabSession
+    private let appendsErrors: Bool
+    private let onTurnFailed: ((String?) -> Void)?
+    private let onPublish: (AgentRunTerminalCommitRevision) -> Void
+    var terminalObservations: (any AgentRunTerminalObservationDelegate)?
+
+    init(
+        session: AgentTabSession,
+        appendsErrors: Bool = true,
+        onTurnFailed: ((String?) -> Void)? = nil,
+        onPublish: @escaping (AgentRunTerminalCommitRevision) -> Void
+    ) {
+        self.session = session
+        self.appendsErrors = appendsErrors
+        self.onTurnFailed = onTurnFailed
+        self.onPublish = onPublish
+    }
+
+    var tabID: UUID {
+        session.tabID
+    }
+
+    var lifecycle: AgentRunAttemptLifecycle {
+        session.runLifecycle
+    }
+
+    func validatesOwnership(_ ownership: AgentRunOwnership, expectedRunID: UUID?) -> Bool {
+        session.isCurrentRunAttemptForCurrentBinding(ownership, expectedRunID: expectedRunID)
+    }
+
+    var providerDrainGeneration: UInt64 {
+        session.providerTerminalDrainGeneration
+    }
+
+    var terminalTurnID: UUID? {
+        appendsErrors ? session.items.last(where: { $0.kind == .user })?.id : nil
+    }
+
+    var queuedFollowUp: AgentRunPendingInstruction? {
+        nil
+    }
+
+    func setFollowUpPending(_: Bool) {}
+    func removeFirstQueuedFollowUp() -> AgentRunPendingInstruction? {
+        nil
+    }
+
+    func appendError(_ text: String) {
+        if appendsErrors {
+            session.appendItem(.error(text, sequenceIndex: session.nextSequenceIndex))
+        }
+    }
+
+    func finishActiveState(ownership: AgentRunOwnership, terminalState state: AgentSessionRunState, source: String) {
+        session.runState = state
+        _ = session.endRunAttempt(ifCurrent: ownership, source: source)
+    }
+
+    func retainProcessRunIdentity(_: UUID, terminalTurnID _: UUID) {}
+    var sourceItemsRevision: Int {
+        appendsErrors ? session.sourceItemsRevision : session.items.count
+    }
+
+    var assistantDeltaFlushGeneration: UInt64 {
+        appendsErrors ? session.assistantDeltaFlushGeneration : 0
+    }
+
+    var latestFailureText: String? {
+        appendsErrors ? AgentTranscriptIO.latestErrorText(from: session.transcript, latestTurnOnly: true) : nil
+    }
+
+    func flushPendingAssistantDelta() {}
+    func finalizeStreamingItems() {}
+    func finalizePendingToolCalls(_: AgentSessionRunState) {}
+    func finalizeNonCodexTurnUsage() {}
+    func cancelPendingInteractions(reviewReason _: String) {}
+    func finalizeAttachments(reservationID _: UUID?, disposition _: DomainAgentRunAttachmentTurnDisposition) {}
+    func setAgentRunInactive() {}
+    func prepareTerminalPublication() {}
+    func makeTerminalPublicationEnvelope(
+        ownership _: AgentRunOwnership,
+        terminalState _: AgentSessionRunState,
+        expectedRunID _: UUID?,
+        failureReason _: DomainAgentRunSnapshot.FailureReason?
+    ) -> AgentRunTerminalPublicationEnvelope? {
+        nil
+    }
+
+    func updateBindings() {}
+    func notifyAgentTurnComplete() {}
+    func notifyAgentTurnFailed(_ errorText: String?) {
+        onTurnFailed?(errorText)
+    }
+
+    func scheduleSave() {}
+    func publishTerminalCommit(
+        revision: AgentRunTerminalCommitRevision,
+        successorKind _: AgentRunEpochTransitionKind?
+    ) async -> AgentRunTerminalPublicationResult {
+        onPublish(revision)
+        return .accepted(successorEpoch: nil)
+    }
+
+    func startFollowUpRun(_: AgentRunPendingInstruction) {}
 }

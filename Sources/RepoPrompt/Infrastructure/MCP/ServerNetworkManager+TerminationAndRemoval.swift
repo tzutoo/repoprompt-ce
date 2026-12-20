@@ -238,6 +238,11 @@ extension ServerNetworkManager {
         }
 
         // 3. Terminate the connection (writes "killed" to meta.json for filesystem)
+        #if DEBUG
+            if let beforeTerminate = toolListDebugHooks.beforeConnectionTerminate {
+                await beforeTerminate(id)
+            }
+        #endif
         await connection.terminate(reason: reason, message: message)
 
         // 4. Finish the same removal owner committed before transport termination.
@@ -448,11 +453,30 @@ extension ServerNetworkManager {
     /// Captured before a committed handover removes the old socket's live run mapping.
     /// This receipt is only read by teardown and carries no routing admission.
     struct DisplacedRunTeardownReceipt {
-        let socket: RunCatalogSocketIncarnation
+        let socket: MCPRunCatalogSocketIncarnation
         let runID: UUID
         let purpose: MCPRunPurpose
         let windowID: Int
         let routeOwner: MCPHostRouteResources?
+    }
+
+    /// A displaced child may outlive both its mapping and the replacement task.
+    /// Drain only the exact registration's discovery sockets. A successor may
+    /// already be using the same provider session, so never block that session.
+    func drainWindowDiscoveryChildren(ownedBy receipt: MCPRunRoutingCleanupReceipt) async {
+        guard receipt.managerIdentity == ObjectIdentifier(self), receipt.routeOwner?.identity.kind == .legacyWindow else { return }
+        let children = runCleanupOwnershipByConnectionID.compactMap { id, owner in
+            owner.policyID == receipt.policyID ? runCatalogSocketIncarnation(for: id) : nil
+        }
+        for child in children {
+            let id = child.connectionID
+            guard runCatalogSocketIsCurrent(child),
+                  runCleanupOwnershipByConnectionID[id]?.policyID == receipt.policyID,
+                  runPurposeByConnection[id] == .discoverRun,
+                  runIDByConnectionID[id] == receipt.runID || displacedRunTeardownByConnectionID[id]?.socket == child
+            else { continue }
+            await softDisconnectConnection(id, reason: .runCompleted, message: "discovery registration ended")
+        }
     }
 
     func schedulePendingPolicyConnectionReplacement(
@@ -482,6 +506,7 @@ extension ServerNetworkManager {
                 )
             }
             runIDByConnectionID.removeValue(forKey: displacedConnectionID)
+            antigravityToolListPacer.dropWaiters(connectionID: displacedConnectionID)
             advanceRunCatalogCausalWatermark(for: token.runID)
         }
         #if DEBUG
@@ -680,6 +705,8 @@ extension ServerNetworkManager {
         else { return nil }
         connectionsBeingRemoved.insert(connectionID)
         invalidateBootstrapReplacementCredits(predecessorConnectionID: connectionID)
+        antigravityToolListPacer.dropWaiters(connectionID: connectionID)
+        toolListChangedDeliveries.cancel(connectionID: connectionID)
         let removal = CommittedConnectionRemoval(
             connectionID: connectionID,
             connectionIdentity: expectedIdentity,
@@ -836,6 +863,8 @@ extension ServerNetworkManager {
             connectionsBeingRemoved.insert(id)
             invalidateBootstrapReplacementCredits(predecessorConnectionID: id)
         }
+        antigravityToolListPacer.dropWaiters(connectionID: id)
+        toolListChangedDeliveries.cancel(connectionID: id)
         #if DEBUG
             let debugRemovalToken = committedRemoval?.debugOperationToken ?? UUID()
             if committedRemoval == nil {
@@ -1013,6 +1042,8 @@ extension ServerNetworkManager {
         runCatalogListSuccessByConnectionID.removeValue(forKey: id)
         bootstrapClaimedPIDByConnectionID.removeValue(forKey: id)
         bootstrapObservedPeerPIDByConnectionID.removeValue(forKey: id)
+        bootstrapRunBindingTicketByConnectionID.removeValue(forKey: id)
+        agentsMapApprovedPeers.removeValue(forKey: id)
         automaticAgentAdmissions.removeValue(forKey: id)
         connectionTasks.removeValue(forKey: id)
         pendingConnections.removeValue(forKey: id)

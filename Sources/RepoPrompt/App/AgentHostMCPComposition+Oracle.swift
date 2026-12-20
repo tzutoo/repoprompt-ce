@@ -22,7 +22,7 @@ extension AgentSessionRuntimeHost {
         if let explicit = args["_tabID"], explicit.stringValue.flatMap(UUID.init(uuidString:)) != origin.tab.id {
             throw MCPError.invalidParams("Oracle requires the tab bound to the originating Agent connection")
         }
-        let workspace = try JSONDecoder().decode(WorkspaceModel.self, from: origin.lease.snapshot.document.documentBytes)
+        let workspace = try WorkspaceModel.sessionWorkspace(from: origin.lease.snapshot.document)
         let session = origin.command.writer.session
         let history = OracleConversationHistory(
             workspace: workspace,
@@ -40,7 +40,7 @@ extension AgentSessionRuntimeHost {
                 bindingTransitionGeneration: session.bindingTransitionGeneration,
                 stopFence: .init(session: session), settled: { [weak scope] in
                     scope?.noteSettlementChanged()
-                    WindowStatesManager.shared.schedulePreparedOversightCleanup()
+                    WindowStatesManager.shared.sessionLinkHost.schedulePreparedOversightCleanup()
                 }
             ) { [weak self] in
                 !WindowStatesManager.shared.isTerminating

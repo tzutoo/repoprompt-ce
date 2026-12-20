@@ -9,6 +9,7 @@ import RepoPromptDomainRuntime
 import RepoPromptFileSystem
 import RepoPromptFoundation
 import RepoPromptInstrumentation
+import RepoPromptMCPToolOutput
 import RepoPromptSettingsCore
 import RepoPromptShared
 import RepoPromptVCS
@@ -1386,9 +1387,7 @@ extension AgentModeViewModel {
             }
         } onCancel: {
             guard let ackCancellationTarget else { return }
-            Task { @MainActor in
-                ackCancellationTarget.tracker.cancel(attemptID: ackCancellationTarget.attemptID)
-            }
+            ackCancellationTarget.tracker.cancel(attemptID: ackCancellationTarget.attemptID)
         }
     }
 

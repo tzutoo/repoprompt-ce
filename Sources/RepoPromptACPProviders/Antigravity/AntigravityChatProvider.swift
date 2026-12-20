@@ -7,7 +7,7 @@ import RepoPromptDomainRuntime
 package final class AntigravityChatProvider: AIProvider {
     package typealias HostFactory = @Sendable () -> any ACPAgentSessionHost
     package typealias ModelNameResolver = @Sendable (AIModel) -> String
-    package typealias ProviderFactory = @Sendable (AntigravityIsolatedProfile) -> AntigravityACPAgentProvider
+    package typealias ProviderFactory = @Sendable () -> AntigravityACPAgentProvider
 
     private let hostFactory: HostFactory
     private let modelNameResolver: ModelNameResolver
@@ -24,7 +24,18 @@ package final class AntigravityChatProvider: AIProvider {
             }
             return String(describing: model)
         },
-        providerFactory: @escaping ProviderFactory = { $0.makeProvider(includeRepoPromptMCPServer: false) }
+        providerFactory: @escaping ProviderFactory = {
+            AntigravityACPAgentProvider(
+                executablePath: "agy_acp_server.par",
+                harnessPath: nil,
+                installedRuntime: { nil },
+                prepareSessionHome: { try AntigravityACPAgentProvider.defaultSessionHome() },
+                toolNames: ACPDefaultToolNameResolution.current,
+                installedCLI: { AntigravityCLILocator.installedCommand() },
+                includeRepoPromptMCPServer: false,
+                operation: .chat
+            )
+        }
     ) {
         self.hostFactory = hostFactory
         self.modelNameResolver = modelNameResolver
@@ -125,23 +136,20 @@ package final class AntigravityChatProvider: AIProvider {
         continuation: AsyncThrowingStream<AIStreamResult, Error>.Continuation
     ) async throws {
         try Task.checkCancellation()
-        let profile = AntigravityIsolatedProfile(
-            agentName: "repoprompt-chat",
-            description: "Answer questions using the provided conversation and context.",
-            instructions: "Answer using only the supplied conversation and context."
-        )
-        try profile.prepare()
+        let workspace = AntigravityTemporaryWorkspace()
+        try workspace.prepare()
+        defer { workspace.cleanUp() }
 
         let bridge = ACPHeadlessAgentProviderBridge(
             providerName: "Google Antigravity",
             makeProvider: {
-                providerFactory(profile)
+                providerFactory()
             },
             makeRequest: { _, _ in
                 ACPRunRequest(
                     agentKind: .antigravity,
                     modelString: modelName,
-                    workspacePath: profile.workspace.path,
+                    workspacePath: workspace.url.path,
                     resumeSessionID: nil,
                     attachments: [],
                     taskLabelKind: nil
@@ -171,7 +179,7 @@ package final class AntigravityChatProvider: AIProvider {
         await bridge.dispose()
     }
 
-    /// ACP session titles and tool events belong to Agent Mode. AIQueriesService
+    /// Unexpected tools fail in the controller before normalization. AIQueriesService
     /// treats any nonempty result.text as response content.
     package static func forwardsChatEvent(_ result: AIStreamResult) -> Bool {
         switch result.type {
@@ -180,6 +188,8 @@ package final class AntigravityChatProvider: AIProvider {
         }
     }
 
+    package static let noToolsInstruction = "Answer using only the supplied conversation and context. Do not use any tools, function calls, MCP servers, external commands, or workspace files. Return one final text answer only; preserve Markdown when useful."
+
     package static func makeAgentMessage(from message: AIMessage) -> AgentMessage {
         let tail = message.buildTail(embedSystemPrompt: false)
         let lastUserIndex = message.conversationMessages.lastIndex { $0.role == .user }
@@ -187,8 +197,12 @@ package final class AntigravityChatProvider: AIProvider {
             let text = index == lastUserIndex && !tail.isEmpty ? tail + "\n\n" + turn.content : turn.content
             return "\(turn.role == .user ? "User" : "Assistant"): \(text)"
         }
+        let trimmedSystemPrompt = message.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let systemPrompt = trimmedSystemPrompt.isEmpty
+            ? noToolsInstruction
+            : trimmedSystemPrompt + "\n\n" + noToolsInstruction
         return AgentMessage(
-            systemPrompt: message.systemPrompt,
+            systemPrompt: systemPrompt,
             userMessage: turns.isEmpty ? tail : turns.joined(separator: "\n\n"),
             attachments: message.attachments
         )

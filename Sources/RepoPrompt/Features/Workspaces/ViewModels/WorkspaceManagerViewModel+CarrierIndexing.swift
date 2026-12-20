@@ -200,6 +200,7 @@ extension WorkspaceManagerViewModel {
         else {
             rebuildSessionCarrierIndexes()
             pruneUnpublishedComposeTabEdits()
+            pruneLocalUnpublishedComposeTabs()
             refreshSelectionMirrorContextRevision()
             refreshChooserRowsAfterLocalMutation(from: previous)
             refreshAgentCreatorNameSource()
@@ -215,6 +216,7 @@ extension WorkspaceManagerViewModel {
         case .carriers:
             replaceSessionCarrierIndexes(publication)
             pruneUnpublishedComposeTabEdits()
+            pruneLocalUnpublishedComposeTabs()
             refreshSelectionMirrorContextRevision()
             refreshChooserRowsAfterLocalMutation(from: previous)
             refreshAgentCreatorNameSource()
@@ -452,6 +454,31 @@ extension WorkspaceManagerViewModel {
         }.compactMap { sessionCarrier(at: $0) }
     }
 
+    /// A runtime binding requires a single physical owner. The carrier index excludes retired
+    /// recovery copies but includes hidden workspaces and stashes. Selection is never a tie-breaker.
+    func uniqueSessionCarrier(tabID: UUID, workspaceID: UUID? = nil) -> SessionCarrier? {
+        guard let positions = sessionCarrierPositionsByTabID[tabID] else { return nil }
+        if positions.count == 1, let position = positions.first, let carrier = sessionCarrier(at: position) {
+            return workspaceID == nil || workspaceID == carrier.workspaceID ? carrier : nil
+        }
+        guard let workspaceID else { return nil }
+        let matches = positions.compactMap(sessionCarrier(at:)).filter { $0.workspaceID == workspaceID }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    /// Legacy display and stored-edit APIs retain array order for duplicate IDs. Never
+    /// let a retired workspace supply the displayed tab or receive a subsequent edit.
+    func firstTabCarrier(tabID: UUID, workspaceID: UUID? = nil, includeStashed: Bool = false) -> SessionCarrier? {
+        if let positions = sessionCarrierPositionsByTabID[tabID], positions.count == 1 {
+            guard let carrier = uniqueSessionCarrier(tabID: tabID, workspaceID: workspaceID),
+                  includeStashed || carrier.stashedTabID == nil else { return nil }
+            return carrier
+        }
+        return sessionCarriers(sessionIDs: [], tabIDs: [tabID]).first {
+            (includeStashed || $0.stashedTabID == nil) && (workspaceID == nil || $0.workspaceID == workspaceID)
+        }
+    }
+
     /// Reads every persisted claim touching the requested identities and all competing claims on
     /// their tab IDs. This is the same conflict closure as a full binding census, bounded by targets.
     func sessionBindingCarrierSnapshot(
@@ -478,6 +505,7 @@ extension WorkspaceManagerViewModel {
         var pinnedOrder: Int?
         var sidebarGroup: String?
         var sidebarGroupOrder: Int?
+        var color: String?
 
         init(_ tab: ComposeTabState) {
             id = tab.id
@@ -487,6 +515,7 @@ extension WorkspaceManagerViewModel {
             pinnedOrder = tab.pinnedOrder
             sidebarGroup = tab.sidebarGroup
             sidebarGroupOrder = tab.sidebarGroupOrder
+            color = tab.color
         }
 
         func apply(to tab: inout ComposeTabState) {
@@ -496,6 +525,7 @@ extension WorkspaceManagerViewModel {
             tab.pinnedOrder = pinnedOrder
             tab.sidebarGroup = sidebarGroup
             tab.sidebarGroupOrder = sidebarGroupOrder
+            tab.color = color
         }
     }
 
@@ -525,6 +555,7 @@ extension WorkspaceManagerViewModel {
         for (tabIndex, value) in updates {
             let previous = workspace.composeTabs[tabIndex]
             value.apply(to: &workspace.composeTabs[tabIndex])
+            recordDraftPresentation(workspace.composeTabs[tabIndex], replacing: previous, workspaceID: workspaceID)
             recordUnpublishedComposeTabEdit(workspace.composeTabs[tabIndex], replacing: previous, workspaceID: workspaceID)
         }
         composeTabPresentationPublication = (workspaceID, changed)

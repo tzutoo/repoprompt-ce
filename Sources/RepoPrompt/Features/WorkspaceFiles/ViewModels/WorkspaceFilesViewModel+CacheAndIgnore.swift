@@ -147,117 +147,6 @@ extension WorkspaceFilesViewModel {
     }
 
     @MainActor
-    func resolveReadableFileForUserInput(
-        _ userPath: String,
-        profile: PathLocateProfile = .mcpRead,
-        rootScopeOverride: LookupRootScope? = nil
-    ) async -> ReadableFileHandle? {
-        let trimmed = normalizeUserInputPath(userPath)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        if profile == .mcpRead, let explicitSystemFile = resolveExplicitSystemFile(trimmed) {
-            return .workspace(explicitSystemFile)
-        }
-
-        if let workspaceFile = await resolveFileForUserInput(
-            trimmed,
-            profile: profile,
-            rootScopeOverride: rootScopeOverride
-        ) {
-            return .workspace(workspaceFile)
-        }
-
-        guard trimmed.hasPrefix("/") else { return nil }
-        return resolveAlwaysReadableExternalFile(atAbsolutePath: trimmed).map { .external($0) }
-    }
-
-    @MainActor
-    func resolveAlwaysReadableExternalFolderDisplayPath(_ userPath: String) -> String? {
-        let normalized = normalizeUserInputPath(userPath).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard normalized.hasPrefix("/") else { return nil }
-        guard isAlwaysReadableExternalPath(normalized) else { return nil }
-
-        let absolutePath = normalizedAlwaysReadableAbsolutePath(for: normalized)
-        guard isAlwaysReadableExternalPath(absolutePath) else { return nil }
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: absolutePath, isDirectory: &isDirectory), isDirectory.boolValue else {
-            return nil
-        }
-        return AgentSupportDirectoryCatalog.displayPath(
-            for: absolutePath,
-            homeDirectoryURL: alwaysReadableHomeDirectoryURL
-        )
-    }
-
-    @MainActor
-    func displayPath(forExternalPath userPath: String) -> String {
-        AgentSupportDirectoryCatalog.displayPath(
-            for: normalizeUserInputPath(userPath),
-            homeDirectoryURL: alwaysReadableHomeDirectoryURL
-        )
-    }
-
-    @MainActor
-    func isAlwaysReadableExternalPath(_ userPath: String) -> Bool {
-        let normalized = normalizeUserInputPath(userPath).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard normalized.hasPrefix("/") else { return false }
-        let directories = AgentSupportDirectoryCatalog.effectiveAlwaysReadableDirectories(
-            homeDirectoryURL: alwaysReadableHomeDirectoryURL
-        )
-        return directories.contains {
-            AgentSupportDirectoryCatalog.contains(
-                absolutePath: normalized,
-                in: $0
-            )
-        }
-    }
-
-    func readAlwaysReadableExternalFile(_ file: ExternalReadableFile) async throws -> String {
-        let path = file.absolutePath
-        return try await Task.detached(priority: .userInitiated) {
-            let url = URL(fileURLWithPath: path)
-            let data = try Data(contentsOf: url)
-            if let decoded = String(data: data, encoding: .utf8) {
-                return decoded
-            }
-            if let decoded = String(data: data, encoding: .unicode) {
-                return decoded
-            }
-            return String(decoding: data, as: UTF8.self)
-        }.value
-    }
-
-    @MainActor
-    private func resolveAlwaysReadableExternalFile(atAbsolutePath path: String) -> ExternalReadableFile? {
-        guard isAlwaysReadableExternalPath(path) else { return nil }
-        let absolutePath = normalizedAlwaysReadableAbsolutePath(for: path)
-        guard isAlwaysReadableExternalPath(absolutePath) else { return nil }
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: absolutePath, isDirectory: &isDirectory), !isDirectory.boolValue else {
-            return nil
-        }
-        return ExternalReadableFile(
-            absolutePath: absolutePath,
-            displayPath: AgentSupportDirectoryCatalog.displayPath(
-                for: absolutePath,
-                homeDirectoryURL: alwaysReadableHomeDirectoryURL
-            )
-        )
-    }
-
-    @MainActor
-    private func normalizedAlwaysReadableAbsolutePath(for path: String) -> String {
-        let normalized = AgentSupportDirectoryCatalog.normalizedPath(for: path)
-        if FileManager.default.fileExists(atPath: normalized) {
-            return AgentSupportDirectoryCatalog.normalizedPath(
-                for: URL(fileURLWithPath: normalized).resolvingSymlinksInPath().standardizedFileURL.path
-            )
-        }
-        return normalized
-    }
-
-    @MainActor
     func openFileForMarkdownLink(_ target: MarkdownFileLinkTarget) async -> Bool {
         if let file = await resolveFileForMarkdownLink(target) {
             return await file.openInDefaultApp(using: defaultApplicationOpener)
@@ -1375,8 +1264,7 @@ extension WorkspaceFilesViewModel {
             .removeDuplicates()
             .sink { [weak self] disabled in
                 guard let self else { return }
-                globalCodeMapsSettingRevision += 1
-                let revision = globalCodeMapsSettingRevision
+                let revision = settings.codeMapSettingsSnapshot().globalSettingRevision
                 let store = workspaceFileContextStore
                 Task { await store.setCodeMapsGloballyDisabled(disabled, settingsRevision: revision) }
             }
@@ -1387,7 +1275,9 @@ extension WorkspaceFilesViewModel {
             .removeDuplicates()
             .sink { [weak self] enabled in
                 guard let self else { return }
-                Task { await self.workspaceFileContextStore.setNonGitCodeMapsEnabled(enabled) }
+                let revision = settings.codeMapSettingsSnapshot().nonGitSettingRevision
+                let store = workspaceFileContextStore
+                Task { await store.setNonGitCodeMapsEnabled(enabled, settingsRevision: revision) }
             }
     }
 

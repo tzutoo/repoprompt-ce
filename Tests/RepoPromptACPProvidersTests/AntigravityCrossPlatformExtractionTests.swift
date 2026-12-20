@@ -93,57 +93,63 @@ final class AntigravityCrossPlatformExtractionTests: XCTestCase {
         )
     }
 
-    func testAntigravityIsolatedProfilePreparesManifestAndCleansUpOnDeinit() throws {
-        let tempRoot = try makeTempDir()
+    func testAntigravityTemporaryWorkspacePreparesAndCleansUpWithDirectProviderConstruction() throws {
         let fakeBinDir = try makeTempDir()
         let fakeAgy = try makeExecutable(named: "agy", in: fakeBinDir)
 
-        let createdProfileURL: URL
-        do {
-            let profile = AntigravityIsolatedProfile(
-                agentName: "repoprompt-discovery",
-                description: "Context Builder Agent",
-                instructions: "Read-only discovery instructions",
-                temporaryRoot: tempRoot
-            )
-            try profile.prepare()
-            createdProfileURL = profile.url
+        let workspace = AntigravityTemporaryWorkspace(id: UUID())
+        try workspace.prepare()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: workspace.url.path))
+        #if !os(Windows)
+            let attributes = try FileManager.default.attributesOfItem(atPath: workspace.url.path)
+            if let permissions = attributes[.posixPermissions] as? NSNumber {
+                XCTAssertEqual(permissions.intValue & 0o777, 0o700)
+            }
+        #endif
+        XCTAssertThrowsError(try workspace.prepare())
+        XCTAssertNoThrow(try workspace.requirePrepared())
 
-            let agentFile = profile.url.appendingPathComponent("antigravity-cli/agents/repoprompt-discovery.md")
-            let contents = try String(contentsOf: agentFile, encoding: .utf8)
-            XCTAssertTrue(contents.contains("name: repoprompt-discovery"))
-            XCTAssertTrue(contents.contains("tools: []"))
-            XCTAssertTrue(contents.contains("subagent: false"))
-            XCTAssertTrue(contents.contains("commandExecutionPolicy: off"))
-            XCTAssertTrue(contents.contains("Read-only discovery instructions"))
-            XCTAssertTrue(FileManager.default.fileExists(atPath: profile.workspace.path))
+        let request = ACPRunRequest(
+            agentKind: .antigravity,
+            modelString: "gemini-3-pro",
+            workspacePath: workspace.url.path,
+            resumeSessionID: nil,
+            attachments: [],
+            taskLabelKind: nil
+        )
+        let mcpServer = RepoPromptMCPServerConfiguration(command: fakeAgy.path)
 
-            let request = ACPRunRequest(
-                agentKind: .antigravity,
-                modelString: "gemini-3-pro",
-                workspacePath: profile.workspace.path,
-                resumeSessionID: nil,
-                attachments: [],
-                taskLabelKind: nil
-            )
-            let mcpServer = RepoPromptMCPServerConfiguration(command: fakeAgy.path)
+        let discoveryProvider = AntigravityACPAgentProvider(
+            executablePath: "agy_acp_server.par",
+            harnessPath: nil,
+            installedRuntime: { nil },
+            prepareSessionHome: { try AntigravityACPAgentProvider.defaultSessionHome() },
+            toolNames: ACPDefaultToolNameResolution.current,
+            installedCLI: { fakeAgy.path },
+            includeRepoPromptMCPServer: true,
+            operation: .contextBuilder
+        )
+        let discoverySession = try discoveryProvider.makeSessionConfiguration(for: request, mcpServer: mcpServer)
+        XCTAssertEqual(discoverySession.mcpServers, [mcpServer])
 
-            let discoveryProvider = profile.makeProvider(
-                includeRepoPromptMCPServer: true,
-                installedCLI: { fakeAgy.path }
-            )
-            let discoverySession = try discoveryProvider.makeSessionConfiguration(for: request, mcpServer: mcpServer)
-            XCTAssertEqual(discoverySession.mcpServers, [mcpServer])
+        let chatProvider = AntigravityACPAgentProvider(
+            executablePath: "agy_acp_server.par",
+            harnessPath: nil,
+            installedRuntime: { nil },
+            prepareSessionHome: { try AntigravityACPAgentProvider.defaultSessionHome() },
+            toolNames: ACPDefaultToolNameResolution.current,
+            installedCLI: { fakeAgy.path },
+            includeRepoPromptMCPServer: false,
+            operation: .chat
+        )
+        let chatSession = try chatProvider.makeSessionConfiguration(for: request, mcpServer: mcpServer)
+        XCTAssertTrue(chatSession.mcpServers.isEmpty)
 
-            let chatProvider = profile.makeProvider(
-                includeRepoPromptMCPServer: false,
-                installedCLI: { fakeAgy.path }
-            )
-            let chatSession = try chatProvider.makeSessionConfiguration(for: request, mcpServer: mcpServer)
-            XCTAssertTrue(chatSession.mcpServers.isEmpty)
-        }
-
-        XCTAssertFalse(FileManager.default.fileExists(atPath: createdProfileURL.path))
+        workspace.closeAdmission()
+        XCTAssertThrowsError(try workspace.requirePrepared())
+        workspace.cleanUp()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: workspace.url.path))
+        XCTAssertThrowsError(try workspace.prepare())
     }
 
     func testAntigravityAgentToolPreferencesFailClosedAndPersistYoloInSecureStore() throws {

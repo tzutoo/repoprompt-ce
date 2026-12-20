@@ -5,6 +5,7 @@ import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
+import RepoPromptMCPToolOutput
 import RepoPromptSettingsCore
 
 @MainActor
@@ -95,7 +96,7 @@ struct AgentManageMCPToolService {
             GlobalSettingsStore.shared.effectiveAgentModelsProfile(workspaceID: workspaceID).restrictMCPAgentDiscoveryToRoleLabels
         },
         cleanupDependencies: CleanupDependencies = .live,
-        openCodeOneShotObservationProvider: @escaping AgentMCPModelParameterSupport.OneShotObservationProvider = AgentMCPModelParameterSupport.liveOneShotObservationProvider
+        openCodeOneShotObservationProvider: @escaping AgentMCPModelParameterSupport.OneShotObservationProvider = OpenCodeACPModelPollingService.liveOneShotObservation
     ) {
         self.toolName = toolName
         self.perfRecorder = perfRecorder
@@ -195,6 +196,7 @@ struct AgentManageMCPToolService {
         case "resume_session":
             return try await executeResumeSession(args: args)
         case "list_workflows":
+            try await AgentWorkflowReference.prepareCatalog()
             return Self.listWorkflows(AgentWorkflowStore.shared.allWorkflows, disabledToolNames: ToolAvailabilityStore.shared.effectiveDisabledTools)
         case "stop_session":
             return try await executeStopSession(args: args)
@@ -347,8 +349,12 @@ struct AgentManageMCPToolService {
         let frozenCarriers = carriers
         let frozenWriters = writers
         let callerBindingIsCurrent: @MainActor @Sendable () -> Bool = {
-            !window.isClosing && window.workspaceManager.activeWorkspaceID == workspaceID
-                && window.agentModeViewModel.linkExecutionRuntime.agentSessionLinkObserverEndpoint(tabID: sourceTabID) == endpoint
+            guard !window.isClosing, let current = window.workspaceManager.activeWorkspace,
+                  current.id == workspaceID, current.name == workspace.name,
+                  current.registeredDocumentURL == workspace.registeredDocumentURL,
+                  current.customStoragePath == workspace.customStoragePath, current.isEphemeral == workspace.isEphemeral
+            else { return false }
+            return window.agentModeViewModel.linkExecutionRuntime.agentSessionLinkObserverEndpoint(tabID: sourceTabID) == endpoint
         }
         let authority: @MainActor @Sendable () async -> Bool = {
             guard !Task.isCancelled, clock.now < deadline,
@@ -580,7 +586,7 @@ struct AgentManageMCPToolService {
     static func listAgents(
         availability: AgentModelCatalog.AvailabilityContext, workspaceID: UUID?, openCodeWorkspacePath: String?,
         rolesOnly: Bool, restrictedDiscovery: Bool,
-        openCodeOneShotObservationProvider: @escaping AgentMCPModelParameterSupport.OneShotObservationProvider = AgentMCPModelParameterSupport.liveOneShotObservationProvider
+        openCodeOneShotObservationProvider: @escaping AgentMCPModelParameterSupport.OneShotObservationProvider = OpenCodeACPModelPollingService.liveOneShotObservation
     ) async throws -> Value {
         let omitAgentCatalog = rolesOnly || restrictedDiscovery
         // Demand-scoped OpenCode enrichment is expensive: each uncached entry can drive a
@@ -636,7 +642,8 @@ struct AgentManageMCPToolService {
                                 agent: entry.agent,
                                 modelRaw: target.modelRaw,
                                 workspacePath: openCodeWorkspacePath,
-                                oneShot: openCodeOneShotObservationProvider
+                                oneShot: openCodeOneShotObservationProvider,
+                                cursorParameterSet: ACPModelParameterResolver.cursorParameterSet
                             )
                             if !parameters.isEmpty {
                                 obj["model_parameters"] = .array(parameters)
@@ -658,7 +665,8 @@ struct AgentManageMCPToolService {
                             agent: entry.agent,
                             modelRaw: model.id,
                             workspacePath: openCodeWorkspacePath,
-                            oneShot: openCodeOneShotObservationProvider
+                            oneShot: openCodeOneShotObservationProvider,
+                            cursorParameterSet: ACPModelParameterResolver.cursorParameterSet
                         )
                         if !parameters.isEmpty {
                             obj["model_parameters"] = .array(parameters)
@@ -1066,6 +1074,7 @@ struct AgentManageMCPToolService {
         let transcriptInfo = try await resolveTranscript(
             reference: sessionReference,
             workspace: workspace,
+            targetWindow: targetWindow,
             agentModeVM: agentModeVM
         )
         let totalTurns = transcriptInfo.transcript.turns.count
@@ -1087,8 +1096,8 @@ struct AgentManageMCPToolService {
                 AgentTranscriptIO.buildSpartanLogXML(from: slicedTranscript)
             )
         ]
-        if let name = transcriptInfo.name, !name.isEmpty {
-            result["name"] = .string(name)
+        if !transcriptInfo.name.isEmpty {
+            result["name"] = .string(transcriptInfo.name)
         }
         return .object(result)
     }
@@ -1143,7 +1152,7 @@ struct AgentManageMCPToolService {
 
         let agentModeVM = targetWindow.agentModeViewModel
         // Authorize *before* touching the target, for the same reason as `get_log`:
-        // `resolveHandoffSession` hydrates a live session or loads its full persisted transcript.
+        // `resolveTranscript` hydrates a live session or loads its full persisted transcript.
         try await authorizeSessionReference(
             operation: .manageExtractHandoff,
             reference: sessionReference,
@@ -1152,7 +1161,7 @@ struct AgentManageMCPToolService {
             agentModeVM: agentModeVM,
             workspace: workspace
         )
-        let sessionInfo = try await resolveHandoffSession(
+        let sessionInfo = try await resolveTranscript(
             reference: sessionReference,
             workspace: workspace,
             targetWindow: targetWindow,

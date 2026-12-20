@@ -1,4 +1,3 @@
-import Combine
 import CoreServices
 import Dispatch
 import Foundation
@@ -635,7 +634,7 @@ extension WorkspaceFileContextStore {
         }
         let key = WatcherInfrastructureKey(rootID: rootID, lifetimeID: state.lifetimeID)
         state.service.fseventRecoverySignal.clear()
-        watcherPublisherAttachmentsByKey.removeValue(forKey: key)?.cancellable.cancel()
+        watcherPublisherAttachmentsByKey.removeValue(forKey: key)?.cancel()
         publisherIngressCoordinator.closePublisherIngress(rootID: rootID)
         try await reconcileWatcherServiceState(state.service, rootID: rootID)
         await waitForCurrentPublisherIngress(rootIDs: [rootID])
