@@ -63,7 +63,7 @@ enum AttachmentImageNormalizer {
             guard CGImageDestinationFinalize(destination), output.length > 0 else { throw failed }
             return .image(hasAlpha ? .png : .jpeg, output as Data)
         #else
-            throw .imageConversionFailed(fileName: fileName, format: format.rawValue)
+            return try ExternalAttachmentImageConverter.normalize(bytes, format: format, fileName: fileName)
         #endif
     }
 }
