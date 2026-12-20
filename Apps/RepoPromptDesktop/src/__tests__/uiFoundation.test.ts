@@ -124,8 +124,10 @@ describe('UI-1 Foundation: Design System, Sizing, Shortcuts & Store', () => {
   it('exposes Pi Agent and Google Antigravity with fail-closed permission defaults and sidebar state actions', () => {
     expect(PROVIDER_DEFAULT_PERMISSIONS.pi).toBe('mcpOnly');
     expect(PROVIDER_DEFAULT_PERMISSIONS.antigravity).toBe('autoEdit');
+    expect(PROVIDER_DEFAULT_PERMISSIONS.muse).toBe('onRequest');
     expect(CANONICAL_AGENT_PROVIDERS.some((p) => p.id === 'pi')).toBe(true);
     expect(CANONICAL_AGENT_PROVIDERS.some((p) => p.id === 'antigravity')).toBe(true);
+    expect(CANONICAL_AGENT_PROVIDERS.some((p) => p.id === 'muse')).toBe(true);
 
     const store = useWorkbenchStore.getState();
     store.setSidebarOpen(true);

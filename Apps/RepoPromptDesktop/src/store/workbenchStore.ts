@@ -160,6 +160,7 @@ export const PROVIDER_DEFAULT_PERMISSIONS: Record<string, string> = {
   devin: 'default',
   'grok-build': 'default',
   cursor: 'default',
+  muse: 'onRequest',
 };
 
 export const CANONICAL_AGENT_PROVIDERS: readonly ProviderCatalogEntry[] = [
@@ -299,6 +300,21 @@ export const CANONICAL_AGENT_PROVIDERS: readonly ProviderCatalogEntry[] = [
       { id: 'autoEdit', label: 'Auto Edit', description: 'Auto-approve workspace edits' },
     ],
     models: [{ id: 'cursor/auto', displayName: 'Cursor Auto' }],
+  },
+  {
+    id: 'muse',
+    displayName: 'Muse Code',
+    shortBadge: 'Muse',
+    kind: 'acp',
+    available: false,
+    statusDetail: 'Checking muse ACP binary',
+    defaultPermission: 'onRequest',
+    permissionOptions: [
+      { id: 'onRequest', label: 'Ask on Request', description: 'Muse asks for approval only when an action requires it.' },
+      { id: 'promptUnmatched', label: 'Ask Before Unmatched', description: 'Muse asks before any action its permission rules do not cover.' },
+      { id: 'allowAll', label: 'Allow All', description: 'Muse runs every action without asking for approval.', elevated: true },
+    ],
+    models: [{ id: 'muse/default', displayName: 'Muse Default' }],
   },
 ];
 

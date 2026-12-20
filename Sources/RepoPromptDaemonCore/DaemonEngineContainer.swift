@@ -1601,6 +1601,7 @@ package actor DaemonEngineContainer {
             "cursor": .string(permissionStore.cursorPermissions().permissionLevel().rawValue),
             "grok-build": .string(permissionStore.grokBuildPermissions().permissionLevel().rawValue),
             "devin": .string(permissionStore.devinPermissions().permissionLevel().rawValue),
+            "muse": .string(permissionStore.museCodePermissions().permissionLevel().rawValue),
             "subagent": .string(permissionStore.subagentPolicy().rawValue)
         ])
     }
@@ -1653,6 +1654,11 @@ package actor DaemonEngineContainer {
                 throw DaemonEngineError.invalidParams("Invalid Devin permission level: \(level)")
             }
             succeeded = permissionStore.setDevinPermissionLevel(parsed)
+        case "muse":
+            guard let parsed = MuseCodePermissionLevel(rawValue: normalizedLevel) else {
+                throw DaemonEngineError.invalidParams("Invalid Muse permission level: \(level)")
+            }
+            succeeded = permissionStore.setMuseCodePermissionLevel(parsed)
         case "subagent":
             guard let parsed = AgentSubagentPermissionPolicy(rawValue: normalizedLevel) else {
                 throw DaemonEngineError.invalidParams("Invalid subagent permission policy: \(level)")

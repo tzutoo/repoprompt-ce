@@ -340,6 +340,7 @@ final class DaemonProviderHostAndCatalogTests: XCTestCase {
         _ = try makeExecutable(named: "opencode", in: binDir)
         _ = try makeExecutable(named: "devin", in: binDir)
         _ = try makeExecutable(named: "grok", in: binDir)
+        let museBin = try makeExecutable(named: "muse", in: binDir)
 
         let acpRegistry = DaemonACPSessionHost.makeInMemoryModelRegistry()
         _ = acpRegistry.updateDiscoveredModels(
@@ -391,9 +392,9 @@ final class DaemonProviderHostAndCatalogTests: XCTestCase {
 
         let byID = Dictionary(uniqueKeysWithValues: snapshot.map { ($0.id, $0) })
 
-        // All 8 agentic + 12 HTTP = 20 first-party providers present.
+        // All 9 agentic + 12 HTTP = 21 first-party providers present.
         let expectedIDs: Set = [
-            "pi", "antigravity", "codex", "claude", "opencode", "devin", "grok-build", "cursor",
+            "pi", "antigravity", "codex", "claude", "opencode", "devin", "grok-build", "cursor", "muse",
             "openai", "anthropic", "openrouter", "gemini", "deepseek", "groq",
             "fireworks", "grok", "zai", "azure", "ollama", "custom-openai"
         ]
@@ -421,6 +422,16 @@ final class DaemonProviderHostAndCatalogTests: XCTestCase {
         XCTAssertEqual(agy.permissionLevel, AntigravityPermissionLevel.autoEdit.rawValue)
         XCTAssertTrue(agy.supportsSteer)
         XCTAssertEqual(agy.models.map(\.id), ["gemini-3-pro-high"])
+
+        // Verify Muse descriptor (fail-closed .onRequest default from a fresh store).
+        let muse = try XCTUnwrap(byID["muse"])
+        XCTAssertEqual(muse.kind, "acp")
+        XCTAssertTrue(muse.available)
+        XCTAssertEqual(muse.executablePath, museBin.path)
+        XCTAssertEqual(muse.permissionLevel, MuseCodePermissionLevel.onRequest.rawValue)
+        XCTAssertTrue(muse.supportsImages)
+        XCTAssertFalse(muse.supportsSteer)
+        XCTAssertFalse(muse.supportsCompact)
 
         // Verify Cursor descriptor.
         let cursor = try XCTUnwrap(byID["cursor"])

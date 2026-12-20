@@ -783,7 +783,7 @@ package actor DaemonAgentExecutionCoordinator {
                 )
                 finalStatus = "completed"
 
-            case "antigravity", "opencode", "devin", "grok-build", "cursor":
+            case "antigravity", "opencode", "devin", "grok-build", "cursor", "muse":
                 assistantText = try await executeACPTurn(
                     sessionId: sessionId,
                     providerId: providerId,
@@ -1541,6 +1541,38 @@ package actor DaemonAgentExecutionCoordinator {
                 projectMCPApproval: CursorACPDisabledProjectMCPApproval(stateDirectory: engine.layout.stateDirectory)
             )
             return (provider, .cursor, .cursor, nil, level == .fullAccess, nil)
+
+        case "muse":
+            let level = engine.permissionStore.museCodePermissions().permissionLevel()
+            let resolvedCLI: @Sendable () -> String? = {
+                let environment = ProcessInfo.processInfo.environment
+                let additionalPaths = ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+                    + AntigravityCLILocator.defaultAdditionalSearchPaths(environment: environment)
+                #if os(Windows)
+                    let names = ["muse.exe", "muse.cmd", "muse.bat", "muse"]
+                #else
+                    let names = ["muse"]
+                #endif
+                for name in names {
+                    let resolved = CommandPathResolver.resolve(
+                        name,
+                        environment: environment,
+                        additionalPaths: additionalPaths,
+                        preferredBasenames: ["muse"],
+                        shellLookupMode: .disabled
+                    )
+                    if CommandPathResolver.launchability(of: resolved) == .launchable {
+                        return resolved
+                    }
+                }
+                return nil
+            }
+            let provider = MuseCodeACPAgentProvider(
+                executablePath: overrideCommand ?? "muse",
+                installedCommand: resolvedCLI,
+                toolNames: toolNames
+            )
+            return (provider, .museCode, .museCode, level.sessionModeID, level.autoApprovesAllToolPermissions, nil)
 
         default:
             throw DaemonEngineError.invalidParams("Unsupported ACP provider: \(providerId)")

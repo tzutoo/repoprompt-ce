@@ -13,7 +13,7 @@ import RepoPromptSettingsCore
 /// Multi-provider readiness catalog exposed by `RepoPromptDaemonHost`.
 ///
 /// Aggregates all headless-capable first-party providers (Pi Agent, Google Antigravity,
-/// Codex, Claude Code, OpenCode, Devin, Grok Build, Cursor, and all 12 HTTP providers)
+/// Codex, Claude Code, OpenCode, Devin, Grok Build, Cursor, Muse Code, and all 12 HTTP providers)
 /// so resident daemon and desktop clients observe one authoritative provider surface
 /// across macOS, Linux, and Windows.
 public struct DaemonProviderCatalog: Sendable {
@@ -159,6 +159,22 @@ public struct DaemonProviderCatalog: Sendable {
             supportsCompact: false,
             models: acpModelDescriptors(for: .cursor)
         )
+        let museDescriptor = makeCLIDescriptor(
+            id: "muse",
+            displayName: "Muse Code",
+            kind: "acp",
+            commandNames: Self.platformExecutableNames(for: "muse"),
+            environment: environment,
+            searchHints: searchHints,
+            permissionLevel: (permissionStore?.museCodePermissions() ?? SecureMuseCodePermissionDocument.failClosedDocument())
+                .permissionLevel()
+                .rawValue,
+            supportsImages: true,
+            supportsThinkingLevel: false,
+            supportsSteer: false,
+            supportsCompact: false,
+            models: acpModelDescriptors(for: .museCode)
+        )
 
         let httpDescriptors = makeHTTPDescriptors(environment: environment)
 
@@ -170,7 +186,8 @@ public struct DaemonProviderCatalog: Sendable {
             openCodeDescriptor,
             devinDescriptor,
             grokBuildDescriptor,
-            cursorDescriptor
+            cursorDescriptor,
+            museDescriptor
         ] + httpDescriptors
     }
 
