@@ -353,6 +353,10 @@ package actor DaemonAgentExecutionCoordinator {
         var providerSessionID: String?
         var model: String?
         var thinkingLevel: String?
+        /// Claude runtime variant (standard/glm/kimi/customCompatible), bound at
+        /// session creation. In-memory only, matching model/thinkingLevel: a
+        /// daemon restart reloads the session as `.standard`.
+        var claudeVariant: ClaudeCodeRuntimeVariant?
     }
 
     private final class LivePiSession {
@@ -445,7 +449,8 @@ package actor DaemonAgentExecutionCoordinator {
                 detail: detail,
                 providerSessionID: nil,
                 model: nil,
-                thinkingLevel: nil
+                thinkingLevel: nil,
+                claudeVariant: nil
             )
         }
     }
@@ -471,7 +476,8 @@ package actor DaemonAgentExecutionCoordinator {
         title: String?,
         workspaceId: String?,
         model: String? = nil,
-        thinkingLevel: String? = nil
+        thinkingLevel: String? = nil,
+        claudeVariant: ClaudeCodeRuntimeVariant? = nil
     ) async -> DaemonAgentSessionDetail {
         let resolvedWorkspaceId: String? = if let workspaceId, !workspaceId.isEmpty {
             workspaceId
@@ -497,7 +503,8 @@ package actor DaemonAgentExecutionCoordinator {
             detail: detail,
             providerSessionID: nil,
             model: model,
-            thinkingLevel: thinkingLevel
+            thinkingLevel: thinkingLevel,
+            claudeVariant: providerId.lowercased() == "claude" ? claudeVariant : nil
         )
         await engine.persistSessionSidecarAndCatalog(detail: detail, sessionUUID: sessionUUID)
         if let encoded = try? DaemonJSONValue.fromEncodable(detail) {
@@ -1708,7 +1715,7 @@ package actor DaemonAgentExecutionCoordinator {
                 commandName: configuration.providerExecutableOverrides["claude"] ?? "claude",
                 additionalPathHints: AntigravityCLILocator.defaultAdditionalSearchPaths(),
                 modelString: model,
-                runtimeVariant: .standard,
+                runtimeVariant: sessions[sessionId]?.claudeVariant ?? .standard,
                 enableDebugLogging: false,
                 sdkConnectTimeoutSeconds: 30,
                 sdkRelaunchMaxAttempts: 1,

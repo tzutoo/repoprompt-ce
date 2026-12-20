@@ -289,6 +289,49 @@ final class DaemonRealEngineCutoverTests: XCTestCase {
         )
         XCTAssertEqual(permsSet.result?.objectValue?["permissions"]?.objectValue?["pi"]?.stringValue, "readOnly")
 
+        // Muse permissions: fail-closed default, invalid level rejected, valid level persists.
+        XCTAssertEqual(permsInit.result?.objectValue?["permissions"]?.objectValue?["muse"]?.stringValue, "onRequest")
+        let museSetBad = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(
+                method: "permissions.set_provider",
+                token: token.rawValue,
+                params: ["providerId": .string("muse"), "level": .string("bogus")]
+            ),
+            to: endpoint
+        )
+        XCTAssertFalse(museSetBad.ok)
+        let museSet = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(
+                method: "permissions.set_provider",
+                token: token.rawValue,
+                params: ["providerId": .string("muse"), "level": .string("promptUnmatched")]
+            ),
+            to: endpoint
+        )
+        XCTAssertTrue(museSet.ok)
+        XCTAssertEqual(museSet.result?.objectValue?["permissions"]?.objectValue?["muse"]?.stringValue, "promptUnmatched")
+
+        // Claude variant: invalid value rejected at create; glm accepted and bound to the session.
+        let badVariant = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(
+                method: "agent.create_session",
+                token: token.rawValue,
+                params: ["providerId": .string("claude"), "claudeVariant": .string("bogus")]
+            ),
+            to: endpoint
+        )
+        XCTAssertFalse(badVariant.ok)
+        let glmSession = try await RepoPromptDaemonClient.send(
+            DaemonRPCRequest(
+                method: "agent.create_session",
+                token: token.rawValue,
+                params: ["providerId": .string("claude"), "title": .string("GLM Variant"), "claudeVariant": .string("glm")]
+            ),
+            to: endpoint
+        )
+        XCTAssertTrue(glmSession.ok)
+        XCTAssertEqual(glmSession.result?.objectValue?["summary"]?.objectValue?["providerId"]?.stringValue, "claude")
+
         // 9. Durable credentials survive daemon restart (not ephemeral RAM).
         let credSet = try await RepoPromptDaemonClient.send(
             DaemonRPCRequest(
@@ -349,14 +392,16 @@ final class DaemonRealEngineCutoverTests: XCTestCase {
             to: endpoint
         )
         XCTAssertEqual(permsAfterRestart.result?.objectValue?["permissions"]?.objectValue?["pi"]?.stringValue, "readOnly")
+        XCTAssertEqual(permsAfterRestart.result?.objectValue?["permissions"]?.objectValue?["muse"]?.stringValue, "promptUnmatched")
 
         let sessionsAfterRestart = try await RepoPromptDaemonClient.send(
             DaemonRPCRequest(method: "agent.list_sessions", token: token.rawValue),
             to: endpoint
         )
         let reloadedSessions = sessionsAfterRestart.result?.objectValue?["sessions"]?.arrayValue ?? []
-        XCTAssertEqual(reloadedSessions.count, 1)
-        XCTAssertEqual(reloadedSessions.first?.objectValue?["title"]?.stringValue, "WAL Persistence Session")
+        XCTAssertEqual(reloadedSessions.count, 2)
+        let reloadedTitles = Set(reloadedSessions.compactMap { $0.objectValue?["title"]?.stringValue })
+        XCTAssertEqual(reloadedTitles, ["WAL Persistence Session", "GLM Variant"])
 
         let shutdownOK = await host2.shutdown(checkpointWAL: true)
         XCTAssertTrue(shutdownOK)

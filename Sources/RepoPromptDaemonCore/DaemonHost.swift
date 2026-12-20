@@ -1,5 +1,6 @@
 import Foundation
 import Logging
+import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptPersistence
 import RepoPromptPlatform
@@ -1232,12 +1233,27 @@ public actor RepoPromptDaemonHost {
             return (.success(id: request.id, result: .object(["sessions": encoded])), false)
 
         case "agent.create_session":
+            var claudeVariant: ClaudeCodeRuntimeVariant?
+            if let rawVariant = params?["claudeVariant"]?.stringValue {
+                guard let parsed = ClaudeCodeRuntimeVariant(rawValue: rawVariant) else {
+                    return (
+                        .failure(
+                            id: request.id,
+                            code: "invalid_params",
+                            message: "Invalid claudeVariant: \(rawVariant). Expected one of: standard, glm, kimi, customCompatible."
+                        ),
+                        false
+                    )
+                }
+                claudeVariant = parsed
+            }
             let detail = await agentCoordinator.createSession(
                 providerId: params?["providerId"]?.stringValue ?? "codex",
                 title: params?["title"]?.stringValue,
                 workspaceId: params?["workspaceId"]?.stringValue,
                 model: params?["model"]?.stringValue,
-                thinkingLevel: params?["thinkingLevel"]?.stringValue
+                thinkingLevel: params?["thinkingLevel"]?.stringValue,
+                claudeVariant: claudeVariant
             )
             let encoded = try DaemonJSONValue.fromEncodable(detail)
             return (.success(id: request.id, result: encoded), false)
