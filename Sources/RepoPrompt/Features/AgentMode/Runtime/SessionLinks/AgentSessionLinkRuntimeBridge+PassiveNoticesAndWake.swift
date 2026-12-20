@@ -1,4 +1,3 @@
-import AppKit
 import Combine
 import Foundation
 import RepoPromptACPProviders
@@ -23,7 +22,7 @@ extension AgentSessionLinkRuntimeBridge {
     private func autoWakeConfigurationTarget(
         _ observerEndpoint: DomainAgentSessionLinkEndpointIdentity,
         operation: AgentSessionLinkAutoWakeDiagnostics.WakePolicyOperation
-    ) async -> (AgentSessionLinkEndpointHost, AgentSessionLinkEndpointCandidate, Int)? {
+    ) async -> (any AgentSessionLinkWakePolicyHost, AgentSessionLinkEndpointCandidate, Int)? {
         guard let host else {
             AgentSessionLinkAutoWakeDiagnostics.wakePolicyRefused(operation: operation, reason: .bridgeHostMissing)
             return nil
@@ -162,7 +161,7 @@ extension AgentSessionLinkRuntimeBridge {
     private func managementEndpointsAreEligible(
         observerEndpoint: DomainAgentSessionLinkEndpointIdentity,
         targetEndpoint: DomainAgentSessionLinkEndpointIdentity,
-        host: any AgentSessionLinkEndpointHost
+        host: any AgentSessionOversightLaunchHost
     ) -> Bool {
         let candidates = host.agentSessionLinkCandidates()
         guard let observer = candidates.first(where: { $0.domainEndpoint == observerEndpoint }),
@@ -260,6 +259,30 @@ extension AgentSessionLinkRuntimeBridge {
             }
         }
         return inspections
+    }
+
+    /// Synchronous projection for the just-authorized poll batch only. The observation may
+    /// have moved during authorization; missing proof omits the hint, never the poll result.
+    func statusWakeReferences(
+        leases: [DomainAgentSessionLinkLease], states: [DomainAgentSessionLinkTargetState]
+    ) -> Set<DomainAgentSessionLinkReference> {
+        guard !isFrozenForTermination, let host, let observer = leases.first?.observer,
+              let notices = passiveNoticesByObserver[observer], leases.count == states.count else { return [] }
+        let lanes = host.agentSessionLinkStatusWakeLanes(
+            for: observer, queueEpoch: notices.queueEpoch, queueRevision: notices.queueRevision
+        )
+        var references = Set<DomainAgentSessionLinkReference>()
+        for (lease, state) in zip(leases, states) {
+            let reference = DomainAgentSessionLinkReference(linkID: lease.linkID, generation: lease.linkGeneration)
+            guard lease.observer == observer, lease.target.sessionID == state.sessionID,
+                  lease.linkID == state.linkID, lease.linkGeneration == state.linkGeneration,
+                  lanes[reference] == lease.target, chains[state.sessionID]?.endpoint == lease.target,
+                  state.snapshot.status == .running, !state.snapshot.hasPendingInteraction,
+                  lastPublishedSnapshotBySession[state.sessionID] == state.snapshot,
+                  notices.hasRunningBaseline(reference, target: lease.target) else { continue }
+            references.insert(reference)
+        }
+        return references
     }
 
     /// Multi-target wait variant of `pendingInteractionsForObservation`.
@@ -537,7 +560,7 @@ extension AgentSessionLinkRuntimeBridge {
         command: AgentSessionLinkAutoWakeSnoozeCommand,
         origin: AgentSessionLinkAutoWakeSnoozeOrigin
     ) async -> Result<AgentSessionLinkAutoWakeSnoozeMutationOutcome, AgentSessionLinkAutoWakeSnoozeFailure> {
-        let host: AgentSessionLinkEndpointHost
+        let host: any AgentSessionLinkWakePolicyHost
         switch await resolveAutoWakeSnoozeHost(
             observerEndpoint: observerEndpoint,
             targetSessionID: targetSessionID,
@@ -584,7 +607,7 @@ extension AgentSessionLinkRuntimeBridge {
         targetSessionID: UUID,
         expectedReference: DomainAgentSessionLinkReference,
         operation: AgentSessionLinkAutoWakeDiagnostics.WakePolicyOperation
-    ) async -> Result<AgentSessionLinkEndpointHost, AgentSessionLinkAutoWakeSnoozeFailure> {
+    ) async -> Result<any AgentSessionLinkWakePolicyHost, AgentSessionLinkAutoWakeSnoozeFailure> {
         guard !isFrozenForTermination else {
             AgentSessionLinkAutoWakeDiagnostics.wakePolicyRefused(operation: operation, reason: .bridgeFrozen)
             return .failure(.shuttingDown)

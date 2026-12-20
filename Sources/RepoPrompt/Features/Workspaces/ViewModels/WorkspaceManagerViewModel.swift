@@ -2,6 +2,7 @@ import Combine
 import CryptoKit
 import Foundation
 import os
+import RepoPromptAgentRuntime
 import RepoPromptDomainRuntime
 import RepoPromptFileSystem
 import RepoPromptFoundation
@@ -123,12 +124,16 @@ class WorkspaceManagerViewModel: ObservableObject {
     var authorityRestoreClassificationAttemptID: UUID?
     var authorityRestoreClassificationCoverage: (protectedIDs: Set<UUID>, pendingScopedAttemptID: UUID?) = ([], nil)
     var lastAuthorityRecoveryClassificationSequence: UInt64 = 0
+    /// A new menu activation starts only on an ID change. Refreshing the same workspace
+    /// invalidates root reconciliation, but must leave its displayed colour actions usable.
+    private(set) var workspaceColorMenuGeneration: UInt64 = 0
     @Published private(set) var activeWorkspaceID: UUID? = nil {
         didSet {
             // Latched before the unchanged-ID return so a previously dangling ID that now
             // resolves still establishes history. Clearing never resets it.
             latchEstablishedWorkspaceSelectionIfValid()
             guard oldValue != activeWorkspaceID else { return }
+            workspaceColorMenuGeneration &+= 1
             rootActivationDidChange()
             workspaceSearchReadinessFence.publish(nil)
             refreshSelectionMirrorContextRevision()
@@ -189,7 +194,7 @@ class WorkspaceManagerViewModel: ObservableObject {
     private var pollTimerSaveTaskID: UUID?
     /// The workspace the running poll save was scheduled for (it may no longer be active).
     var pollTimerSaveWorkspaceID: UUID?
-    typealias AgentAdmissionRecoveryMutation = WorkspaceAgentAdmissionDocument.RecoveryMutation
+    typealias AgentAdmissionRecoveryMutation = AgentProvisionalAdmissionClaim.RecoveryMutation
     struct AgentAdmissionRecoveryKey: Hashable {
         let identity: AgentProvisionalAdmissionIdentity
         let mutation: AgentAdmissionRecoveryMutation
@@ -235,6 +240,8 @@ class WorkspaceManagerViewModel: ObservableObject {
         /// An unpublished explicit proposal is not an ancestor of unrelated local edits.
         let requiredLocalProposal: WorkspaceModel?
         let acknowledgedComposeTabEdits: [UUID: ComposeTabState]
+        let acknowledgedLocalUnpublishedComposeTabIDs: Set<UUID>
+        let acknowledgedDraftPresentations: [UUID: UUID]
     }
 
     struct PendingMetadataPatchWrite {
@@ -250,6 +257,10 @@ class WorkspaceManagerViewModel: ObservableObject {
     /// them without racing CAS baselines, while window close never cancels in-flight metadata patches.
     var inFlightMetadataPatchTasksByWorkspaceID: [UUID: [UUID: Task<Void, Never>]] = [:]
     var unpublishedComposeTabEdits: [WorkspaceSelectionIdentity: ComposeTabState] = [:]
+    /// Unbound compose tabs created locally in this window that have not yet been acknowledged in
+    /// canonical storage, keyed by workspace ID.
+    var localUnpublishedComposeTabIDs: [UUID: Set<UUID>] = [:]
+    var pendingDraftPresentations: [WorkspaceSelectionIdentity: DraftPresentationEdit] = [:]
     var workspaceRenameIntentByID: [UUID: UUID] = [:]
     var workspaceHiddenIntentByID: [UUID: UUID] = [:]
     /// For each field with a pending choice in this window: the values observed before each of
@@ -450,6 +461,10 @@ class WorkspaceManagerViewModel: ObservableObject {
     var rootEditBlocks: [UUID: Set<UUID>] = [:]
     var rootActivationGeneration: UInt64 = 0
     var rootReconciliationClosing = false
+    #if DEBUG
+        var agentOpenPublicationBoundaryForTesting: (@MainActor (UUID, Bool) async -> Void)?
+    #endif
+
     let rootDirectoryProbe = WorkspaceRootDirectoryProbe()
     var rootFlight: RootFlight?
     var pendingRootRequests: [RootRequest] = []
@@ -582,6 +597,9 @@ class WorkspaceManagerViewModel: ObservableObject {
         _ currentWorkspaces: [WorkspaceModel],
         _ repairBaselines: [UUID: AgentSessionLifecycleAuthority.ProjectionRepairBaseline]
     ) -> AgentSessionLifecycleAuthority.ProjectionOutcome)?
+    /// Returns true when an unbound compose tab in the active workspace is an active unsent
+    /// Agent foreground composer owned by this window and must survive canonical projections.
+    var isLocalForegroundDraftComposeTab: ((_ workspaceID: UUID, _ tabID: UUID) -> Bool)?
     var lastDomainProjectionSequence: UInt64 = 0
     lazy var checkoutRefreshService = WorkspaceCheckoutRefreshService(
         store: fileManager.workspaceFileContextStore,
@@ -601,6 +619,12 @@ class WorkspaceManagerViewModel: ObservableObject {
         ) -> AgentSessionLifecycleAuthority.ProjectionOutcome
     ) {
         agentSessionProjectionReconciler = reconciler
+    }
+
+    func setLocalForegroundDraftComposeTabPredicate(
+        _ predicate: @escaping (_ workspaceID: UUID, _ tabID: UUID) -> Bool
+    ) {
+        isLocalForegroundDraftComposeTab = predicate
     }
 
     var liveUISelectionRevision: UInt64 {
@@ -1305,6 +1329,7 @@ class WorkspaceManagerViewModel: ObservableObject {
     private(set) var requiresFullCatalogReconciliation = false
 
     #if DEBUG
+        var didPrepareFullCatalogForTesting: ((Bool) async -> Void)?
         var catalogRecordDecodeFailureForTesting: ((UUID) -> Error?)?
         var beforeAuthorityRestoreSavedReadForTesting: ((UUID?) async -> Void)?
     #endif

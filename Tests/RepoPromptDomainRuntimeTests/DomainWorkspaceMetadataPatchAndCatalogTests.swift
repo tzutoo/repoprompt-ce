@@ -3,6 +3,45 @@ import Foundation
 import XCTest
 
 final class DomainWorkspaceMetadataPatchAndCatalogTests: XCTestCase {
+    func testMetadataRejectsUnrepresentableVersionsAndMalformedOpaqueNumbers() throws {
+        let workspaceID = UUID()
+        let tabID = UUID()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(workspaceID).json")
+        func decode(_ fields: String) throws -> DomainWorkspaceDocument {
+            let bytes = Data(#"{"id":"\#(workspaceID)",\#(fields)}"#.utf8)
+            return try DomainWorkspaceDocument.decode(documentBytes: bytes, fileURL: url)
+        }
+        XCTAssertEqual(try decode(#""composeTabs":[]"#).metadata.schemaVersion, 1)
+        XCTAssertThrowsError(try decode(#""schemaVersion":2"#)) { error in
+            XCTAssertEqual(error as? DomainWorkspaceDocumentError, .futureSchema(2))
+        }
+        for value in ["1e40", "1.5", "9223372036854775808", "true"] {
+            XCTAssertThrowsError(try decode(#""schemaVersion":\#(value)"#), value)
+        }
+        // A metadata-only decoder can skip unknown numbers the context serializer rejects.
+        XCTAssertThrowsError(try decode(#""composeTabs":[{"id":"\#(tabID)","future":1e999}]"#))
+    }
+
+    func testLazyContextsRetainUnknownFieldsAndUseTheirOwnCanonicalDigests() throws {
+        let workspaceID = UUID()
+        let tabIDs = [UUID(), UUID()]
+        let tabs: [[String: Any]] = tabIDs.enumerated().map { index, id in
+            ["id": id.uuidString, "name": "Tab \(index)", "opaque": ["flag": true, "items": [index, 4]] as [String: Any]]
+        }
+        let input = try JSONSerialization.data(withJSONObject: ["id": workspaceID.uuidString, "composeTabs": tabs])
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(workspaceID).json")
+        let document = try DomainWorkspaceDocument.decode(documentBytes: input, fileURL: file)
+        XCTAssertEqual(document.metadata.contexts.map(\.identity.contextID), tabIDs)
+        for context in document.metadata.contexts.reversed() {
+            let index = try XCTUnwrap(tabIDs.firstIndex(of: context.identity.contextID))
+            let expected = try JSONSerialization.data(withJSONObject: tabs[index], options: [.sortedKeys])
+            XCTAssertEqual(try context.documentBytes, expected)
+            XCTAssertEqual(context.contentDigest, DomainContentDigest.sha256(expected))
+        }
+        let encoded = try JSONEncoder().encode(document)
+        XCTAssertEqual(try JSONDecoder().decode(DomainWorkspaceDocument.self, from: encoded), document)
+    }
+
     func testExternalEditPreservesDirtyPinnedTabAndDraftAcrossRestart() async throws {
         let fixture = try CatalogFixture()
         defer { fixture.remove() }
@@ -36,6 +75,183 @@ final class DomainWorkspaceMetadataPatchAndCatalogTests: XCTestCase {
         XCTAssertEqual(recovered?.document.documentBytes, local.documentBytes)
         XCTAssertEqual(recovered?.revisions, edit.workspace?.revisions)
         XCTAssertEqual(try Data(contentsOf: original.fileURL), external.documentBytes)
+    }
+
+    func testRenameChecksSanitizedSlashAndColonSibling() throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.remove() }
+        let original = try fixture.document(name: "Original")
+        let id = original.workspaceID
+        let folder = fixture.workspacesRoot.appendingPathComponent("Workspace-B_C:D-\(id)/AgentSessions")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        XCTAssertTrue(DomainWorkspaceStoragePath.permitsRename(id: id, name: "B/C:D", to: "Next", document: original.fileURL))
+        try Data().write(to: folder.appendingPathComponent("AgentSession-\(UUID()).json"))
+        XCTAssertFalse(DomainWorkspaceStoragePath.permitsRename(id: id, name: "B/C:D", to: "Next", document: original.fileURL))
+    }
+
+    func testRenameChecksRawHistoryEvenWhenSanitizedDirectoryIsRegistered() throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.remove() }
+        let files = FileManager.default
+        for (name, sanitized) in [("B/C", "B_C"), ("B//C", "B__C"), (" Edge ", "Edge")] {
+            let id = UUID()
+            let primary = fixture.workspacesRoot.appendingPathComponent("Workspace-\(sanitized)-\(id)")
+            let document = primary.appendingPathComponent("workspace.json")
+            let historicalName = name == "B//C" ? "B/C" : name
+            let raw = fixture.workspacesRoot.appendingPathComponent("Workspace-\(historicalName)-\(id)")
+            let own = primary.appendingPathComponent("Chats/ChatSession-\(UUID()).json")
+            try files.createDirectory(at: own.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: own)
+            let history = DomainWorkspaceStoragePath.SecondaryHistory(id: id, name: name, registered: primary)
+            XCTAssertFalse(try history.contains(folder: "Chats"))
+            XCTAssertTrue(DomainWorkspaceStoragePath.permitsRename(id: id, name: name, to: "Next", document: document))
+            for (folder, prefix) in [("AgentSessions", "AgentSession"), ("Chats", "ChatSession")] {
+                let other = raw.appendingPathComponent(folder)
+                try files.createDirectory(at: other, withIntermediateDirectories: true)
+                try Data().write(to: other.appendingPathComponent("index.json"))
+                XCTAssertTrue(DomainWorkspaceStoragePath.permitsRename(id: id, name: name, to: "Next", document: document))
+                let file = other.appendingPathComponent("\(prefix)-\(UUID()).json")
+                try Data().write(to: file)
+                XCTAssertFalse(DomainWorkspaceStoragePath.permitsRename(id: id, name: name, to: "Next", document: document))
+                try files.removeItem(at: file)
+            }
+        }
+    }
+
+    func testHistoryRejectsTraversalAndIntermediateLinksEvenWhenLeafIsAbsent() throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.remove() }
+        let original = try fixture.document(name: "Original")
+        let id = original.workspaceID
+        let link = fixture.workspacesRoot.appendingPathComponent("Workspace-Link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: fixture.root)
+        for name in ["B/../C", "B/./C", "B//../C", "B/\u{0}/C", "Link/Missing"] {
+            let history = DomainWorkspaceStoragePath.SecondaryHistory(id: id, name: name, registered: original.fileURL.deletingLastPathComponent())
+            XCTAssertThrowsError(try history.contains(folder: "Chats"))
+            XCTAssertThrowsError(try history.contains(folder: "AgentSessions", filename: "AgentSession-\(UUID()).json"))
+            XCTAssertFalse(DomainWorkspaceStoragePath.permitsRename(id: id, name: "Original", to: name, document: original.fileURL))
+        }
+    }
+
+    func testRenameCannotIntroduceConflictsForWritersHoldingTheOriginalName() async throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.remove() }
+        let authority = fixture.authority()
+        let original = try fixture.document(name: "A")
+        let id = original.workspaceID
+        let created = await authority.execute(.init(operationID: UUID(), origin: .standalone, command: .createWorkspace(original)))
+        XCTAssertEqual(created.disposition, .applied)
+        for (name, folder, prefix) in [("B", "AgentSessions", "AgentSession"), ("B/C", "Chats", "ChatSession")] {
+            let sibling = fixture.workspacesRoot.appendingPathComponent("Workspace-\(name)-\(id)/\(folder)")
+            try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
+            let file = sibling.appendingPathComponent("\(prefix)-\(UUID()).json")
+            let bytes = Data([1, 2, 3])
+            try bytes.write(to: file)
+            let patch = DomainWorkspaceMetadataPatch(name: .set(name))
+            let replacement = try original.patchingMetadata(patch)
+            for command in [DomainWorkspaceCommand.updateWorkspaceMetadata(workspaceID: id, patch: patch), .replaceWorkingDocument(replacement)] {
+                let result = await authority.execute(.init(operationID: UUID(), origin: .standalone, command: command))
+                XCTAssertEqual(result.diagnostic, "unresolved_session_history")
+                XCTAssertEqual(result.after, created.after)
+                XCTAssertEqual(result.workspace?.document.metadata.name, "A")
+                XCTAssertEqual(try Data(contentsOf: file), bytes)
+            }
+        }
+    }
+
+    func testCorrectingLegacyDotComponentChecksNestedHistoryBeforeRename() async throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.remove() }
+        let authority = fixture.authority()
+        let original = try fixture.document(name: "B/./C")
+        let id = original.workspaceID
+        let created = await authority.execute(.init(operationID: UUID(), origin: .standalone, command: .createWorkspace(original)))
+        XCTAssertEqual(created.disposition, .applied)
+        let patch = DomainWorkspaceMetadataPatch(name: .set("Fixed"))
+        let update = DomainWorkspaceCommand.updateWorkspaceMetadata(workspaceID: id, patch: patch)
+        let replacement = try original.patchingMetadata(patch)
+        let historical = fixture.workspacesRoot.appendingPathComponent("Workspace-B/C-\(id)")
+        for (folder, prefix) in [("AgentSessions", "AgentSession"), ("Chats", "ChatSession")] {
+            let directory = historical.appendingPathComponent(folder)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = directory.appendingPathComponent("\(prefix)-\(UUID()).json")
+            let bytes = Data("{}".utf8)
+            try bytes.write(to: file)
+            for command in [update, .replaceWorkingDocument(replacement)] {
+                let result = await authority.execute(.init(operationID: UUID(), origin: .standalone, command: command))
+                XCTAssertEqual(result.disposition, .conflict)
+                XCTAssertEqual(result.diagnostic, "unresolved_session_history")
+                XCTAssertEqual(result.after, created.after)
+                XCTAssertEqual(result.workspace?.document.metadata.name, "B/./C")
+                XCTAssertEqual(try Data(contentsOf: file), bytes)
+            }
+            try FileManager.default.removeItem(at: file)
+        }
+        let corrected = await authority.execute(.init(operationID: UUID(), origin: .standalone, command: update))
+        XCTAssertEqual(corrected.disposition, .applied)
+        XCTAssertEqual(corrected.workspace?.document.metadata.name, "Fixed")
+    }
+
+    func testUnsafeIncomingNameIsRefusedButExistingNameCanBeCorrected() async throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.remove() }
+        let authority = fixture.authority()
+        for (old, new, allowed) in [("A", "B/../C", false), ("B/../C", "Fixed", true), ("B//C", "D/E", true)] {
+            let original = try fixture.document(name: old)
+            let created = await authority.execute(.init(operationID: UUID(), origin: .standalone, command: .createWorkspace(original)))
+            XCTAssertEqual(created.disposition, .applied)
+            let result = await authority.execute(.init(
+                operationID: UUID(), origin: .standalone,
+                command: .updateWorkspaceMetadata(workspaceID: original.workspaceID, patch: .init(name: .set(new)))
+            ))
+            XCTAssertEqual(result.disposition, allowed ? .applied : .conflict)
+            XCTAssertEqual(result.workspace?.document.metadata.name, allowed ? new : old)
+        }
+    }
+
+    func testRenameCannotLoseSiblingSessionConflictButAllowsIndexOnlyFolders() async throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.remove() }
+        let authority = fixture.authority()
+        let original = try fixture.document(name: "A")
+        let id = original.workspaceID
+        let created = await authority.execute(.init(operationID: UUID(), origin: .standalone, command: .createWorkspace(original)))
+        XCTAssertEqual(created.disposition, .applied)
+        func rename(_ name: String) async -> DomainCommandOutcome {
+            await authority.execute(.init(
+                operationID: UUID(),
+                origin: .standalone,
+                command: .updateWorkspaceMetadata(workspaceID: id, patch: .init(name: .set(name)))
+            ))
+        }
+        let initial = await rename("B")
+        XCTAssertEqual(initial.disposition, .applied)
+        let sibling = fixture.workspacesRoot.appendingPathComponent(DomainWorkspaceStoragePath.directoryName(name: "B", id: id))
+        for (directory, prefix) in [("AgentSessions", "AgentSession"), ("Chats", "ChatSession")] {
+            let folder = sibling.appendingPathComponent(directory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data().write(to: folder.appendingPathComponent("\(prefix)Index.json"))
+            let file = folder.appendingPathComponent("\(prefix)-\(UUID()).json")
+            try Data("unresolved".utf8).write(to: file)
+            let refused = await rename("C")
+            XCTAssertEqual(refused.disposition, .conflict)
+            XCTAssertEqual(refused.diagnostic, "unresolved_session_history")
+            let stale = await authority.execute(.init(
+                operationID: UUID(), expectedWorkspaceRevision: created.after?.workingRevision, origin: .standalone,
+                command: .replaceWorkingDocument(original)
+            ))
+            XCTAssertEqual(stale.diagnostic, "workspace_revision_mismatch")
+            let fresh = await authority.execute(.init(
+                operationID: UUID(), expectedWorkspaceRevision: initial.after?.workingRevision, origin: .standalone,
+                command: .replaceWorkingDocument(original)
+            ))
+            XCTAssertEqual(fresh.diagnostic, "unresolved_session_history")
+            let current = await authority.canonicalWorkspaceSnapshot(id)
+            XCTAssertEqual(current?.document.metadata.name, "B")
+            try FileManager.default.removeItem(at: file)
+        }
+        let allowed = await rename("C")
+        XCTAssertEqual(allowed.disposition, .applied)
     }
 
     func testExternalRenameRechecksPreconditionsBeforeRetryingMetadataPatch() async throws {
@@ -420,6 +636,68 @@ final class DomainWorkspaceMetadataPatchAndCatalogTests: XCTestCase {
         let healed = await fixture.authority().fastCatalogSummarySnapshot()
         XCTAssertEqual(healed.entries.count, 125)
         XCTAssertEqual(healed.entries.first { $0.workspaceID == targetID }?.name, "Externally Renamed 042")
+    }
+
+    func testDomainWorkspaceStoreHeadlessMetadataHelpersAndRuntimeShutdownHooks() async throws {
+        let fixture = try CatalogFixture()
+        defer { fixture.remove() }
+
+        let runtime = MCPDomainRuntime(
+            configuration: DomainRuntimeConfiguration(
+                mode: .standalone,
+                profileIdentifier: "headless-metadata-hook-tests",
+                storageDirectory: fixture.root,
+                workspaceStorageDirectory: fixture.workspacesRoot,
+                eventDirectory: fixture.root.appendingPathComponent("Events", isDirectory: true),
+                temporaryDirectory: fixture.root.appendingPathComponent("Tmp", isDirectory: true)
+            )
+        )
+        try await runtime.start()
+
+        let doc = try fixture.document(name: "Headless Project", isSavedWorkspace: false)
+        let created = await runtime.workspaceStore.execute(
+            DomainWorkspaceCommandEnvelope(
+                operationID: UUID(),
+                origin: .standalone,
+                command: .createWorkspace(doc)
+            )
+        )
+        XCTAssertEqual(created.disposition, .applied)
+
+        let renamed = await runtime.workspaceStore.renameWorkspace(workspaceID: doc.workspaceID, newName: "Headless Renamed")
+        XCTAssertEqual(renamed.disposition, .applied)
+        let colored = await runtime.workspaceStore.setWorkspaceColor(workspaceID: doc.workspaceID, colorRawValue: "teal")
+        XCTAssertEqual(colored.disposition, .applied)
+        let saved = await runtime.workspaceStore.setWorkspaceLibraryMembership(workspaceID: doc.workspaceID, saved: true)
+        XCTAssertEqual(saved.disposition, .applied)
+        let hidden = await runtime.workspaceStore.setWorkspaceHiddenInMenus(workspaceID: doc.workspaceID, hidden: true)
+        XCTAssertEqual(hidden.disposition, .applied)
+        let touchedAt = Date(timeIntervalSince1970: 1_750_000_000)
+        let touched = await runtime.workspaceStore.touchWorkspaceLastUsed(workspaceID: doc.workspaceID, date: touchedAt)
+        XCTAssertEqual(touched.disposition, .applied)
+
+        let summary = await runtime.workspaceStore.catalogSummarySnapshot()
+        let entry = try XCTUnwrap(summary.entries.first { $0.workspaceID == doc.workspaceID })
+        XCTAssertEqual(entry.name, "Headless Renamed")
+        XCTAssertEqual(entry.color, "teal")
+        XCTAssertEqual(entry.isSavedWorkspace, true)
+        XCTAssertTrue(entry.isHiddenInMenus)
+        XCTAssertEqual(entry.lastUsed.timeIntervalSince1970, touchedAt.timeIntervalSince1970, accuracy: 1.0)
+
+        actor HookRecorder {
+            var events: [String] = []
+            func record(_ label: String) {
+                events.append(label)
+            }
+        }
+        let recorder = HookRecorder()
+        _ = runtime.registerShutdownHook { await recorder.record("active") }
+        let removedID = runtime.registerShutdownHook { await recorder.record("unregistered") }
+        runtime.unregisterShutdownHook(removedID)
+
+        _ = await runtime.shutdown()
+        let recorded = await recorder.events
+        XCTAssertEqual(recorded, ["active"])
     }
 }
 

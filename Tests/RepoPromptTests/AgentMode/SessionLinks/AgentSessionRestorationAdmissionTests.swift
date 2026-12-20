@@ -180,7 +180,9 @@ final class AgentSessionRestorationAdmissionTests: XCTestCase {
         let target = try XCTUnwrap(fixture.vm.sessions[XCTUnwrap(targetTab)])
         let sourceBinding = try XCTUnwrap(source.persistentSessionBindingIdentity)
         let targetBinding = try XCTUnwrap(target.persistentSessionBindingIdentity)
-        let registry = WindowStatesManager.makeForTesting(windowSessionFileURL: fixture.root.appendingPathComponent("windows.json"))
+        let windowManager = WindowStatesManager.makeForTesting(windowSessionFileURL: fixture.root.appendingPathComponent("windows.json"))
+        defer { withExtendedLifetime(windowManager) {} }
+        let registry = windowManager.sessionLinkHost
         fixture.vm.preparedSessionRuntimes = registry
         let intent = try XCTUnwrap(registry.beginRuntimeVisitIntent(sourceBinding.sessionID))
         let gate = TestReleaseFence(name: "rebind worktree release")
@@ -392,9 +394,7 @@ final class AgentSessionRestorationAdmissionTests: XCTestCase {
             fixture.vm.test_setSuppressesAgentSessionPersistence(false)
             let saves = session.saveRequestGeneration
             var events: [String] = []
-            let attachment = writer.scope.presentation.attach(session, sink: .init(
-                activityChanged: { _, _ in }, refresh: { _, _, _ in },
-                turnComplete: { _ in }, turnFailed: { _, _ in },
+            let attachment = writer.scope.presentation.attach(session, presenter: TestAgentSessionPresenter(
                 hydration: { observed, event in
                     XCTAssertTrue(observed === session)
                     XCTAssertFalse(session.hasLoadedPersistedState)
@@ -924,6 +924,60 @@ final class AgentSessionRestorationAdmissionTests: XCTestCase {
         XCTAssertFalse(reopened.prompt.currentComposeTabs.contains(where: { $0.id == tabID }))
     }
 
+    func testUnavailableHandoffArchivesWithCopiedChatAndPreservesIdentity() async throws {
+        let root = try makeRoot()
+        let tabID = UUID(), sessionID = UUID()
+        var workspace = makeWorkspace(root: root, tabID: tabID, sessionID: sessionID)
+        workspace.composeTabs[0].name = "Original (handoff)"
+        workspace.composeTabs.append(ComposeTabState(name: "Next"))
+        let fixture = try await makeUnavailableTabFixture(root: root, workspace: workspace)
+        let oracle = try XCTUnwrap(fixture.oracle)
+        _ = await oracle.startNewChatSession(tabID: tabID)
+        var chat = ChatSession(
+            workspaceID: workspace.id, composeTabID: tabID,
+            messages: [StoredMessage(isUser: false, rawText: "Copied answer")]
+        )
+        let file = try await ChatDataService().saveChatSession(chat, for: workspace)
+        let bytes = try Data(contentsOf: file)
+        chat.fileURL = file
+        oracle.sessions.append(chat.listStub())
+        let missing = await fixture.vm.ensureSessionReady(tabID: tabID)
+        let carrier = try XCTUnwrap(fixture.manager.composeTab(with: tabID))
+        XCTAssertNil(fixture.vm.captureUnavailableTabRemoval(for: missing))
+        let prepared = await fixture.vm.prepareUnavailableTabClose(for: missing)
+        let close = try XCTUnwrap(prepared)
+        let target = close.target
+        XCTAssertTrue(target.archiving)
+        oracle.storeDraftText(for: chat.id, "Unsaved")
+        let refused = await fixture.vm.removeUnavailableTab(target)
+        XCTAssertEqual(refused, .refused)
+        oracle.storeDraftText(for: chat.id, "")
+        let result = await fixture.vm.removeUnavailableTab(target, savedChatProof: close.chatProof)
+        XCTAssertEqual(result, .removed)
+        XCTAssertNil(fixture.vm.sessions[tabID])
+        XCTAssertEqual(fixture.prompt.activeComposeTabID, workspace.composeTabs[1].id)
+        let saved = try await persistCarrier(fixture)
+        XCTAssertFalse(saved.composeTabs.contains { $0.id == tabID })
+        XCTAssertEqual(saved.stashedTabs.map(\.tab), [carrier])
+        XCTAssertEqual(fixture.vm.filteredArchivedSessionTabs(saved.stashedTabs).map(\.tab.id), [tabID])
+        let stale = AgentSessionIndexEntry(
+            id: sessionID, tabID: tabID, name: carrier.name,
+            lastUserMessageAt: nil, savedAt: Date(), lastRunStateRaw: nil,
+            itemCount: 0, agentKindRaw: nil, agentModelRaw: nil, agentReasoningEffortRaw: nil,
+            autoEditEnabled: false, parentSessionID: nil, hasUnknownConversationContent: false,
+            isMCPOriginated: false, worktreeBindingSummaries: [], activeWorktreeMergeSummaries: []
+        )
+        let owner = AgentModeViewModel.SessionIndexOwner(workspaceID: workspace.id, activationEpoch: 1)
+        fixture.vm.test_installSessionIndexSnapshot([sessionID: stale], owner: owner, latestOwner: owner, activeWorkspace: saved)
+        XCTAssertEqual(fixture.vm.test_ownerValidatedSessionIndex[sessionID], stale)
+        XCTAssertEqual(fixture.vm.filteredArchivedSessionTabs(saved.stashedTabs).map(\.tab.id), [tabID])
+        let restored = await fixture.prompt.restoreStashedComposeTab(containingTabID: tabID)
+        XCTAssertEqual(restored?.activeAgentSessionID, sessionID)
+        XCTAssertEqual(restored?.activeChatSessionID, carrier.activeChatSessionID)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sessionFile(root: root, sessionID: sessionID).path))
+    }
+
     func testRemoveUnavailableTabWithEmptyChatPlaceholder() async throws {
         let root = try makeRoot()
         let tabID = UUID()
@@ -1184,7 +1238,9 @@ final class AgentSessionRestorationAdmissionTests: XCTestCase {
         let folder = root.appendingPathComponent("Chats")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let missing = await fixture.vm.ensureSessionReady(tabID: tabID)
-        let target = try XCTUnwrap(fixture.vm.captureUnavailableTabRemoval(for: missing))
+        let prepared = await fixture.vm.prepareUnavailableTabClose(for: missing)
+        let close = try XCTUnwrap(prepared)
+        XCTAssertFalse(close.target.archiving)
         let session = ChatSession(workspaceID: workspace.id, composeTabID: tabID)
         let bytes = try JSONEncoder().encode(session)
         let file = folder.appendingPathComponent("ChatSession-\(session.id.uuidString).json")
@@ -1197,7 +1253,7 @@ final class AgentSessionRestorationAdmissionTests: XCTestCase {
             } catch { XCTFail("Could not create competing Chat file: \(error)") }
         }
         defer { observation.cancel() }
-        let result = await fixture.vm.removeUnavailableTab(target)
+        let result = await fixture.vm.removeUnavailableTab(close.target, savedChatProof: close.chatProof)
         XCTAssertTrue(wrote)
         XCTAssertEqual(result, .refused)
         XCTAssertEqual(try Data(contentsOf: file), bytes)
@@ -1888,17 +1944,67 @@ final class AgentSessionRestorationAdmissionTests: XCTestCase {
             XCTAssertTrue(runtime.queue.begin(sessionID: failed.sessionID))
             let composition = try XCTUnwrap(runtime.composition)
             var entered = false
-            runtime.composition = .init(
-                workspace: composition.workspace, workspaceWithID: composition.workspaceWithID,
-                displayName: composition.displayName, isSuppressed: composition.isSuppressed,
-                bypassesSuppression: composition.bypassesSuppression,
-                isPreparedSavedHost: composition.isPreparedSavedHost, saveAdmission: composition.saveAdmission,
-                creationIsCurrent: { handle in
-                    entered = true
-                    return composition.creationIsCurrent(handle)
-                },
-                admitBinding: composition.admitBinding, isRestoringConfiguration: composition.isRestoringConfiguration
-            )
+            final class CreationProbeComposition: AgentSessionPersistenceComposition {
+                let base: any AgentSessionPersistenceComposition
+                let onCreationCheck: () -> Void
+
+                init(base: any AgentSessionPersistenceComposition, onCreationCheck: @escaping () -> Void) {
+                    self.base = base
+                    self.onCreationCheck = onCreationCheck
+                }
+
+                func workspace() -> (any AgentSessionWorkspaceTarget)? {
+                    base.workspace()
+                }
+
+                func workspaceWithID(_ id: UUID) -> (any AgentSessionWorkspaceTarget)? {
+                    base.workspaceWithID(id)
+                }
+
+                func displayName(_ tabID: UUID) -> String {
+                    base.displayName(tabID)
+                }
+
+                func isSuppressed() -> Bool {
+                    base.isSuppressed()
+                }
+
+                func bypassesSuppression() -> Bool {
+                    base.bypassesSuppression()
+                }
+
+                func isPreparedSavedHost() -> Bool {
+                    base.isPreparedSavedHost()
+                }
+
+                func saveAdmission(_ session: AgentTabSession) -> String? {
+                    base.saveAdmission(session)
+                }
+
+                func creationIsCurrent(_ handle: AgentSessionCreationHandle) -> Bool {
+                    onCreationCheck()
+                    return base.creationIsCurrent(handle)
+                }
+
+                func admitBinding(_ session: AgentTabSession) -> AgentSessionPersistenceRuntime.Admission? {
+                    base.admitBinding(session)
+                }
+
+                func isRestoringConfiguration() -> Bool {
+                    base.isRestoringConfiguration()
+                }
+
+                var canonicalStorage: AgentSessionPersistenceRuntime.CanonicalStorage? {
+                    get { base.canonicalStorage }
+                    set { base.canonicalStorage = newValue }
+                }
+
+                var canonicalDisplayName: ((any AgentSessionWorkspaceTarget, UUID) -> String?)? {
+                    get { base.canonicalDisplayName }
+                    set { base.canonicalDisplayName = newValue }
+                }
+            }
+            runtime.composition = CreationProbeComposition(base: composition) { entered = true }
             let beforeDirty = failed.session.isDirty
             let task = Task { @MainActor in await fixture.vm.retrySessionInitialSave(retry) }
             addTeardownBlock { @MainActor in
@@ -2918,5 +3024,172 @@ private actor RestorationInitialEffortJevClient: JevRoutingClientProtocol {
             )],
             usage: .init(inputTokens: 1, outputTokens: 1)
         )
+    }
+}
+
+final class LegacyWorkspaceSessionMigrationTests: XCTestCase {
+    @MainActor
+    func testMissingConversationRejectsWriterInAnotherScope() {
+        let store = AgentSessionRuntimeStore()
+        let local = store.makeScope()
+        let other = store.makeScope()
+        let workspace = UUID(), tab = UUID(), id = UUID()
+        func permitsRestore() -> Bool {
+            LegacyWorkspaceSessionMigration.permitsRestore(tabID: tab, sessionID: id, workspaceID: workspace, in: local)
+        }
+        XCTAssertTrue(permitsRestore())
+        let writer = other.makeSession(tabID: tab)
+        writer.installPersistentSessionBinding(.init(tabID: tab, sessionID: id, workspaceID: workspace))
+        other.installSession(writer)
+        XCTAssertFalse(permitsRestore())
+        other.removeSession(tabID: tab)
+        let reader = local.makeSession(tabID: tab)
+        reader.installPersistentSessionBinding(.init(tabID: tab, sessionID: id, workspaceID: workspace))
+        local.installSession(reader)
+        XCTAssertTrue(permitsRestore())
+        reader.isDirty = true
+        XCTAssertFalse(permitsRestore())
+    }
+
+    func testEveryNewSessionFileRequiresItsExactMissingBinding() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = UUID(), second = UUID()
+        let tabs = [ComposeTabState(name: "First", activeAgentSessionID: first), ComposeTabState(name: "Second", activeAgentSessionID: second)]
+        let origin = WorkspaceModel(
+            name: "Source", repoPaths: ["/project"], customStoragePath: root.appendingPathComponent("origin"),
+            ephemeralFlag: false, composeTabs: tabs
+        )
+        let target = WorkspaceModel(
+            name: "Target", repoPaths: origin.repoPaths, customStoragePath: root.appendingPathComponent("target"),
+            ephemeralFlag: false, composeTabs: tabs
+        )
+        let bindings = [tabs[0].id: first, tabs[1].id: second]
+        let source = LegacyWorkspaceSessionMigration.Source(workspace: origin, bindings: bindings)
+        let service = AgentSessionDataService()
+        for (tab, id) in bindings {
+            let session = AgentSession(id: id, workspaceID: origin.id, composeTabID: tab, name: "History")
+            _ = try await service.saveAgentSession(session, for: origin)
+        }
+        let prepared = try await service.prepareWorkspaceSessionRehome(from: origin, to: target)
+        let batch = try XCTUnwrap(prepared)
+        XCTAssertFalse(try LegacyWorkspaceSessionMigration.validate(batch, source: source, absent: [tabs[0].id: first]))
+        XCTAssertFalse(try LegacyWorkspaceSessionMigration.validate(batch, source: source, absent: [tabs[0].id: second, tabs[1].id: first]))
+        XCTAssertTrue(try LegacyWorkspaceSessionMigration.validate(batch, source: source, absent: bindings))
+        let existing = try XCTUnwrap(batch.copies.first { $0.destinationURL.lastPathComponent == "AgentSession-\(second).json" })
+        try FileManager.default.createDirectory(at: batch.destinationFolder, withIntermediateDirectories: true)
+        try existing.data.write(to: existing.destinationURL)
+        let retry = try await service.prepareWorkspaceSessionRehome(from: origin, to: target)
+        XCTAssertTrue(try LegacyWorkspaceSessionMigration.validate(XCTUnwrap(retry), source: source, absent: [tabs[0].id: first]))
+    }
+
+    func testMergedFolderRequiresEveryTabAndRetainsExactPayload() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("Workspaces")
+        let id = UUID()
+        let tab = ComposeTabState(name: "Source", activeAgentSessionID: id)
+        let extra = ComposeTabState(name: "Extra")
+        var origin = WorkspaceModel(name: "Old", repoPaths: ["/project"], ephemeralFlag: false, composeTabs: [tab, extra])
+        let folder = WorkspaceSessionSidecarMigration.workspaceDirectory(for: origin, root: root)
+        let sessions = folder.appendingPathComponent("AgentSessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        try JSONEncoder().encode(origin).write(to: folder.appendingPathComponent("workspace.json"))
+        var target = WorkspaceModel(
+            name: "New", repoPaths: origin.repoPaths, customStoragePath: root.appendingPathComponent("Destination"),
+            ephemeralFlag: false, composeTabs: [tab]
+        )
+        let question = AgentChatItem.user("Retained", sequenceIndex: 0)
+        let saved = AgentSession(
+            id: id, workspaceID: origin.id, composeTabID: tab.id, name: "Original",
+            transcript: AgentTranscriptIO.importLegacyItems([question]), autoEditEnabled: false
+        )
+        let bytes = try JSONEncoder().encode(saved)
+        let original = sessions.appendingPathComponent("AgentSession-\(id).json")
+        try bytes.write(to: original)
+        let backups = base.appendingPathComponent("workspace-cleanup-backups")
+        try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+        let intermediate = WorkspaceModel(name: "Temporary", repoPaths: origin.repoPaths)
+        func record(_ source: WorkspaceModel, _ destination: WorkspaceModel) throws {
+            func header(_ model: WorkspaceModel) -> [String: String] {
+                ["name": model.name, "id": model.id.uuidString]
+            }
+            let group: [String: Any] = ["canonicalBeforeMerge": header(destination), "duplicatesBeforeDelete": [header(source)]]
+            try JSONSerialization.data(withJSONObject: ["groups": [group]]).write(to: backups.appendingPathComponent("workspace-dedup-\(source.id).json"))
+        }
+        try record(origin, intermediate)
+        try record(intermediate, target)
+        let folders = try LegacyWorkspaceSessionMigration.folders(for: target.id, in: root)
+        func sources(_ eligible: Set<UUID>) -> [LegacyWorkspaceSessionMigration.Source] {
+            LegacyWorkspaceSessionMigration.sources(folders: folders, eligible: eligible, target: target, missing: [id])
+        }
+        XCTAssertTrue(sources([origin.id]).isEmpty)
+        target.stashedTabs = [StashedTab(tab: extra)]
+        XCTAssertTrue(sources([]).isEmpty)
+        let document = folder.appendingPathComponent("workspace.json")
+        let intact = try Data(contentsOf: document)
+        var corrupt = try XCTUnwrap(JSONSerialization.jsonObject(with: intact) as? [String: Any])
+        var rows = try XCTUnwrap(corrupt["composeTabs"] as? [Any])
+        rows[1] = 42
+        corrupt["composeTabs"] = rows
+        let malformed = try JSONSerialization.data(withJSONObject: corrupt)
+        XCTAssertTrue(try JSONDecoder().decode(WorkspaceModel.self, from: malformed).composeTabsDecodeWasLossy)
+        try malformed.write(to: document)
+        XCTAssertTrue(sources([origin.id]).isEmpty)
+        var ambiguous = origin
+        ambiguous.stashedTabs = [StashedTab(tab: extra)]
+        let duplicate = try JSONEncoder().encode(ambiguous)
+        XCTAssertTrue(try JSONDecoder().decode(WorkspaceModel.self, from: duplicate).discardedOverlappingStashDuringDecode)
+        try duplicate.write(to: document)
+        XCTAssertTrue(sources([origin.id]).isEmpty)
+        // A missing selection needs normalization, but does not remove a tab claim.
+        var noSelection = origin
+        noSelection.activeComposeTabID = nil
+        try JSONEncoder().encode(noSelection).write(to: document)
+        XCTAssertEqual(sources([origin.id]).first?.bindings, [tab.id: id])
+        try intact.write(to: document)
+        target.composeTabsDroppedDuringDecode = 1
+        XCTAssertTrue(sources([origin.id]).isEmpty)
+        target.composeTabsDroppedDuringDecode = 0
+        let source = try XCTUnwrap(sources([origin.id]).first)
+        XCTAssertEqual(source.bindings, [tab.id: id])
+        let destination = try XCTUnwrap(target.customStoragePath)
+        func stillMatches(_ current: WorkspaceModel) -> Bool {
+            LegacyWorkspaceSessionMigration.acceptsDestination(current, for: source, directory: destination, root: root)
+        }
+        XCTAssertTrue(stillMatches(target))
+        var moved = target
+        moved.customStoragePath = root.appendingPathComponent("Different")
+        XCTAssertFalse(stillMatches(moved))
+        moved = target
+        moved.repoPaths = ["/different"]
+        XCTAssertFalse(stillMatches(moved))
+        moved = target
+        moved.stashedTabs.append(StashedTab(tab: ComposeTabState(name: "Conflict", activeAgentSessionID: id)))
+        XCTAssertFalse(stillMatches(moved))
+        moved = target
+        moved.stashedTabs = []
+        XCTAssertFalse(stillMatches(moved))
+        // A second claimant is ambiguous even if its workspace document is missing.
+        let competing = try XCTUnwrap(folders[intermediate.id]).appendingPathComponent("AgentSessions")
+        try FileManager.default.createDirectory(at: competing, withIntermediateDirectories: true)
+        try bytes.write(to: competing.appendingPathComponent(original.lastPathComponent))
+        XCTAssertTrue(sources([origin.id, intermediate.id]).isEmpty)
+        XCTAssertTrue(sources([origin.id]).isEmpty)
+        try record(target, origin)
+        XCTAssertTrue(try LegacyWorkspaceSessionMigration.folders(for: target.id, in: root).isEmpty)
+        origin.customStoragePath = folder
+        let service = AgentSessionDataService()
+        let prepared = try await service.prepareWorkspaceSessionRehome(from: origin, to: target)
+        let batch = try XCTUnwrap(prepared)
+        XCTAssertTrue(try LegacyWorkspaceSessionMigration.validate(batch, source: source, absent: [tab.id: id]))
+        try await service.commitWorkspaceSessionRehome(batch)
+        let loaded = try await service.readSavedConversation(id: id, for: target)
+        let restored = try XCTUnwrap(loaded)
+        XCTAssertEqual(restored.workspaceID, target.id)
+        XCTAssertEqual(restored.composeTabID, tab.id)
+        XCTAssertEqual(restored.transcript?.turns.first?.request?.id, question.id)
+        XCTAssertEqual(try Data(contentsOf: original), bytes)
+        XCTAssertThrowsError(try WorkspaceSessionSidecarMigration.validatePreparedCopies(batch.copies))
     }
 }

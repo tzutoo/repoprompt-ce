@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptAgentRuntime
 import RepoPromptDomainRuntime
 
 /// Runs the canonical part of an existing provisional Agent admission rollback.
@@ -48,7 +49,7 @@ enum WorkspaceAgentAdmissionRecovery {
 
     static func recover<Removal>(
         identity: AgentProvisionalAdmissionIdentity,
-        mutation: WorkspaceAgentAdmissionDocument.RecoveryMutation,
+        mutation: AgentProvisionalAdmissionClaim.RecoveryMutation,
         store: DomainWorkspaceStore,
         origin: DomainCommandOrigin,
         preservePendingWorkingChanges: Bool = false,

@@ -15,7 +15,7 @@ import RepoPromptDomainRuntime
 import RepoPromptShared
 
 #if DEBUG
-    private var unixSocketMCPTransportDebugLoggingEnabled = ProcessInfo.processInfo.environment["REPOPROMPT_MCP_DEBUG"] == "1"
+    private let unixSocketMCPTransportDebugLoggingEnabled = ProcessInfo.processInfo.environment["REPOPROMPT_MCP_DEBUG"] == "1"
     private func unixSocketMCPTransportDebugLog(_ message: @autoclosure () -> String) {
         guard unixSocketMCPTransportDebugLoggingEnabled else { return }
         print("[UnixSocketMCPTransport] \(message())")
@@ -507,7 +507,7 @@ public actor UnixSocketMCPTransport: Transport {
     private var firstCloseSnapshot: MCPTransportCloseSnapshot?
 
     /// Event-driven read source (replaces poll loop)
-    private let readQueue = DispatchQueue(label: "com.repoprompt.mcp.unix.read", qos: .userInitiated)
+    private let readQueue = DispatchSerialQueue(label: "com.repoprompt.mcp.unix.read", qos: .userInitiated)
 
     private var nextReadSourceToken: UInt64 = 0
 
@@ -1761,7 +1761,9 @@ public actor UnixSocketMCPTransport: Transport {
         let newReader = NewlineDelimitedSocketReader(
             fd: fd,
             queue: readQueue,
-            logger: log,
+            onReadError: { err in
+                log.error("NewlineDelimitedSocketReader read error: \(err)")
+            },
             onFrame: { [weak self] frame in
                 guard let self else { return }
                 let ingressValidation = MCPExplicitNullRequestIDIngressValidation.validate(frame)

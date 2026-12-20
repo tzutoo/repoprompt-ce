@@ -1,4 +1,3 @@
-import AppKit
 import Combine
 import Foundation
 import RepoPromptACPProviders
@@ -363,7 +362,12 @@ extension AgentSessionLinkRuntimeBridge {
                     workspaceID: destination.workspaceID
                 )
             }
-        } catch { return .refused(request.modelID == nil ? .roleUnavailable : .modelUnavailable) }
+        } catch {
+            if request.modelID != nil, let admission = error as? AgentModelCatalogRuntime.AdmissionError {
+                AgentSessionLaneModelRefusalDiagnostic.record(stage: .initialResolution, reason: .admission(admission))
+            }
+            return .refused(request.modelID == nil ? .roleUnavailable : .modelUnavailable)
+        }
         guard await laneCreationCallerIsCurrent(observerEndpoint, basis: callerBasis) else { return .refused(.denied) }
         // Admission is creator-scoped and counts active lanes plus pending allocations. The final
         // authorization must be inside the stability fence: it can suspend while a competing
@@ -441,8 +445,14 @@ extension AgentSessionLinkRuntimeBridge {
             if let modelID = request.modelID {
                 guard try AgentSessionLanePolicy.resolveModel(
                     modelID, availability: host.agentSessionLinkModelAvailability(windowID: destinationWindowID)
-                ) == selection else { return .refused(.modelUnavailable) }
+                ) == selection else {
+                    AgentSessionLaneModelRefusalDiagnostic.record(stage: .preAllocationRevalidation, reason: .selectionChanged)
+                    return .refused(.modelUnavailable)
+                }
             }
+        } catch let error as AgentModelCatalogRuntime.AdmissionError {
+            AgentSessionLaneModelRefusalDiagnostic.record(stage: .preAllocationRevalidation, reason: .admission(error))
+            return .refused(.modelUnavailable)
         } catch { return .refused(.modelUnavailable) }
         let workflow = request.workflowReference?.resolved()
         if request.workflowReference != nil, workflow == nil { return .refused(.workflowUnavailable) }
@@ -484,6 +494,7 @@ extension AgentSessionLinkRuntimeBridge {
                 )
                 receipt.laneQuotaWaived = laneQuotaWaived
                 receipt.workspaceName = workspaceName
+                receipt.targetWorkspaceID = retained.identity.workspaceID
             } else {
                 receipt = .refused(reason)
             }
@@ -537,6 +548,7 @@ extension AgentSessionLinkRuntimeBridge {
             value.firstTaskReason = firstTaskReason
             value.laneQuotaWaived = laneQuotaWaived
             value.workspaceName = workspaceName
+            value.targetWorkspaceID = workspaceID
             return value
         }
         guard saved else { return await receipt(false, .saveFailed) }

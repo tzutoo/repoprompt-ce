@@ -10,19 +10,23 @@ package enum AgentProviderHandover {
     /// Codex counts Unicode scalars in all text input items, not UTF-8 bytes.
     package static let codexMaximumInputScalars = 1_048_576
 
-    package static func codexCarrierAllowance(composedInput: String, parkedNote: String?) -> Int {
+    package static func codexCarrierAllowance(composedInput: String, parkedNote: String?, pendingOverseerMessageScalars: Int = 0) -> Int {
+        let boundedMessage = min(max(0, pendingOverseerMessageScalars), AgentSessionLinkPrompts.maximumOverseerMessageRenderedBytes)
+        let messageCost = boundedMessage > 0 ? boundedMessage + 2 : 0
         let note = parkedNote.map { $0.unicodeScalars.count + "\n\n".unicodeScalars.count } ?? 0
         let link = AgentSessionLinkPromptBudgets.maximumRenderedBytes
             + AgentSessionLinkPromptBudgets.maximumLocalInputDeltaBytes
             + AgentSessionLinkMessageEnvelope.escaped(AgentSessionLinkPromptBudgets.localInputGuidance).utf8.count + 1
-        let late = link + "\n\n".count + AgentSessionLinkPromptBudgets.oracleAwarenessMaximumTextScalars + "\n\n".count
+        let late = link + messageCost + "\n\n".count + AgentSessionLinkPromptBudgets.oracleAwarenessMaximumTextScalars + "\n\n".count
         return codexMaximumInputScalars - composedInput.unicodeScalars.count - "\n\n".count - note - late
     }
 
     package static let antigravityMaximumPromptBytes = AgentToolDiffLimits.antigravityMaximumPromptTextBytes
     package static let antigravityBudgetRefusalMessage = "Too long to send with the handover."
 
-    package static func antigravityCarrierAllowance(composedInput: String, instructions: [String]) -> Int {
+    package static func antigravityCarrierAllowance(composedInput: String, instructions: [String], pendingOverseerMessageBytes: Int = 0) -> Int {
+        let boundedMessage = min(max(0, pendingOverseerMessageBytes), AgentSessionLinkPrompts.maximumOverseerMessageRenderedBytes)
+        let messageCost = boundedMessage > 0 ? boundedMessage + 2 : 0
         // The final instruction slot is the current oversight supplement. Reserve its maximum
         // instead because the ACP runner builds the actual supplement just before dispatch.
         let prefixBytes = instructions.dropLast().reduce(0) { $0 + $1.utf8.count + "\n\n".utf8.count }
@@ -31,7 +35,7 @@ package enum AgentProviderHandover {
             + AgentSessionLinkMessageEnvelope.escaped(AgentSessionLinkPromptBudgets.localInputGuidance).utf8.count + 1
         let separatorBytes = "\n\n".utf8.count
         // The Oracle status uses only ASCII, so its scalar ceiling is also its byte ceiling.
-        let lateBytes = linkBytes + separatorBytes + AgentSessionLinkPromptBudgets.oracleAwarenessMaximumTextScalars + separatorBytes
+        let lateBytes = linkBytes + messageCost + separatorBytes + AgentSessionLinkPromptBudgets.oracleAwarenessMaximumTextScalars + separatorBytes
         return antigravityMaximumPromptBytes - composedInput.utf8.count - separatorBytes - prefixBytes - lateBytes
     }
 
@@ -270,7 +274,7 @@ package enum AgentProviderHandover {
 
     package static func isZeroEffectfulToolControlTurn(_ turn: AgentTranscriptTurn) -> Bool {
         guard isSettled(turn), let request = turn.request,
-              request.userInputOrigin == nil, request.crossSessionAttribution == nil,
+              request.userInputOrigin == nil, !request.hasNonLocalProvenance,
               let limitText = request.text.components(separatedBy: "at most about ").last?
               .components(separatedBy: " words.").first,
               let limit = Int(limitText), summaryRequest(wordLimit: limit) == request.text,
@@ -279,7 +283,10 @@ package enum AgentProviderHandover {
               turn.retentionTier == .full,
               turn.summary?.toolCount ?? 0 == 0,
               turn.responseSpans.allSatisfy({ ($0.collapsedSummary?.hiddenToolCardCount ?? 0) == 0 }),
-              !turn.allActivities.contains(where: { $0.toolExecution != nil || $0.itemKind == .toolCall || $0.itemKind == .toolResult })
+              !turn.allActivities.contains(where: {
+                  $0.toolExecution != nil || $0.itemKind == .toolCall || $0.itemKind == .toolResult
+                      || ($0.itemKind == .user && $0.hasNonLocalProvenance)
+              })
         else { return false }
         return true
     }
@@ -292,7 +299,7 @@ package enum AgentProviderHandover {
     private static func projectTurn(_ turn: AgentTranscriptTurn, index: Int) throws -> Turn {
         var elements: [String] = []
         if let request = turn.request {
-            try elements.append(userMessage(request.text, origin: request.userInputOrigin, attribution: request.crossSessionAttribution))
+            try elements.append(userMessage(request.text, origin: request.userInputOrigin, attribution: request.crossSessionAttribution, external: request.externalInputMetadata))
         }
         let activities = turn.allActivities
         let compacted = turn.retentionTier != .full
@@ -319,7 +326,7 @@ package enum AgentProviderHandover {
             case .thinking:
                 continue
             case .user:
-                try ordered.append((activity.sequenceIndex, userMessage(activity.text, origin: activity.userInputOrigin, attribution: activity.crossSessionAttribution)))
+                try ordered.append((activity.sequenceIndex, userMessage(activity.text, origin: activity.userInputOrigin, attribution: activity.crossSessionAttribution, external: activity.externalInputMetadata)))
             case .assistant, .assistantInline:
                 if compacted, activity.id == turn.conclusionActivityID || representedTexts.contains(activity.text) { continue }
                 ordered.append((activity.sequenceIndex, "<message role=\"assistant\">\(escaped(activity.text))</message>"))
@@ -348,7 +355,11 @@ package enum AgentProviderHandover {
         return Turn(index: index, settled: isSettled(turn), elements: elements, hasTools: hasTools, hasImages: images)
     }
 
-    private static func userMessage(_ text: String, origin: AgentUserInputOrigin?, attribution: AgentCrossSessionAttribution?) throws -> String {
+    private static func userMessage(_ text: String, origin: AgentUserInputOrigin?, attribution: AgentCrossSessionAttribution?, external: AgentExternalInputMetadata?) throws -> String {
+        if let external {
+            let context = external.context.map { "<context>\(escaped($0))</context>" } ?? ""
+            return "<message role=\"user\" from=\"external_client\">\(context)\(escaped(text))</message>"
+        }
         let from = if let attribution {
             " from=\"session:\(attribution.sourceSessionID.uuidString)\""
         } else if origin == .localComposer {

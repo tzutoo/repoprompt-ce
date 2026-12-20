@@ -1,4 +1,3 @@
-import Combine
 import CoreServices
 import Dispatch
 import Foundation
@@ -34,14 +33,23 @@ extension WorkspaceFileContextStore {
     /// It can then assemble a multi-root lease without another host pruning this root underneath it.
     package func loadOrJoinAndRetainPrimaryRoot(
         path: String,
-        fileSystemSettings: FileSystemSettingsSnapshot
+        fileSystemSettings: FileSystemSettingsSnapshot,
+        restorePresentation: Bool = false
     ) async throws -> (root: WorkspaceRootRecord, retention: RootRetention) {
         try await loadOrJoinPrimaryRoot(
             path: path,
             fileSystemSettings: fileSystemSettings,
             cancelUnderlyingLoadOnCallerCancellation: false
         ) { root in
-            try (root, retainRoots(ids: [root.id]))
+            let retention = try retainRoots(ids: [root.id])
+            if restorePresentation {
+                // Runtime roots remain visible to headless readers after the last GUI presentation leaves.
+                for lifetime in rootRetentions[retention.id] ?? [] {
+                    rootPresentations[lifetime, default: .init()].runtimePresentationRetentions.insert(retention.id)
+                }
+                deliverRootPresentation(root)
+            }
+            return (root, retention)
         }
     }
 
@@ -55,10 +63,7 @@ extension WorkspaceFileContextStore {
             throw WorkspaceFileContextStoreError.catalogMaterializationFailed("Invalid configured workspace root path.")
         }
         let standardizedPath = (canonicalPath as NSString).standardizingPath
-        try Task.checkCancellation()
-        try await waitForRootUnloadIfNeeded(standardizedPath: standardizedPath)
-        try Task.checkCancellation()
-        try await waitForPendingSeededRootVisibilityIfNeeded(
+        try await waitForRootLoadAdmission(
             standardizedPath: standardizedPath,
             bypassToken: nil
         )
@@ -254,10 +259,7 @@ extension WorkspaceFileContextStore {
             let rootLoadRouteStartMS = restorePerfRecorder.timestampMSIfEnabled()
             let rootLoadName = URL(fileURLWithPath: standardizedPath).lastPathComponent
         #endif
-        try Task.checkCancellation()
-        try await waitForRootUnloadIfNeeded(standardizedPath: standardizedPath)
-        try Task.checkCancellation()
-        try await waitForPendingSeededRootVisibilityIfNeeded(
+        try await waitForRootLoadAdmission(
             standardizedPath: standardizedPath,
             bypassToken: sessionWorktreeReservationToken
         )
@@ -438,7 +440,7 @@ extension WorkspaceFileContextStore {
         _ handoff: RootPresentationHandoff,
         attached: Bool,
         detachIfUnowned: Bool,
-        viewportID: Int? = nil
+        viewportID: DomainWorkspaceViewportID? = nil
     ) async {
         let lifetime = RetainedRootLifetime(rootID: handoff.root.id, lifetimeID: handoff.lifetimeID)
         guard rootStatesByID[lifetime.rootID]?.lifetimeID == lifetime.lifetimeID,
@@ -523,6 +525,11 @@ extension WorkspaceFileContextStore {
                 // can clean up its exact receipt. The presentation is attached only for live callers.
             } else {
                 try Task.checkCancellation()
+            }
+            // Cleanup can remove a completed flight before its callers resume. The
+            // committed lifetime must still be live even when the flight is gone.
+            guard finalizedRootLoad(flight.completion)?.rootID == root.id else {
+                throw WorkspaceFileContextStoreError.rootNotLoaded(root.id)
             }
             let result = try onLoaded(root)
             if !cancelUnderlyingLoadOnCallerCancellation {
@@ -950,13 +957,15 @@ extension WorkspaceFileContextStore {
         }
     }
 
-    func waitForPendingSeededRootVisibilityIfNeeded(
+    func waitForRootLoadAdmission(
         standardizedPath: String,
         bypassToken: WorkspaceSessionWorktreeOwnershipToken?
     ) async throws {
-        while let pendingID = pendingSeededRootIDsByStandardizedPath[standardizedPath],
-              let pending = pendingSeededRootsByID[pendingID]
-        {
+        while true {
+            // Either wait can resume after another unload has started.
+            try await waitForRootUnloadIfNeeded(standardizedPath: standardizedPath)
+            guard let pendingID = pendingSeededRootIDsByStandardizedPath[standardizedPath],
+                  let pending = pendingSeededRootsByID[pendingID] else { return }
             if pending.token == bypassToken {
                 throw WorkspaceSessionWorktreeOwnershipError.staleUpdate
             }
@@ -1049,6 +1058,7 @@ extension WorkspaceFileContextStore {
         guard let lifetimes = rootRetentions.removeValue(forKey: token.id) else { return }
         var ready: [UUID] = []
         for lifetime in lifetimes {
+            rootPresentations[lifetime]?.runtimePresentationRetentions.remove(token.id)
             let remaining = (rootRetentionCounts[lifetime] ?? 1) - 1
             if remaining > 0 {
                 rootRetentionCounts[lifetime] = remaining
@@ -1082,8 +1092,18 @@ extension WorkspaceFileContextStore {
     }
 
     /// Ordinary presentation loss leaves only exact retained lifetimes loaded.
-    package func detachRootPresentations(ids rootIDs: [UUID], viewportID: Int? = nil) async {
-        if let viewportID {
+    package func detachRootPresentations(
+        ids rootIDs: [UUID],
+        viewportID: DomainWorkspaceViewportID? = nil,
+        clearAllViewports: Bool = false
+    ) async {
+        if clearAllViewports {
+            for rootID in rootIDs {
+                guard let state = rootStatesByID[rootID] else { continue }
+                let lifetime = RetainedRootLifetime(rootID: rootID, lifetimeID: state.lifetimeID)
+                rootPresentations[lifetime]?.attachedViewports.removeAll()
+            }
+        } else if let viewportID {
             for rootID in rootIDs {
                 guard let state = rootStatesByID[rootID] else { continue }
                 let lifetime = RetainedRootLifetime(rootID: rootID, lifetimeID: state.lifetimeID)
@@ -1093,7 +1113,7 @@ extension WorkspaceFileContextStore {
         await unloadRoots(ids: rootIDs, preservingRetainedLifetimes: true)
     }
 
-    package func detachAllRootPresentations(viewportID: Int) async {
+    package func detachAllRootPresentations(viewportID: DomainWorkspaceViewportID) async {
         let ids = rootPresentations.compactMap { lifetime, presentation in
             presentation.attachedViewports.contains(viewportID) ? lifetime.rootID : nil
         }
@@ -1123,7 +1143,7 @@ extension WorkspaceFileContextStore {
             guard seenRootIDs.insert(rootID).inserted else { return false }
             guard let state = rootStatesByID[rootID] else { return true }
             let lifetime = RetainedRootLifetime(rootID: rootID, lifetimeID: state.lifetimeID)
-            if preservingRetainedLifetimes, let presentation = rootPresentations[lifetime], !presentation.attachedViewports.isEmpty {
+            if preservingRetainedLifetimes, let presentation = rootPresentations[lifetime], presentation.isPresented {
                 // A peer still displays this root. Marking it detached here would hide it from that peer's searches.
                 return false
             }
@@ -1198,7 +1218,7 @@ extension WorkspaceFileContextStore {
             if let state = rootStatesByID[rootID] {
                 let watcherKey = WatcherInfrastructureKey(rootID: rootID, lifetimeID: state.lifetimeID)
                 state.service.fseventRecoverySignal.clear()
-                watcherPublisherAttachmentsByKey.removeValue(forKey: watcherKey)?.cancellable.cancel()
+                watcherPublisherAttachmentsByKey.removeValue(forKey: watcherKey)?.cancel()
                 watcherInfrastructureFlightsByKey.removeValue(forKey: watcherKey)?.task.cancel()
             }
             publisherIngressCoordinator.closePublisherIngress(rootID: rootID)
@@ -1206,6 +1226,16 @@ extension WorkspaceFileContextStore {
                 sessionRootLifetimeClock.advance()
             }
             guard let state = rootStatesByID.removeValue(forKey: rootID) else { continue }
+            // Close admission before teardown suspends. The load task can have
+            // delivered its result while its independent cleanup is still pending.
+            let path = state.root.standardizedFullPath
+            unloadingRootPaths.insert(path)
+            if let flight = rootLoadFlightsByPath[path],
+               let identity = flight.completion.identity(),
+               identity.rootID == rootID, identity.lifetimeID == state.lifetimeID
+            {
+                removeRootLoadFlight(standardizedPath: path, expectedFlightID: flight.id)
+            }
             rootLifetimeTokensByID.removeValue(forKey: rootID)?.revoke()
             #if DEBUG
                 automaticReusableSnapshotAdmissionResultsByRootIDForTesting.removeValue(forKey: rootID)
@@ -1300,9 +1330,6 @@ extension WorkspaceFileContextStore {
         #endif
 
         let unloadingPaths = statesToUnload.map(\.state.root.standardizedFullPath)
-        for path in unloadingPaths {
-            unloadingRootPaths.insert(path)
-        }
         #if DEBUG
             if let rootUnloadDidDetachHandler {
                 await rootUnloadDidDetachHandler(unloadingPaths)
@@ -1312,8 +1339,12 @@ extension WorkspaceFileContextStore {
         let removedRootIDSet = Set(statesToUnload.map(\.rootID))
         rootLoadOrder.removeAll { removedRootIDSet.contains($0) }
         for entry in statesToUnload {
-            rootIDsByStandardizedPath.removeValue(forKey: entry.state.root.standardizedFullPath)
-            rootLoadConfigurationsByPath.removeValue(forKey: entry.state.root.standardizedFullPath)
+            let path = entry.state.root.standardizedFullPath
+            guard rootIDsByStandardizedPath[path] == entry.rootID else { continue }
+            rootIDsByStandardizedPath.removeValue(forKey: path)
+            if rootLoadFlightsByPath[path] == nil {
+                rootLoadConfigurationsByPath.removeValue(forKey: path)
+            }
         }
         for entry in statesToUnload {
             publishSearchCatalogChangeEvent(WorkspaceSearchCatalogChangeEvent(

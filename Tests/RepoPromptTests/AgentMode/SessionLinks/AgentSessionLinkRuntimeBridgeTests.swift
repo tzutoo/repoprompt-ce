@@ -6,9 +6,11 @@ import RepoPromptACPProviders
 import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 import RepoPromptDesignSystem
+import RepoPromptMCPToolOutput
 @_spi(TestSupport) @testable import RepoPromptApp
 import RepoPromptDomainRuntime
 @testable import RepoPromptPersistence
+import RepoPromptSecureStorage
 import RepoPromptSettingsCore
 import XCTest
 
@@ -386,9 +388,9 @@ final class AgentSessionLinkRuntimeBridgeTests: XCTestCase {
             laneProvenance.contains { $0.key.sessionID == sessionID && $0.value == creatorSessionID }
         }
 
-        func agentSessionLinkBindingCount(sessionID: UUID) -> Int {
-            candidates.count(where: { $0.sessionID == sessionID })
-                + hiddenBindingsBySessionID[sessionID, default: 0]
+        func agentSessionLinkRetirementBindingIsUnique(endpoint: DomainAgentSessionLinkEndpointIdentity) -> Bool {
+            candidates.count(where: { $0.sessionID == endpoint.sessionID })
+                + hiddenBindingsBySessionID[endpoint.sessionID, default: 0] == 1
         }
 
         func agentSessionLinkClaimLaneRetirement(endpoint: DomainAgentSessionLinkEndpointIdentity) -> UUID? {
@@ -397,12 +399,12 @@ final class AgentSessionLinkRuntimeBridgeTests: XCTestCase {
 
         func agentSessionLinkReleaseLaneRetirement(endpoint: DomainAgentSessionLinkEndpointIdentity, claimID: UUID) {}
 
-        func agentSessionLinkHasActiveChildSessions(parentSessionID: UUID) -> Bool {
-            activeChildSessionIDsByParent[parentSessionID]?.isEmpty == false
+        func agentSessionLinkHasBlockingLiveLaneDescendants(endpoint: DomainAgentSessionLinkEndpointIdentity) -> Bool {
+            activeChildSessionIDsByParent[endpoint.sessionID]?.isEmpty == false
         }
 
-        func agentSessionLinkHasPersistedActiveChildSessions(parentSessionID: UUID) async -> Bool {
-            persistedActiveChildSessionIDsByParent[parentSessionID]?.isEmpty == false
+        func agentSessionLinkHasBlockingPersistedLaneDescendants(endpoint: DomainAgentSessionLinkEndpointIdentity) async -> Bool {
+            persistedActiveChildSessionIDsByParent[endpoint.sessionID]?.isEmpty == false
         }
 
         var snapshotOverrides: [UUID: DomainAgentSessionObservationSnapshot] = [:]
@@ -545,17 +547,21 @@ final class AgentSessionLinkRuntimeBridgeTests: XCTestCase {
             return true
         }
 
-        func agentSessionLinkAutoWakeTargetSessionIDs(
+        func agentSessionLinkAutoWakeSelection(
             for candidate: AgentSessionLinkEndpointCandidate
-        ) -> Set<UUID> {
-            autoWakeTargetsByEndpoint[candidate.domainEndpoint] ?? []
+        ) -> AgentSessionLinkAutoWakeSelection {
+            AgentSessionLinkAutoWakeSelection(
+                enabled: false,
+                targetSessionIDs: autoWakeTargetsByEndpoint[candidate.domainEndpoint] ?? []
+            )
         }
 
-        func agentSessionLinkSetAutoWakeTargetSessionIDs(
-            _ targetSessionIDs: Set<UUID>,
+        func agentSessionLinkSetWakePolicy(
+            _ change: AgentSessionLinkExecutionRuntime.WakePolicyChange,
             for endpoint: DomainAgentSessionLinkEndpointIdentity
         ) -> Bool {
-            guard candidates.contains(where: { $0.domainEndpoint == endpoint }) else { return false }
+            guard case let .selectedTargets(targetSessionIDs) = change,
+                  candidates.contains(where: { $0.domainEndpoint == endpoint }) else { return false }
             autoWakeTargetsByEndpoint[endpoint] = targetSessionIDs
             return true
         }
@@ -1330,7 +1336,7 @@ final class AgentSessionLinkRuntimeBridgeTests: XCTestCase {
             turnID: "turn",
             itemID: "fresh"
         )
-        session.pendingApproval = permission
+        session.enqueuePendingApproval(permission)
         // Let queued main-thread observation work settle. A linked session must leave a new
         // provider permission pending until an explicit one-time response.
         await withCheckedContinuation { continuation in
@@ -1595,7 +1601,7 @@ final class AgentSessionLinkRuntimeBridgeTests: XCTestCase {
             turnID: "turn",
             itemID: "pending-before-enable"
         )
-        session.pendingApproval = approval
+        session.enqueuePendingApproval(approval)
         let readTarget = try await authorizedTarget(
             bridge,
             operation: .monitorPoll,
@@ -1657,7 +1663,31 @@ final class AgentSessionLinkRuntimeBridgeTests: XCTestCase {
             turnID: "turn",
             itemID: "revoked-mid-call"
         )
-        session.pendingApproval = later
+        session.enqueuePendingApproval(later)
+        let queued = AgentApprovalRequest(
+            requestID: .codex(.fixture(.int(203))),
+            method: "item/commandExecution/requestApproval",
+            kind: .commandExecution,
+            threadID: "thread",
+            turnID: "turn",
+            itemID: "queued-behind-head"
+        )
+        session.enqueuePendingApproval(queued)
+        let queuedResponse = try await bridge.respondToInteraction(
+            target: sendTarget,
+            request: interactionRequest(queued.id, ["response": .string("accept")])
+        )
+        XCTAssertEqual(
+            queuedResponse,
+            .responded(.submitted(kind: .approval, decision: "accept")),
+            "an exact queued approval remains answerable while the FIFO head stays visible"
+        )
+        try await AsyncTestWait.waitUntil("queued provider response") {
+            await MainActor.run { controller.recorder.events.count == 2 }
+        }
+        XCTAssertEqual(controller.recorder.events, ["201:accept", "203:accept"])
+        XCTAssertEqual(session.pendingApproval, later, "the non-head response must not consume the visible head")
+        XCTAssertEqual(session.pendingApprovals, [later])
         let replacementTarget = makeCandidate(
             windowID: target.windowID,
             sessionID: target.sessionID,
@@ -1672,7 +1702,7 @@ final class AgentSessionLinkRuntimeBridgeTests: XCTestCase {
             request: interactionRequest(later.id, ["response": .string("accept")])
         )
         XCTAssertEqual(turnedOver, .responded(.unavailable), "the final fence rejects endpoint turnover")
-        XCTAssertEqual(controller.recorder.events, ["201:accept"])
+        XCTAssertEqual(controller.recorder.events, ["201:accept", "203:accept"])
         XCTAssertEqual(session.pendingApproval, later)
         host.candidates = [observer, target]
         // Revocation landing at the final fence applies nothing and leaves the prompt manual.
@@ -1688,7 +1718,7 @@ final class AgentSessionLinkRuntimeBridgeTests: XCTestCase {
             request: interactionRequest(later.id, ["response": .string("accept")])
         )
         XCTAssertEqual(revoked, .responded(.unavailable))
-        XCTAssertEqual(controller.recorder.events, ["201:accept"])
+        XCTAssertEqual(controller.recorder.events, ["201:accept", "203:accept"])
         XCTAssertEqual(session.pendingApproval, later)
         let afterStop = await bridge.authorizeTarget(
             operation: .monitorRespond,
@@ -1751,7 +1781,7 @@ final class AgentSessionLinkRuntimeBridgeTests: XCTestCase {
         }
 
         let restricted = acpApproval("no-once", oneTimeAllowAvailable: false)
-        session.pendingApproval = restricted
+        session.enqueuePendingApproval(restricted)
         let readTarget = try await authorizedTarget(bridge, operation: .monitorPoll, observer: observer, target: target)
         let projected = await bridge.pendingInteractionsForObservation(leases: [readTarget.lease])
         let inspection = try XCTUnwrap(projected?[target.sessionID])
@@ -1779,7 +1809,8 @@ final class AgentSessionLinkRuntimeBridgeTests: XCTestCase {
         }
 
         let open = acpApproval("once", oneTimeAllowAvailable: true)
-        session.pendingApproval = open
+        session.clearPendingApprovals()
+        session.enqueuePendingApproval(open)
         let reprojected = await bridge.pendingInteractionsForObservation(leases: [readTarget.lease])
         XCTAssertEqual(reprojected?[target.sessionID]?.interaction?.options.map(\.label), ["accept", "decline", "cancel"])
         XCTAssertNil(reprojected?[target.sessionID]?.manualOnlyReason)
@@ -7997,6 +8028,7 @@ final class AgentSessionLinkRuntimeBridgeTests: XCTestCase {
         _ fixture: Fixture,
         _ status: DomainAgentSessionLinkStatus,
         pendingInteraction: DomainAgentSessionLinkPendingInteractionKind? = nil,
+        pendingApprovalID: UUID? = nil,
         preview: String? = nil,
         at seconds: TimeInterval
     ) async {
@@ -8008,6 +8040,7 @@ final class AgentSessionLinkRuntimeBridgeTests: XCTestCase {
             board: .empty,
             idleForSend: status == .idle && pendingInteraction == nil,
             pendingInteractionKind: pendingInteraction,
+            pendingApprovalID: pendingApprovalID,
             latestVisibleAssistantPreview: preview,
             visibleRowCount: Int(seconds),
             lastActivityAt: Date(timeIntervalSince1970: seconds)
@@ -8196,6 +8229,42 @@ final class AgentSessionLinkRuntimeBridgeTests: XCTestCase {
         XCTAssertGreaterThan(idle.changeSequence, awaiting.changeSequence)
         let idleRow = try XCTUnwrap(fixture.host.publishedProps[fixture.observer.sessionID]?.outbound.first)
         XCTAssertEqual(idleRow.status, .idle)
+    }
+
+    func testApprovalPromotionWithSameCoarseStateAdvancesObservation() async throws {
+        let fixture = makeFixture()
+        guard case .added = await addLink(fixture) else { return XCTFail("add failed") }
+        await fixture.bridge.test_settleProjections()
+        let firstApprovalID = UUID()
+        let secondApprovalID = UUID()
+
+        await publishStatus(
+            fixture,
+            .awaitingUser,
+            pendingInteraction: .approval,
+            pendingApprovalID: firstApprovalID,
+            at: 300
+        )
+        let firstState = await pollState(fixture)
+        let first = try XCTUnwrap(firstState)
+        XCTAssertEqual(first.snapshot.pendingApprovalID, firstApprovalID)
+
+        await publishStatus(
+            fixture,
+            .awaitingUser,
+            pendingInteraction: .approval,
+            pendingApprovalID: secondApprovalID,
+            at: 300
+        )
+        let secondState = await pollState(fixture)
+        let second = try XCTUnwrap(secondState)
+        XCTAssertEqual(second.snapshot.pendingInteractionKind, .approval)
+        XCTAssertEqual(second.snapshot.pendingApprovalID, secondApprovalID)
+        XCTAssertGreaterThan(
+            second.changeSequence,
+            first.changeSequence,
+            "same-kind approval promotion is a real observation change, not a no-op refresh"
+        )
     }
 
     // MARK: - Cross-window tool advertisement isolation
@@ -9033,7 +9102,7 @@ final class AgentSessionLinkRuntimeBridgeTests: XCTestCase {
             )
         }
         fixture.host.laneCreationHandler = { windowID, workspaceID, creatorID, name, selection in
-            try await WindowStatesManager.shared.agentSessionLinkCreateLane(
+            try await WindowStatesManager.shared.sessionLinkHost.agentSessionLinkCreateLane(
                 destinationWindowID: windowID, workspaceID: workspaceID,
                 creatorSessionID: creatorID, sessionName: name, selection: selection
             )
@@ -9147,6 +9216,109 @@ final class AgentSessionLinkRuntimeBridgeTests: XCTestCase {
                 XCTAssertEqual(fixture.host.laneCreationCount, 0, key)
             }
         }
+    }
+
+    func testLaneModelRefusalDiagnosticEmitsOnlyFixedFields() {
+        typealias Diagnostic = AgentSessionLaneModelRefusalDiagnostic
+        let cases: [(Diagnostic.Stage, Diagnostic.Reason, String)] = [
+            (
+                .initialResolution,
+                .admission(.invalidID),
+                "stage=initial_resolution reason=model_id_invalid"
+            ),
+            (
+                .initialResolution,
+                .admission(.unavailable),
+                "stage=initial_resolution reason=model_agent_unavailable"
+            ),
+            (
+                .initialResolution,
+                .admission(.catalogueUnavailable),
+                "stage=initial_resolution reason=model_catalog_unavailable"
+            ),
+            (
+                .preAllocationRevalidation,
+                .admission(.unadvertised),
+                "stage=pre_allocation_revalidation reason=model_not_advertised"
+            ),
+            (
+                .preAllocationRevalidation,
+                .selectionChanged,
+                "stage=pre_allocation_revalidation reason=model_selection_changed"
+            )
+        ]
+        for (stage, reason, expected) in cases {
+            var lines: [String] = []
+            Diagnostic.record(stage: stage, reason: reason) { lines.append($0) }
+            XCTAssertEqual(lines, ["Lane model refused \(expected)"])
+        }
+    }
+
+    func testCrossWindowAntigravityLaneRequiresCurrentAdvertisedIndex() async throws {
+        GlobalSettingsStore.installApplicationModelIdentityPolicy()
+        let fixture = makeFixture()
+        try installLaneIntentStore(fixture)
+        guard case .added = await addLink(fixture) else { return XCTFail("seed link failed") }
+        let lane = prepareCreatedLane(fixture)
+        XCTAssertNotEqual(lane.windowID, fixture.observer.windowID)
+
+        let keys = KeyManager(secureService: SecureKeysService(secureStorage: TestSecureStorageBackend()))
+        let listing = APISettingsViewModel(
+            aiQueriesService: AIQueriesService(keyManager: keys), keyManager: keys, loadStoredDataOnInit: false,
+            antigravityRuntimeInstalledProvider: { true },
+            antigravityCLIInstalledProvider: { false },
+            devinRuntimeInstalledProvider: { false }
+        )
+        let destination = APISettingsViewModel(
+            aiQueriesService: AIQueriesService(keyManager: keys), keyManager: keys, loadStoredDataOnInit: false,
+            antigravityRuntimeInstalledProvider: { true },
+            antigravityCLIInstalledProvider: { false },
+            devinRuntimeInstalledProvider: { false }
+        )
+        fixture.host.modelAvailabilityByWindow[fixture.observer.windowID] = .some(.none)
+        fixture.host.modelAvailabilityByWindow[lane.windowID] = destination.agentAvailability
+        let catalog = AgentModelCatalogRuntime.shared
+        let registry = catalog.acpRegistry
+        registry.test_reset(providerID: .antigravity)
+        defer { registry.test_reset(providerID: .antigravity) }
+        let raw = "gemini-3.8-flash-low"
+        let id = "antigravity:\(raw)"
+        let option = AgentModelOption(rawValue: raw, displayName: "Fixture Flash", description: nil, isDefault: true)
+        XCTAssertTrue(registry.updateDiscoveredModels(.init(options: [option], currentModelRaw: raw), for: .antigravity))
+
+        func listModels() {
+            let entry = AgentModelCatalog.discoveryAgents(availability: listing.agentModeAvailabilityContext).first { $0.agent == .antigravity }
+            XCTAssertTrue(entry?.models.contains { $0.modelID == id } == true)
+        }
+        func create(_ key: String) async -> AgentSessionLaneCreateReceipt {
+            await fixture.bridge.createLane(observerEndpoint: fixture.observer.domainEndpoint, request: .init(
+                idempotencyKey: key, role: nil, modelID: id, sessionName: nil, message: nil, workflowReference: nil
+            )) {
+                .available(.init(windowID: lane.windowID, workspaceID: lane.workspaceID, workspaceName: "Destination"))
+            }
+        }
+
+        listModels()
+        catalog.invalidate(.antigravity)
+        XCTAssertThrowsError(try catalog.selection(id, availability: destination.agentAvailability)) {
+            XCTAssertEqual($0 as? AgentModelCatalogRuntime.AdmissionError, .catalogueUnavailable)
+        }
+        let refused = await create("invalidated")
+        XCTAssertEqual(refused.reason, .modelUnavailable)
+        XCTAssertEqual(fixture.host.laneCreationCount, 0)
+
+        listModels()
+        fixture.bridge.test_afterLaneCapInventoryBeforeRevision = { catalog.invalidate(.antigravity) }
+        let revalidationRefusal = await create("invalidated-during-admission")
+        fixture.bridge.test_afterLaneCapInventoryBeforeRevision = nil
+        XCTAssertEqual(revalidationRefusal.reason, .modelUnavailable)
+        XCTAssertEqual(fixture.host.laneCreationCount, 0)
+
+        listModels()
+        let accepted = await create("republished")
+        XCTAssertEqual(accepted.result, .created)
+        XCTAssertEqual(fixture.host.laneCreationCount, 1)
+        XCTAssertEqual(fixture.host.lastLaneSelection?.modelRaw, raw)
     }
 
     func testLaneCreationWritesIntentInDormantPersistenceMode() async throws {
@@ -10397,6 +10569,36 @@ extension AgentSessionLinkRuntimeBridgeTests {
         }
     }
 
+    func testChildActivityRefreshesPollWithoutPublicChangeOrPassiveDebt() async throws {
+        let fixture = makeFixture()
+        let child = UUID()
+        func publish(activity: Date) {
+            fixture.host.snapshotOverrides[fixture.target.sessionID] = .init(
+                sessionID: fixture.target.sessionID, displayName: "Worker", providerDisplayName: nil, status: .idle,
+                board: .init(
+                    runOutcome: .completed, failureReason: nil, sendBlockers: [],
+                    subagentRunning: 0, subagentFinished: 1, subagentCountsKnown: true,
+                    children: [.init(sessionID: child, name: "Child", running: false, lastActivityAt: activity)]
+                ),
+                idleForSend: true, pendingInteractionKind: nil, latestVisibleAssistantPreview: nil,
+                visibleRowCount: 0, lastActivityAt: .distantPast
+            )
+        }
+        publish(activity: .distantPast)
+        guard case .added = await addLink(fixture) else { return XCTFail("add failed") }
+        await fixture.bridge.test_settleProjections()
+        let initial = await pollState(fixture)
+        let activity = Date(timeIntervalSince1970: 500)
+        publish(activity: activity)
+        fixture.host.fireObservation(for: fixture.target.sessionID)
+        await fixture.bridge.test_settleTargetPublications()
+        let refreshed = await pollState(fixture)
+        XCTAssertEqual(refreshed?.snapshot.board.children.first?.lastActivityAt, activity)
+        XCTAssertEqual(refreshed?.changeSequence, initial?.changeSequence)
+        let passive = try XCTUnwrap(fixture.host.publishedPassiveNoticesByEndpoint[fixture.observer.domainEndpoint])
+        XCTAssertTrue(passive.entries.isEmpty)
+    }
+
     func testFactsOnlyPublicationPairsWithoutPublicSequenceOrReadinessActivityAndDeduplicates() async throws {
         let fixture = makeFixture()
         fixture.host.runFacts[fixture.target.sessionID] = .init(settledThrough: 8, ordinaryThrough: 8)
@@ -10740,7 +10942,7 @@ extension AgentSessionLinkRuntimeBridgeTests {
                 let claimStart = ContinuousClock.now
                 let claim = try XCTUnwrap(store.claim(
                     dispatchID: .autoWake(wakeID: UUID()), epoch: .init(endpoint: observer.domainEndpoint, allowsSupplement: true, providerContext: .claudeCode),
-                    inventory: inventory, passiveNotices: snapshot, routineQuietCheckIn: true, render: AgentSessionLinkPrompts.rendered
+                    inventory: inventory, passiveNotices: snapshot, routineQuietMode: .selfNoopTool, render: AgentSessionLinkPrompts.rendered
                 ))
                 claimMS.append(milliseconds(claimStart.duration(to: .now)))
                 XCTAssertLessThanOrEqual(claim.fragment.utf8.count, 24 * 1024)
@@ -10755,7 +10957,7 @@ extension AgentSessionLinkRuntimeBridgeTests {
                         // not merely the same-dispatch claim cache. Count REAL renderer calls.
                         let warmStore = AgentSessionLinkOutboundPromptClaimStore()
                         let start = ContinuousClock.now
-                        let warm = warmStore.claim(dispatchID: .autoWake(wakeID: UUID()), epoch: epoch, inventory: inventory, passiveNotices: snapshot, routineQuietCheckIn: true, render: { request in
+                        let warm = warmStore.claim(dispatchID: .autoWake(wakeID: UUID()), epoch: epoch, inventory: inventory, passiveNotices: snapshot, routineQuietMode: .selfNoopTool, render: { request in
                             renderCalls += 1
                             return AgentSessionLinkPrompts.rendered(request)
                         })
@@ -10976,7 +11178,7 @@ extension AgentSessionLinkRuntimeBridgeTests {
                     let inventory = try XCTUnwrap(fixture.host.publishedInventoriesByEndpoint[observer.domainEndpoint])
                     let claim = try XCTUnwrap(store.claim(
                         dispatchID: .autoWake(wakeID: UUID()), epoch: .init(endpoint: observer.domainEndpoint, allowsSupplement: true, providerContext: .claudeCode),
-                        inventory: inventory, passiveNotices: snapshot, routineQuietCheckIn: true, render: AgentSessionLinkPrompts.rendered
+                        inventory: inventory, passiveNotices: snapshot, routineQuietMode: .selfNoopTool, render: AgentSessionLinkPrompts.rendered
                     ))
                     store.accept(claim) // deterministic transport accepts the immutable actual batch
                     try fixture.bridge.applyPassiveMonitorNoticeReceipt(XCTUnwrap(claim.passive?.receipt), observerEndpoint: observer.domainEndpoint)

@@ -101,6 +101,34 @@ extension AgentModeViewModel {
         return .init(store: store, lookupSource: lookupSource)
     }
 
+    /// Visual starts borrow the window's existing workspace, not a prepared-host lease.
+    /// Freeze its launch path and bindings so an external input cannot follow a later projection.
+    private func captureVisualProviderLaunchInput(for command: AgentSessionRuntimeStore.Command) throws -> AgentProviderLaunchInput {
+        try command.requireCurrent()
+        let session = command.writer.session
+        let workspaceID = command.identity.workspaceID
+        guard let manager = workspaceManager, manager.activeWorkspaceID == workspaceID,
+              !session.worktreeBindingTransitionInProgress
+        else {
+            throw AgentHostWorkspaceResources.Failure.authorityUnavailable
+        }
+        let fallback = workspacePathProvider()
+        let roots = manager.activeWorkspace?.repoPaths
+        let contextStore = promptManager?.workspaceFileContextStore
+        let bindings = session.worktreeBindings
+        return try .init(
+            origin: command, workspace: .init(fallbackWorkspacePath: fallback), bindings: bindings,
+            resourcesAreCurrent: { [weak self, weak manager, weak session] in
+                guard let self, let manager, let session else { return false }
+                return workspaceManager === manager && manager.activeWorkspaceID == workspaceID
+                    && manager.activeWorkspace?.repoPaths == roots
+                    && promptManager?.workspaceFileContextStore === contextStore
+                    && workspacePathProvider() == fallback && !session.worktreeBindingTransitionInProgress
+                    && session.worktreeBindings == bindings
+            }
+        )
+    }
+
     func makeRunStartEnvironment() -> AgentSessionRunStartRuntime.Environment {
         _ = persistenceRuntime
         var environment = AgentSessionRunStartRuntime.Environment(
@@ -123,6 +151,7 @@ extension AgentModeViewModel {
                 self.captureInitialThreadInput(tabID: session.tabID, workspace: self.runtimeInputWorkspaceSource(session: session))
             },
             composition: { self.runComposition },
+            captureVisualProviderLaunchInput: { try self.captureVisualProviderLaunchInput(for: $0) },
             workspaceCaptureOrder: .afterSkillExpansion
         )
         #if DEBUG
@@ -170,16 +199,8 @@ extension AgentModeViewModel {
         session: TabSession,
         expectedPendingUserInputReceipt: CodexServerRequestReceipt? = nil
     ) -> AgentRunCancelTarget {
-        AgentRunCancelTarget(
-            tabID: tabID,
-            expectedRunID: session.runID,
-            expectedActiveAgentSessionID: session.activeAgentSessionID,
-            expectedRunAttemptID: session.activeRunAttemptID,
-            expectedPendingUserInputReceipt: expectedPendingUserInputReceipt,
-            expectedPendingComposerAttemptID: session.composerStartCancellation?.canWithdraw(on: session) == true
-                ? session.composerStartCancellation?.attemptID : nil,
-            expectedPendingComposerSession: session.composerStartCancellation?.canWithdraw(on: session) == true
-                ? ObjectIdentifier(session) : nil
+        AgentRunCancelTarget.capture(
+            tabID: tabID, session: session, expectedPendingUserInputReceipt: expectedPendingUserInputReceipt
         )
     }
 
@@ -679,8 +700,8 @@ extension AgentModeViewModel {
         let waitID = UUID()
 
         // Check for queued instructions first
-        if !session.pendingInstructions.isEmpty {
-            let queuedText = session.pendingInstructions.removeFirst()
+        if let index = session.pendingInstructions.firstIndex(where: \.canDeliverThroughInstructionWait) {
+            let queuedText = session.pendingInstructions.remove(at: index)
             let inputFence = AgentRunStartStopFence(session: session)
             var returnedInstruction = false
             defer {

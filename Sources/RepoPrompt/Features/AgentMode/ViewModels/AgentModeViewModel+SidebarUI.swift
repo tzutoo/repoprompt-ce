@@ -1,6 +1,7 @@
 import RepoPromptAgentRuntime
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
+import RepoPromptWorkspaceCore
 import SwiftUI
 
 @MainActor
@@ -87,6 +88,7 @@ extension AgentModeViewModel {
             #endif
             return
         }
+        sidebarWriters.reconcile(nextFingerprint.tabMetadataSignatures, in: self)
         lastSidebarContentFingerprint = nextFingerprint
         #if DEBUG
             var publishFields = ["reason": reason.rawValue]
@@ -129,9 +131,9 @@ extension AgentModeViewModel {
         setSessionSidebarSearchText("")
     }
 
-    func showMoreSidebarSessions() {
-        sessionSidebarVisibleSessionCount += Self.sessionSidebarPageSize
-        syncSidebarUIState()
+    func showMoreSidebarSessions(after rows: [SidebarSession]) {
+        let shown = AgentSidebarSessionPaging.ordinaryCount(in: rows)
+        sessionSidebarVisibleSessionCount = max(sessionSidebarVisibleSessionCount, shown) + Self.sessionSidebarPageSize
     }
 
     func showMoreArchivedSidebarSessions() {
@@ -159,6 +161,20 @@ extension AgentModeViewModel {
         return workspaceManager?.activeWorkspaceID == workspaceID
             && !selectionState.isMutationInFlight
             && !selectionState.showsSelectionPresentation
+    }
+
+    /// A context menu can outlive the conversation displayed in its row.
+    @discardableResult
+    func setSidebarSessionColor(
+        _ color: WorkspaceColor?, workspaceID: UUID, tabID: UUID, expectedSessionID: UUID?
+    ) -> Bool {
+        guard canPerformDirectSidebarCommand(workspaceID: workspaceID),
+              let workspaceManager, let promptManager, promptManager.workspaceManager === workspaceManager,
+              let tab = workspaceManager.modelRoutingTab(workspaceID: workspaceID, tabID: tabID),
+              tab.activeAgentSessionID == nil || tab.activeAgentSessionID == expectedSessionID,
+              boundSessionID(for: tabID) == expectedSessionID
+        else { return false }
+        return promptManager.setComposeTabColor(color, for: tabID)
     }
 
     func performSidebarBulkAction(
@@ -558,32 +574,7 @@ extension AgentModeViewModel {
 
         sidebarObservedRunStateByTabID[tabID] = newState
 
-        // A resumed/started run supersedes any stale terminal badge for the
-        // same tab — the old "completed in background" has been acknowledged
-        // by the user kicking off a new turn.
-        if newState == .running {
-            _ = ui.sessionSidebar.clearRunStateAttention(tabID: tabID)
-            syncSidebarUIState(refresh: true, reason: .runState)
-            return
-        }
-
-        // The user is already looking at this tab — no unseen badge needed.
-        if tabID == currentTabID {
-            _ = ui.sessionSidebar.clearRunStateAttention(tabID: tabID)
-            syncSidebarUIState(refresh: true, reason: .runState)
-            return
-        }
-
-        if AgentSessionSidebarUIStore.isAttentionEligible(newState) {
-            _ = ui.sessionSidebar.markRunStateAttention(tabID: tabID, state: newState)
-            syncSidebarUIState(refresh: true, reason: .runState)
-            return
-        }
-
-        // Non-attention state (e.g. idle, cancelled). Drop any stale badge and
-        // refresh through the fingerprint so cached search fields cannot retain
-        // the previous status if the ordinary run-state path skips this tab.
-        _ = ui.sessionSidebar.clearRunStateAttention(tabID: tabID)
+        sidebarWriters.updateAttention(tabID: tabID, state: newState, in: self)
         syncSidebarUIState(refresh: true, reason: .runState)
     }
 
@@ -620,6 +611,7 @@ extension AgentModeViewModel {
     ) -> AgentSessionSidebarTabMetadataSignature {
         AgentSessionSidebarTabMetadataSignature(
             tabID: tab.id,
+            foreignWriter: tab.activeAgentSessionID.flatMap { sidebarWriters.resolve(in: self, tabID: tab.id, sessionID: $0) },
             order: order,
             normalizedName: AgentSessionRestoreSupport.normalizedSessionTitle(tab.name),
             activeAgentSessionID: tab.activeAgentSessionID,
@@ -627,6 +619,7 @@ extension AgentModeViewModel {
             pinnedOrder: tab.pinnedOrder,
             sidebarGroup: tab.sidebarGroup,
             sidebarGroupOrder: tab.sidebarGroupOrder,
+            color: tab.color,
             lastModified: tab.lastModified
         )
     }
@@ -665,7 +658,8 @@ extension AgentModeViewModel {
                     worktreeBindingSummaries: session.worktreeBindings.worktreeBindingSummaries,
                     worktreeMergeAttention: AgentWorktreeMergeBlockerSelector.sidebarAttention(
                         in: session.worktreeMergeOperations
-                    )
+                    ),
+                    isUnsentForegroundDraft: session.localConversationOrigin == .foregroundDraft
                 )
             }
         return AgentSessionSidebarContentFingerprint(
@@ -811,6 +805,10 @@ extension AgentModeViewModel {
                     categories.insert("tabMetadata.sidebarGroup")
                     changed = true
                 }
+                if previousTab.color != currentTab.color {
+                    categories.insert("tabMetadata.color")
+                    changed = true
+                }
                 if previousTab.lastModified != currentTab.lastModified {
                     categories.insert("tabMetadata.lastModified")
                     changes.changedLastModifiedCount += 1
@@ -837,6 +835,10 @@ extension AgentModeViewModel {
                 }
                 var changed = false
                 if previousSession.activeAgentSessionID != currentSession.activeAgentSessionID { categories.insert("session.activeAgentSessionID")
+                    changed = true
+                }
+                if previousSession.isUnsentForegroundDraft != currentSession.isUnsentForegroundDraft {
+                    categories.insert("session.isUnsentForegroundDraft")
                     changed = true
                 }
                 if previousSession.parentSessionID != currentSession.parentSessionID { categories.insert("session.parentSessionID")

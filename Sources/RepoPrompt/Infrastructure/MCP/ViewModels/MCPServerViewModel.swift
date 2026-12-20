@@ -803,11 +803,13 @@ final class MCPServerViewModel: ObservableObject {
 
     @MainActor
     private func recomputeCloseSafetyState() {
-        guard windowToolsEnabled else {
-            closeSafetyState = .inactive
-            return
-        }
+        closeSafetyState = currentCloseSafetyState
+    }
 
+    /// A worker may have registered a tool before the next dashboard publication.
+    @MainActor
+    var currentCloseSafetyState: WindowMCPCloseSafetyState {
+        guard windowToolsEnabled else { return .inactive }
         let liveConnectionCount = dashboardLiveWindowConnections
             + (isMultiWindowModeEffectivelyActive ? 0 : dashboardLiveUnboundConnections)
         var activeExecutionCount = max(toolExecutionRuntime.activeExecutionCount, dashboardWindowExecutionCount)
@@ -816,7 +818,7 @@ final class MCPServerViewModel: ObservableObject {
             activeExecutionCount = 1
         }
 
-        closeSafetyState = WindowMCPCloseSafetyState(
+        return WindowMCPCloseSafetyState(
             toolsEnabled: windowToolsEnabled,
             liveConnectionCount: liveConnectionCount,
             activeExecutionCount: activeExecutionCount,
@@ -985,8 +987,6 @@ final class MCPServerViewModel: ObservableObject {
     /// Must run on the main actor because the view-model is `@MainActor`.
     @MainActor
     func apply(_ snap: MCPService.Snapshot) async {
-        let hadPendingApproval = pendingClientID != nil
-
         isRunning = snap.isRunning
         pendingClientID = snap.pendingClientID
         pendingApprovalGeneration = snap.pendingApprovalGeneration
@@ -997,16 +997,6 @@ final class MCPServerViewModel: ObservableObject {
         // Show the approval overlay when a client is waiting
         isApprovalOverlayVisible = (snap.pendingClientID != nil)
 
-        // When a new approval request arrives, bring the appropriate window to front
-        if snap.pendingClientID != nil, !hadPendingApproval, windowToolsEnabled {
-            bringWindowToFront()
-        }
-
-        // Request user attention if app is not active
-        if snap.pendingClientID != nil, NSApp?.isActive == false {
-            NSApp.requestUserAttention(.criticalRequest)
-        }
-
         if shouldObserveDashboardUpdates {
             let latestDashboard = await service.dashboardSnapshot()
             guard !Task.isCancelled else { return }
@@ -1014,24 +1004,6 @@ final class MCPServerViewModel: ObservableObject {
         } else if !windowToolsEnabled {
             dashboard = nil
         }
-    }
-
-    /// Brings this window to front to show the approval overlay
-    @MainActor
-    private func bringWindowToFront() {
-        guard let windowState = WindowStatesManager.shared.allWindows.first(where: { $0.windowID == windowID }),
-              let nsWindow = windowState.nsWindow
-        else {
-            return
-        }
-
-        // Activate the app if not active
-        if !NSApp.isActive {
-            NSApp.activate(ignoringOtherApps: true)
-        }
-
-        // Bring window to front and make it key
-        nsWindow.makeKeyAndOrderFront(nil)
     }
 
     @MainActor

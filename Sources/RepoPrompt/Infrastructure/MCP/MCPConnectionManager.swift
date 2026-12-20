@@ -11,6 +11,7 @@ import Foundation
 import Logging
 import MCP
 import Ontology
+import os
 import OSLog
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
@@ -223,6 +224,20 @@ actor ServerNetworkManager: MCPServerConnectionHost {
             return true
         }
         return false
+    }
+
+    /// Workspace-catalog actions that do not require an active workspace/tab on the target
+    /// presentation window and are therefore valid against an empty chooser window (`activeWorkspaceID == nil`).
+    nonisolated static func allowsEmptyChooserTargetWindow(toolName: String, args: [String: Value]) -> Bool {
+        guard toolName == MCPGlobalToolName.manageWorkspaces,
+              let action = args["action"]?.stringValue?.lowercased()
+        else { return false }
+        switch action {
+        case "list", "switch", "create", "hide", "unhide", "delete":
+            return true
+        default:
+            return false
+        }
     }
 
     nonisolated static func multiWindowSelectionGuidance() -> String {
@@ -773,10 +788,19 @@ actor ServerNetworkManager: MCPServerConnectionHost {
 
     var bootstrapClaimedPIDByConnectionID: [UUID: Int] = [:]
     var bootstrapObservedPeerPIDByConnectionID: [UUID: Int] = [:]
+    var bootstrapRunBindingTicketByConnectionID: [UUID: String] = [:]
+    var agentsMapApprovedPeers: [UUID: DirectClientPeer] = [:]
+    var agentsMapDirectSendService: AgentsMapDirectSendService?
+
+    struct DirectClientPeer: Equatable {
+        let identity: MCPApprovalProcessIdentity
+        let clientName: String
+    }
 
     struct AutomaticAgentAdmission {
         enum Source {
             case pendingPolicy(key: String, id: UUID)
+            case pendingTicket(key: String, id: UUID, ticket: String)
             case liveToken(String)
         }
 
@@ -784,6 +808,7 @@ actor ServerNetworkManager: MCPServerConnectionHost {
         let authorityGeneration: UInt64
         let observedHelperPID: Int
         let source: Source
+        var helperIdentity: MCPApprovalProcessIdentity?
     }
 
     /// One initialize handoff only; never a standing connection/name grant.
@@ -885,6 +910,7 @@ actor ServerNetworkManager: MCPServerConnectionHost {
     struct ToolEventObserver: @unchecked Sendable {
         let onCalled: @Sendable (_ invocationID: UUID, _ toolName: String, _ args: [String: Value]?) async -> Void
         let onCompleted: (@Sendable (_ invocationID: UUID, _ toolName: String, _ args: [String: Value]?, _ resultJSON: String, _ isError: Bool) async -> Void)?
+        var onOrdinaryActivity: (@Sendable () -> Void)?
         let deliveryBarrier = ToolEventObserverDeliveryBarrier()
     }
 
@@ -957,6 +983,9 @@ actor ServerNetworkManager: MCPServerConnectionHost {
         var requiresExpectedAgentPID: Bool
         /// One-shot policies stay queued but unavailable while route installation awaits.
         var reservationConnectionID: UUID?
+        var deferredTransport: DeferredTransport?
+        /// Optional one-time run-binding ticket for deterministic app-managed child binding (v3).
+        var runBindingTicket: String?
         var cleanupReceipt: MCPRunRoutingCleanupReceipt?
     }
 
@@ -996,6 +1025,12 @@ actor ServerNetworkManager: MCPServerConnectionHost {
     /// matching run policy remains live, that token is pinned to the run and may only reconnect
     /// to the same run. A different run must use a fresh helper/token.
     struct LiveRunAffinity {
+        struct TicketOwner {
+            let policyID: UUID
+            let helperPID: Int
+        }
+
+        var ticketOwner: TicketOwner?
         let windowID: Int
         let runID: UUID
         let purpose: MCPRunPurpose
@@ -1072,77 +1107,34 @@ actor ServerNetworkManager: MCPServerConnectionHost {
         willSet { revokeBecomeOverseerActivationProofs { pendingPolicyApplicationIDByRunID[$0.runID] != newValue[$0.runID] } }
     }
 
-    var runRoutingAuthorityGenerationByRunID: [UUID: UInt64] = [:] {
-        willSet { revokeBecomeOverseerActivationProofs { runRoutingAuthorityGenerationByRunID[$0.runID] != newValue[$0.runID] } }
+    private let runRoutingAuthorityGenerations = OSAllocatedUnfairLock(initialState: [UUID: UInt64]())
+    var runRoutingAuthorityGenerationByRunID: [UUID: UInt64] {
+        get { runRoutingAuthorityGenerations.withLock { $0 } }
+        set {
+            let oldValue = runRoutingAuthorityGenerationByRunID
+            revokeBecomeOverseerActivationProofs { oldValue[$0.runID] != newValue[$0.runID] }
+            runRoutingAuthorityGenerations.withLock { $0 = newValue }
+        }
+    }
+
+    /// Share the actor's generation owner, not a cached projection. The callback may only claim
+    /// dispatch; do not run SwiftUI or other application code under this lock.
+    nonisolated func claimWorkspaceOpenDispatch(
+        token: AgentSessionLinkRunCatalogRouteToken,
+        claim: @Sendable () -> Bool
+    ) -> Bool {
+        runRoutingAuthorityGenerations.withLock { generations in
+            generations[token.runID] == token.routingAuthorityGeneration && claim()
+        }
     }
 
     var revocationFenceGenerationByRunID: [UUID: UInt64] = [:] {
         willSet { revokeBecomeOverseerActivationProofs { revocationFenceGenerationByRunID[$0.runID] != newValue[$0.runID] } }
     }
 
-    enum RunCatalogObservationOrigin: Equatable {
-        case completeList, invalidation, syntheticDebug, retirement
-    }
-
-    struct RunCatalogSocketIncarnation: Hashable {
-        let connectionID: UUID
-        let connectionIdentity: ObjectIdentifier
-        let lifecycleGeneration: UInt64
-    }
-
-    struct RunCatalogListReceipt: Equatable {
-        let socket: RunCatalogSocketIncarnation
-        let runID: UUID
-    }
-
-    struct RunCatalogObservation: Equatable {
-        let origin: RunCatalogObservationOrigin
-        let runID: UUID
-        let observerEndpoint: DomainAgentSessionLinkEndpointIdentity?
-        let connectionID: UUID?
-        let routingAuthorityGeneration: UInt64?
-        let connectionLifecycleGeneration: UInt64?
-        let hasAgentSessionLink: Bool?
-        let hasAnyActiveLink: Bool?
-        let hasActiveOutboundLink: Bool?
-        let expectedSurface: Data?
-        let returnedSurface: Data?
-        let returnedCatalog: [String: [MCP.Tool]]?
-        let offerInputs: MCPRunCatalogOfferInputs?
-        let offerExpiresAt: Date?
-        let projectionRevision: UInt64
-
-        var routeToken: AgentSessionLinkRunCatalogRouteToken? {
-            guard let observerEndpoint,
-                  let connectionID,
-                  let routingAuthorityGeneration,
-                  let connectionLifecycleGeneration
-            else { return nil }
-            return AgentSessionLinkRunCatalogRouteToken(
-                runID: runID,
-                observerEndpoint: observerEndpoint,
-                connectionID: connectionID,
-                routingAuthorityGeneration: routingAuthorityGeneration,
-                connectionLifecycleGeneration: connectionLifecycleGeneration
-            )
-        }
-
-        var projection: AgentSessionLinkRunCatalogProjection {
-            AgentSessionLinkRunCatalogProjection(
-                runID: runID,
-                routeToken: routeToken,
-                projectionRevision: projectionRevision,
-                hasAgentSessionLink: hasAgentSessionLink,
-                hasAnyActiveLink: hasAnyActiveLink,
-                hasActiveOutboundLink: hasActiveOutboundLink,
-                expectedSurface: expectedSurface,
-                returnedSurface: returnedSurface,
-                returnedCatalog: returnedCatalog,
-                offerInputs: offerInputs,
-                offerExpiresAt: offerExpiresAt
-            )
-        }
-    }
+    var deferredTransports: [UUID: DeferredTransport] = [:]
+    /// Only the original cleanup can resume its successor. Run IDs can be reused.
+    var deferredCleanupWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
 
     private nonisolated static let catalogAdvertisementClock = MCPCatalogAdvertisementClock()
 
@@ -1156,21 +1148,20 @@ actor ServerNetworkManager: MCPServerConnectionHost {
         catalogAdvertisementClock.read()
     }
 
-    struct RunCatalogWaiter {
-        let observerEndpoint: DomainAgentSessionLinkEndpointIdentity
-        let minimumRevision: UInt64
-        let continuation: CheckedContinuation<AgentSessionLinkRunCatalogWaitOutcome, Never>
-        var timeoutTask: Task<Void, Never>?
-    }
-
-    var runCatalogObservationByRunID: [UUID: RunCatalogObservation] = [:]
+    var runCatalogObservationByRunID: [UUID: MCPRunCatalogObservation] = [:]
     /// A run observation may be an invalidation, and a socket can move to a new run.
-    var runCatalogListSuccessByConnectionID: [UUID: RunCatalogListReceipt] = [:]
+    var runCatalogListSuccessByConnectionID: [UUID: MCPRunCatalogListReceipt] = [:]
     // Projection revisions order delivery; causal watermarks qualify work within one run.
     var runCatalogProjectionRevision: UInt64 = 0
     var nextRunCatalogCausalWatermark: UInt64 = 0
     var runCatalogCausalWatermarkByRunID: [UUID: UInt64] = [:]
-    var runCatalogWaitersByRunID: [UUID: [UUID: RunCatalogWaiter]] = [:]
+    var runCatalogWaitersByRunID: [UUID: [UUID: MCPRunCatalogWaiter]] = [:]
+
+    var toolListChangedDeliveries = MCPToolListChangedDeliveryQueue()
+    var antigravityToolListPacer = MCPToolListAdmissionPacer()
+    #if DEBUG
+        var toolListDebugHooks = MCPToolListDebugHooks()
+    #endif
 
     /// Per-run "route may have changed" pulses for `awaitAuthoritativeRunCatalogRouteToken`.
     ///
@@ -1390,6 +1381,7 @@ actor ServerNetworkManager: MCPServerConnectionHost {
         var source: Source
         var hasHandshake: Bool
         var lastUpdated: Date
+        var verifiedAgentHelper: MCPApprovalProcessIdentity?
     }
 
     /// Identity context per connection

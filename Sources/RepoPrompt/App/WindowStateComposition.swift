@@ -47,6 +47,34 @@ final class CodeMapGlobalDisableObservation {
 }
 
 @MainActor
+@propertyWrapper
+final class DeferredRouterSettingsPresentation {
+    private let makeViewModel: @MainActor () -> RouterSettingsViewModel
+    private var cached: RouterSettingsViewModel?
+    #if DEBUG
+        private(set) var presentationCount = 0
+    #endif
+
+    init(_ makeViewModel: @escaping @MainActor () -> RouterSettingsViewModel) {
+        self.makeViewModel = makeViewModel
+    }
+
+    var wrappedValue: RouterSettingsViewModel {
+        if let cached { return cached }
+        #if DEBUG
+            presentationCount += 1
+        #endif
+        let viewModel = makeViewModel()
+        cached = viewModel
+        return viewModel
+    }
+
+    var projectedValue: DeferredRouterSettingsPresentation {
+        self
+    }
+}
+
+@MainActor
 struct WindowStateComposition {
     let workspaceResources: AgentHostWorkspaceResources
     let workspaceFileContextStore: WorkspaceFileContextStore
@@ -57,7 +85,7 @@ struct WindowStateComposition {
     let promptManager: PromptViewModel
     let oracleViewModel: OracleViewModel
     let apiSettingsViewModel: APISettingsViewModel
-    let routerSettingsViewModel: RouterSettingsViewModel
+    let makeRouterSettingsViewModel: @MainActor () -> RouterSettingsViewModel
     let contextBuilderAgentViewModel: ContextBuilderAgentViewModel
     let agentModeViewModel: AgentModeViewModel
     #if DEBUG
@@ -202,17 +230,17 @@ enum WindowStateCompositionFactory {
         settings: GlobalSettingsStore, service: MCPService
     ) async throws {
         guard let activation = host.workspaceActivation, activation.workspaceLease === workspaceLease,
-              let workspace = try? JSONDecoder().decode(WorkspaceModel.self, from: workspaceLease.snapshot.document.documentBytes)
+              let workspace = try? WorkspaceModel.sessionWorkspace(from: workspaceLease.snapshot.document)
         else { throw AgentHostWorkspaceResources.Failure.authorityUnavailable }
         let storage = AgentSessionStorageInputs(
             workspaceID: workspace.id, workspaceWithID: { $0 == workspace.id ? workspace : nil },
             displayName: { _ in AgentSessionRestoreSupport.normalizedSessionTitle(nil) }, isSuppressed: { AppLaunchConfiguration.current.suppressesAgentSessionPersistence },
             attachmentWorkspaceDirectory: { FileManager.default.temporaryDirectory }
         )
-        var persistence = storage.persistenceComposition(
+        let persistence = storage.persistenceComposition(
             scope: host.scope, canonicalStorage: .init(workspaceID: workspace.id) { id in
                 guard let snapshot = await activation.authority.canonicalWorkspaceSnapshot(id), snapshot.health != .removed else { return nil }
-                return try? JSONDecoder().decode(WorkspaceModel.self, from: snapshot.document.documentBytes)
+                return try? WorkspaceModel.sessionWorkspace(from: snapshot.document)
             }
         )
         persistence.canonicalDisplayName = { workspace, tabID in
@@ -223,12 +251,20 @@ enum WindowStateCompositionFactory {
         }
         host.scope.persistence.composition = persistence
         host.scope.persistence.observeRetainedVisibleDrain = { drain in
-            WindowStatesManager.shared.observeAgentHostDrainRecovery(drain)
+            WindowStatesManager.shared.sessionLinkHost.observeAgentHostDrainRecovery(drain)
         }
         let perf = AppAgentModePerfRecorder()
         host.scope.persistence.perfRecorder = perf
         try host.installHostRunExecution(
-            sessionTitle: { persistence.displayName(for: $0.tabID, in: workspace) }, settings: settings,
+            sessionTitle: { [weak activation, weak host] session in
+                if let activation,
+                   let endpoint = host?.scope.linkExecution?.agentSessionLinkObserverEndpoint(tabID: session.tabID),
+                   let title = activation.executionSessionTitle(for: endpoint)
+                {
+                    return title
+                }
+                return persistence.displayName(for: session.tabID, in: workspace)
+            }, settings: settings,
             perf: perf, diagnostics: AppAgentSessionLinkCatalogEventSink()
         )
         host.scope.mcp.codexCoordinator = host.codexCoordinator
@@ -335,19 +371,21 @@ enum WindowStateCompositionFactory {
             switchTimingPolicy: workspaceSwitchTimingPolicy,
             restorePerfRecorder: AppWorkspaceRestorePerfRecorder()
         )
-        let routerSettingsViewModel = RouterSettingsViewModel(
-            settingsStore: settingsStore,
-            runtime: modelRouterRuntime,
-            apiSettingsViewModel: apiSettingsViewModel,
-            workspaceManager: workspaceManager
-        )
+        let makeRouterSettingsViewModel = { @MainActor in
+            RouterSettingsViewModel(
+                settingsStore: settingsStore,
+                runtime: modelRouterRuntime,
+                apiSettingsViewModel: apiSettingsViewModel,
+                workspaceManager: workspaceManager
+            )
+        }
         let domainWorkspacePresentationBridge = domainWorkspaceClient.map {
             DomainWorkspacePresentationBridge(
                 workspaceManager: workspaceManager,
                 client: $0,
                 catalogStore: workspaceCatalogStore
             ) { records in
-                WindowStatesManager.shared.publishCanonicalOversightMetadata(records)
+                WindowStatesManager.shared.sessionLinkHost.publishCanonicalOversightMetadata(records)
             }
         }
         if let bridge = domainWorkspacePresentationBridge {
@@ -509,7 +547,9 @@ enum WindowStateCompositionFactory {
         }
         agentModeViewModel.ui.sharedSession.resolveActions = AgentWindowSessionActions.live
         agentModeViewModel.repromptService = .live(keyManager: keyManager)
-        agentModeViewModel.preparedSessionRuntimes = WindowStatesManager.shared
+        let sessionRegistry = WindowStatesManager.shared
+        agentModeViewModel.preparedSessionRuntimes = sessionRegistry.sessionLinkHost
+        agentModeViewModel.ui.sharedSession.carrierChanges = sessionRegistry.sessionCarrierChanges
         agentModeViewModel.providerSwitchExactOwnerProbe = { session in
             guard let id = session.activeAgentSessionID else { return false }
             if let binding = session.persistentSessionBindingIdentity,
@@ -578,7 +618,7 @@ enum WindowStateCompositionFactory {
                 promptManager: promptManager,
                 oracleViewModel: oracleViewModel,
                 apiSettingsViewModel: apiSettingsViewModel,
-                routerSettingsViewModel: routerSettingsViewModel,
+                makeRouterSettingsViewModel: makeRouterSettingsViewModel,
                 contextBuilderAgentViewModel: contextBuilderAgentViewModel,
                 agentModeViewModel: agentModeViewModel,
                 agentChatStressHarness: agentChatStressHarness,
@@ -603,7 +643,7 @@ enum WindowStateCompositionFactory {
                 promptManager: promptManager,
                 oracleViewModel: oracleViewModel,
                 apiSettingsViewModel: apiSettingsViewModel,
-                routerSettingsViewModel: routerSettingsViewModel,
+                makeRouterSettingsViewModel: makeRouterSettingsViewModel,
                 contextBuilderAgentViewModel: contextBuilderAgentViewModel,
                 agentModeViewModel: agentModeViewModel,
                 mcpServer: mcpServer,

@@ -171,7 +171,7 @@ The old native file-tree visualization is no longer a live product surface. Do n
 
 “File tree” remains valid when it refers to compatibility or textual context contracts, including the MCP `get_file_tree` tool, tool result cards, API/persisted symbols such as `FileTreeOption`, historical plans, and prompt/context output such as `<file_map>` / project structure maps. Contributor-facing UI and docs should prefer “project structure map” when describing generated textual context so it is not confused with the removed native UI.
 
-The old IDE-era Prompt selected-files panel is also removed. Do not add back `PresetBottomBar`, `SelectedFilesContentView`, `SelectedFilesPanelViewModel`, or the Prompt-owned copy/chat preset picker helpers. The compact Prompt selected-files UI remains `SelectedFilesGrid` plus `FilePreviewPopover`. Agent Mode owns its current selected-context workflow in Context Composer under `Features/AgentMode/Views/ContextDrawer`; see [`context-composer.md`](context-composer.md). The Settings chat preset picker lives under `Features/Settings`. Textual file previews use the read-only `TextKitView`; app syntax queries remain a separate parsing and validation concern rather than a colored preview renderer.
+The old IDE-era Prompt selected-files panel is also removed. Do not add back `PresetBottomBar`, `SelectedFilesContentView`, `SelectedFilesPanelViewModel`, or the Prompt-owned copy/chat preset picker helpers. Agent Mode owns its current selected-context workflow in Context Composer under `Features/AgentMode/Views/ContextDrawer`; see [`context-composer.md`](context-composer.md). The Settings chat preset picker lives under `Features/Settings`. Textual file previews use the read-only `TextKitView`; app syntax queries remain a separate parsing and validation concern rather than a colored preview renderer.
 
 ## Placement rules for new files
 
@@ -295,19 +295,17 @@ The guardrail script verifies:
 
 ## Contributor validation commands
 
-Run the smallest focused validation that covers your change, then broaden as needed:
+Run the narrowest focused validation that covers your change (see [`AGENTS.md`](../../AGENTS.md)); hosted CI runs the full sharded suite:
 
 ```bash
-make dev-swift-build PRODUCT=RepoPrompt
-make dev-swift-build PRODUCT=repoprompt-mcp
-make dev-test
 make guardrails
-make doctor
-make dev-build
-make dev-test
+make dev-lint                                 # Swift changes
+make dev-test MODULE=<Target>Tests            # app-free modularized targets
+make dev-test FILTER=<Suite>                  # focused app test suites
+make dev-swift-build PRODUCT=RepoPrompt       # or PRODUCT=repoprompt-mcp
 ```
 
-Use `make run` only when it is safe to stop any existing RepoPrompt instance and launch the debug app.
+Use `make dev-run` when live debug-app verification is needed.
 
 ## MCP server adapter boundary (M7)
 

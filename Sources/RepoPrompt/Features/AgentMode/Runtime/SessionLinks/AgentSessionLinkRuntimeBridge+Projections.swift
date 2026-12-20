@@ -1,4 +1,3 @@
-import AppKit
 import Combine
 import Foundation
 import RepoPromptACPProviders
@@ -8,6 +7,33 @@ import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
 import RepoPromptPersistence
 import RepoPromptSettingsCore
+
+/// One endpoint's refreshed projections: the Oversee rows the user sees and the inventory the
+/// observing agent may be told about. Built together from one authority read so the two can never
+/// be sourced from different membership snapshots.
+private struct EndpointProjection {
+    let props: AgentMonitorPillProps
+    let promptInventory: AgentSessionLinkPromptInventory
+    /// Present for every observer that currently holds — or has just stopped holding — a
+    /// collectable direct outbound link.
+    let passiveNotices: AgentSessionLinkPassiveStatusNotices.Snapshot?
+
+    /// Publish the pair only if the same endpoint still owns this projection.
+    @MainActor
+    func publish(
+        to endpoint: DomainAgentSessionLinkEndpointIdentity,
+        through host: any AgentSessionLinkEndpointQueryHost & AgentSessionLinkPublicationHost
+    ) -> Bool {
+        guard host.agentSessionLinkCandidate(for: endpoint, includeLocation: false) != nil else { return false }
+        host.agentSessionLinkPublishProjection(props, to: endpoint)
+        // Membership holds and inventory revisions remain the publication fence.
+        host.agentSessionLinkPublishPromptInventory(promptInventory, to: endpoint)
+        if let passiveNotices {
+            host.agentSessionLinkPublishPassiveStatusNotices(passiveNotices, to: endpoint)
+        }
+        return true
+    }
+}
 
 @MainActor
 extension AgentSessionLinkRuntimeBridge {
@@ -172,6 +198,10 @@ extension AgentSessionLinkRuntimeBridge {
     ///
     /// Scopes merge rather than overwrite: a status-only refresh queued behind a membership change
     /// must not narrow that pending full rebuild.
+    func refreshWakeSettingsProjection(for endpoint: DomainAgentSessionLinkEndpointIdentity) async {
+        await requestProjectionRefresh(.sessions([endpoint.sessionID]))
+    }
+
     func requestProjectionRefresh(_ scope: ProjectionRefreshScope = .full) async {
         await enqueueProjectionRefresh(scope).value
     }
@@ -265,14 +295,7 @@ extension AgentSessionLinkRuntimeBridge {
             )
             guard !isFrozenForTermination, self.host === host else { return }
             // An obsolete observer pair cannot discard the other observers in this scoped pass.
-            guard let projection else { continue }
-            guard host.agentSessionLinkCandidate(for: endpoint, includeLocation: false) != nil else { continue }
-            host.agentSessionLinkPublishProjection(projection.props, to: endpoint)
-            // Membership holds and inventory revisions remain the publication fence.
-            host.agentSessionLinkPublishPromptInventory(projection.promptInventory, to: endpoint)
-            if let passiveNotices = projection.passiveNotices {
-                host.agentSessionLinkPublishPassiveStatusNotices(passiveNotices, to: endpoint)
-            }
+            guard let projection, projection.publish(to: endpoint, through: host) else { continue }
             if snapshot.endpoints.contains(endpoint) {
                 projectedEndpoints.insert(endpoint)
             } else {
@@ -410,17 +433,6 @@ extension AgentSessionLinkRuntimeBridge {
             targetIneligibleReason: targetReason,
             observerIneligibleReason: AgentSessionLinkEndpointEligibility.addDisabledReason(candidate.eligibilityInput, roleAllowsOutboundMonitoring: candidate.roleAllowsOutboundMonitoring)
         )
-    }
-
-    /// One endpoint's refreshed projections: the Oversee rows the user sees and the inventory the
-    /// observing agent may be told about. Built together from one authority read so the two can never
-    /// be sourced from different membership snapshots.
-    private struct EndpointProjection {
-        let props: AgentMonitorPillProps
-        let promptInventory: AgentSessionLinkPromptInventory
-        /// Present for every observer that currently holds — or has just stopped holding — a
-        /// collectable direct outbound link.
-        let passiveNotices: AgentSessionLinkPassiveStatusNotices.Snapshot?
     }
 
     private func makeProjection(

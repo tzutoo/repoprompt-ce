@@ -50,9 +50,16 @@ enum AgentRunHostChildComposition {
             let canonical = AgentSessionPersistenceRuntime.CanonicalStorage(workspaceID: workspace.id) { id in
                 guard let snapshot = await activation.authority.canonicalWorkspaceSnapshot(id),
                       snapshot.document.workspaceID == id, snapshot.health != .removed else { return nil }
-                return try? JSONDecoder().decode(WorkspaceModel.self, from: snapshot.document.documentBytes)
+                return try? WorkspaceModel.sessionWorkspace(from: snapshot.document)
             }
-            child.scope.persistence.composition = storage.persistenceComposition(scope: child.scope, canonicalStorage: canonical)
+            let persistence = storage.persistenceComposition(scope: child.scope, canonicalStorage: canonical)
+            persistence.canonicalDisplayName = { workspace, tabID in
+                guard let workspace = workspace as? WorkspaceModel else { return nil }
+                let tab = workspace.composeTabs.first { $0.id == tabID }
+                    ?? workspace.stashedTabs.first { $0.tab.id == tabID }?.tab
+                return tab.map { AgentSessionRestoreSupport.normalizedSessionTitle($0.name) }
+            }
+            child.scope.persistence.composition = persistence
             do {
                 try await child.installWorkspaceActivation(
                     activation, attachmentWorkspaceDirectory: FileManager.default.temporaryDirectory,
@@ -65,7 +72,15 @@ enum AgentRunHostChildComposition {
             try await parent.requireCurrent()
             try await activation.retainHostFileResources(rootIDs: parent.rootLease.roots.map(\.id))
             try child.installHostRunExecution(
-                sessionTitle: { displayName($0.tabID) }, settings: settings, perf: perf, diagnostics: diagnostics
+                sessionTitle: { [weak activation, weak child] session in
+                    if let activation,
+                       let endpoint = child?.scope.linkExecution?.agentSessionLinkObserverEndpoint(tabID: session.tabID),
+                       let title = activation.executionSessionTitle(for: endpoint)
+                    {
+                        return title
+                    }
+                    return displayName(session.tabID)
+                }, settings: settings, perf: perf, diagnostics: diagnostics
             )
             try await child.registerHostCatalog(service: routeResources.transport)
             try await parent.requireCurrent()

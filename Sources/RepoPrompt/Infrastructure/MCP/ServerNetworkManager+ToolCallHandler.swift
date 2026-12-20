@@ -23,10 +23,20 @@ import SwiftUI
 private let log = mcpConnectionManagerLog
 
 extension ServerNetworkManager {
+    /// A refused request may never produce a tool card. Enqueue its veto on the current
+    /// attempt's mailbox before any suspension can replace that run's observers.
+    private func observeToolRequest(connectionID: UUID) {
+        guard let runID = runIDByConnectionID[connectionID], let observers = toolEventObservers[runID] else { return }
+        for observer in observers.values {
+            observer.onOrdinaryActivity?()
+        }
+    }
+
     nonisolated func handleCallTool(
         _ params: CallTool.Parameters,
         connectionID: UUID
     ) async -> CallTool.Result {
+        await observeToolRequest(connectionID: connectionID)
         let originalName = params.name
         let toolName = Self.canonicalToolName(for: originalName)
         connectionLog("tools/call received original=\(originalName) canonical=\(toolName) connection=\(connectionID)")
@@ -173,6 +183,13 @@ extension ServerNetworkManager {
         // never arguments, paths, or result bodies). No admission behavior change.
         let evidenceClock = ContinuousClock()
         let evidenceArrival = evidenceClock.now
+        let ingressClientName = await clientIdentifier(forConnection: connectionID)
+        let toolCallBudget = MCPToolCallBudget(
+            ingressInstant: evidenceArrival,
+            clientHardAbortSeconds: MCPTimeoutPolicy.clientHardAbortSeconds(
+                forCanonicalClientFamily: MCPClientIdentity.canonicalFamilyID(ingressClientName)
+            )
+        )
         let evidenceClass = MCPToolConcurrencyEvidenceClass(
             admissionClass: MCPDomainToolCatalog.admissionClass(for: toolName)
         )
@@ -188,6 +205,11 @@ extension ServerNetworkManager {
         }
         defer { endPreLimiterEnvelopeIfNeeded() }
 
+        // A self patch has no selector or nested args syntax. The generic normalizer
+        // would otherwise strip extras before the strict tool body could reject them.
+        if toolName == MCPWindowToolName.selfConfigureWake, AgentSelfMCPToolService.parseWakePatch(transportAnnotatedArguments) == nil {
+            return Self.toolErrorResult(rawJSON: false, message: AgentSelfMCPToolService.invalidWakePatchDetail)
+        }
         // Normalize arguments using shared module
         connectionLog("tools/call \(toolName): normalizing args")
         let normalized = MCPToolCallPreparation.normalize(
@@ -338,9 +360,9 @@ extension ServerNetworkManager {
                                 )
                         )
                     }
-                    // The chooser is a valid presentation target before it owns its first tab.
-                    guard toolName == MCPGlobalToolName.manageWorkspaces,
-                          cleanedArguments["action"]?.stringValue?.lowercased() == "switch",
+                    // The chooser is a valid presentation target before it owns its first tab
+                    // for workspace-catalog actions (list, switch, create, hide, unhide, delete).
+                    guard Self.allowsEmptyChooserTargetWindow(toolName: toolName, args: cleanedArguments),
                           routePolicy.purpose == .unknown, extractedContextID == nil, extractedTabID == nil,
                           let windowID = extractedWindowID, await MainActor.run(body: {
                               guard let window = WindowStatesManager.shared.mcpEnabledWindow(withID: windowID) else { return false }
@@ -398,6 +420,7 @@ extension ServerNetworkManager {
                     || toolName == MCPWindowToolName.becomeOverseer
                     || toolName == MCPWindowToolName.sessionAdmin
                     || toolName == MCPWindowToolName.selfNoop
+                    || toolName == MCPWindowToolName.selfConfigureWake
             )
                 ? await liveSessionLinkGrantSnapshot(connectionID: connectionID, modelOnly: isMemoryOnlyModelCall)
                 : nil
@@ -428,6 +451,7 @@ extension ServerNetworkManager {
                 where toolName == MCPWindowToolName.agentSessionLink
                 || toolName == MCPWindowToolName.becomeOverseer
                 || toolName == MCPWindowToolName.sessionAdmin
+                || toolName == MCPWindowToolName.selfConfigureWake
             {
                 #if DEBUG
                     await debugPolicyDiagnostic("toolsCallRejected", connectionID: connectionID, policy: effectivePolicy, extra: [
@@ -507,6 +531,7 @@ extension ServerNetworkManager {
                     || toolName == MCPWindowToolName.becomeOverseer
                     || toolName == MCPWindowToolName.sessionAdmin
                     || toolName == MCPWindowToolName.selfNoop
+                    || toolName == MCPWindowToolName.selfConfigureWake
             )
                 ? await liveSessionLinkGrantSnapshot(connectionID: connectionID, modelOnly: isMemoryOnlyModelCall)
                 : nil
@@ -534,7 +559,9 @@ extension ServerNetworkManager {
         } catch MCPDomainCallPolicyDenial.restricted {
             log.notice("Connection \(connectionID) attempted to call restricted tool \(toolName)")
             return Self.toolErrorResult(rawJSON: capturedRawJSON, message: "Tool '\(toolName)' is disabled for this connection.")
-        } catch MCPDomainCallPolicyDenial.roleUnavailable where toolName == MCPWindowToolName.sessionAdmin {
+        } catch MCPDomainCallPolicyDenial.roleUnavailable
+            where toolName == MCPWindowToolName.sessionAdmin || toolName == MCPWindowToolName.selfConfigureWake
+        {
             // Same uniform text as an ungranted call, so the role gate reveals nothing more.
             return Self.toolErrorResult(rawJSON: capturedRawJSON, message: "Tool '\(toolName)' is not available for this session.")
         } catch MCPDomainCallPolicyDenial.roleUnavailable {
@@ -602,22 +629,18 @@ extension ServerNetworkManager {
         // Tool definitions and handlers are resolved exactly once from the domain registry
         // after window routing chooses the canonical application/window scope.
         let bypassWindowRoutingForSnapshot = isMemoryOnlyModelCall || Self.shouldBypassWindowRouting(for: toolName)
-        connectionLog("tools/call \(toolName): reading MainActor routing state")
         if let admissionTimeout = promptExportAdmissionTimeoutResultIfExpired() {
             return await finishRequestProgress(admissionTimeout)
         }
-        let routingSnapshot: (Int, Bool) = await EditFlowPerf.measure(
+        let routingSnapshot: (Int, Bool) = EditFlowPerf.measure(
             EditFlowPerf.Stage.MCPToolCall.routingSnapshot,
             EditFlowPerf.Dimensions(toolName: toolName)
         ) {
-            await MainActor.run {
-                guard !bypassWindowRoutingForSnapshot, builderRegistration == nil else {
-                    return (0, false)
-                }
-                let windows = WindowStatesManager.shared.allWindows
-                let effectiveMode = WindowStatesManager.shared.isMultiWindowModeEffectivelyActive
-                return (windows.count, effectiveMode)
+            guard !bypassWindowRoutingForSnapshot, builderRegistration == nil else {
+                return (0, false)
             }
+            let snapshot = WindowRoutingSnapshotStore.sharedSnapshot()
+            return (snapshot.windowCount, snapshot.isMultiWindowModeEffectivelyActive)
         }
         if let admissionTimeout = promptExportAdmissionTimeoutResultIfExpired() {
             return await finishRequestProgress(admissionTimeout)
@@ -645,7 +668,23 @@ extension ServerNetworkManager {
             )
             : nil
         // One absolute deadline bounds both queue waits (connection lane, then window lease).
-        let admissionDeadline = promptExportExecutionEnvelope?.admissionDeadline ?? mutationCall?.preWriteWaitDeadline
+        // Non-exclusive calls (`.control` and read lanes) also receive a bounded admission wait
+        // clamped to any tighter client-safe completion deadline so calls cannot queue indefinitely.
+        let nonExclusiveAdmissionDeadline: MCPDomainAdmissionDeadline? = if promptExportExecutionEnvelope == nil, mutationCall == nil {
+            MCPDomainAdmissionDeadline(
+                instant: executionWatchdogEnvironment.now() + toolCallBudget.remainingAdmissionDuration(
+                    defaultBudget: MCPTimeoutPolicy.nonExclusiveAdmissionWaitBudget,
+                    now: evidenceClock.now
+                ),
+                now: executionWatchdogEnvironment.now,
+                sleep: executionWatchdogEnvironment.sleep
+            )
+        } else {
+            nil
+        }
+        let admissionDeadline = promptExportExecutionEnvelope?.admissionDeadline
+            ?? mutationCall?.preWriteWaitDeadline
+            ?? nonExclusiveAdmissionDeadline
         @Sendable func mutationWaitFailureResult(
             _ failure: MCPMutationRetryableFailure,
             settlement: String
@@ -752,12 +791,26 @@ extension ServerNetworkManager {
                     if mutationCall != nil {
                         return mutationWaitFailureResult(.admissionTimeout(), settlement: "admission_timeout")
                     }
-                    return promptExportAdmissionTimeoutResultIfExpired()
-                        ?? Self.executionContractToolErrorResult(
+                    if let promptExportTimeout = promptExportAdmissionTimeoutResultIfExpired() {
+                        return promptExportTimeout
+                    }
+                    if isPromptExport {
+                        return Self.executionContractToolErrorResult(
                             rawJSON: capturedRawJSON,
                             code: "tool_execution_admission_timeout",
                             message: "Tool '\(toolName)' could not enter its provider while preserving the export execution envelope."
                         )
+                    }
+                    return Self.executionContractToolErrorResult(
+                        rawJSON: capturedRawJSON,
+                        code: "tool_execution_admission_timeout",
+                        message: "Tool '\(toolName)' timed out waiting for connection lane admission. Retry the call.",
+                        metadata: [
+                            "retryable": .bool(true),
+                            "tool": .string(toolName),
+                            "lane": .string(callLane.rawValue)
+                        ]
+                    )
                 },
                 cancellationResult: {
                     endLaneQueue(.cancelled)
@@ -843,7 +896,6 @@ extension ServerNetworkManager {
                             // Hidden params like `_windowID` can explicitly redirect a call even
                             // when the connection already has a preferred window binding.
 
-                            let (windowCount, multiWindowModeEffective) = routingSnapshot
                             var chosenID: Int?
                             var singleWindowFallbackResolvedTool: MCPDomainHostResolution?
                             let windowStr: String
@@ -965,54 +1017,36 @@ extension ServerNetworkManager {
                                     )
                                 }
 
-                                // PRIORITY 3: Auto-route to active window when:
-                                // - Currently in single-window mode, OR
-                                // - Connection was established during single-window mode (stays bound even when more windows open)
-                                let connectedDuringSingleWindow: Bool
-                                if let recordedWindowCount = await self.windowCountAtConnectionTime[connectionID] {
-                                    connectedDuringSingleWindow = recordedWindowCount == 1
-                                } else if multiWindowModeEffective {
-                                    mcpRoutingLog("Auto-routing conn=\(connectionID): connect-time window count unavailable; treating as multi-window")
-                                    connectedDuringSingleWindow = false
-                                } else {
-                                    connectedDuringSingleWindow = windowCount == 1
-                                }
-                                let shouldAutoRouteToActiveWindow = !bypassWindowRouting
-                                    && chosenID == nil
-                                    && (!multiWindowModeEffective || connectedDuringSingleWindow)
-                                if shouldAutoRouteToActiveWindow {
-                                    // Find the window with active MCP tools
-                                    let activeWindowID = await WindowStatesManager.shared.firstMCPEnabledWindow()?.windowID
-                                    if let activeID = activeWindowID {
-                                        let reason = connectedDuringSingleWindow && multiWindowModeEffective
-                                            ? "single-window-at-connect"
-                                            : "no policy"
-                                        mcpRoutingLog("Auto-routing conn=\(connectionID) to active window=\(activeID) (\(reason))")
-                                        if await self.setAutomaticConnectionWindowMapping(connectionID, windowID: activeID) {
+                                // PRIORITY 3: Admission can suspend. The pre-admission snapshot is
+                                // diagnostic only. Infer from the current windows, and validate again
+                                // at publication after either lookup and persisted-affinity resolution.
+                                if !bypassWindowRouting, chosenID == nil {
+                                    let connectedCount = await self.windowCountAtConnectionTime[connectionID]
+                                    let topology = WindowRoutingSnapshotStore.sharedSnapshot()
+                                    let enabled = topology.permitsActiveWindowSelection(connectedWindowCount: connectedCount)
+                                        ? await WindowStatesManager.shared.mcpEnabledWindowIDs() : []
+                                    if let activeID = enabled.first {
+                                        if await self.setAutomaticConnectionWindowMapping(
+                                            connectionID, windowID: activeID, expectedTopology: topology, expectedEnabledWindowIDs: enabled
+                                        ) {
                                             chosenID = activeID
+                                            mcpRoutingLog("Auto-routing conn=\(connectionID) to active window=\(activeID)")
                                         } else {
                                             persistedRoutingAffinityBlocked = true
                                         }
-                                    }
-                                }
-
-                                // Preserve the legacy single-window fallback even when app routing has
-                                // not published a chosen window yet. The registry succeeds only when one
-                                // exact window scope owns this tool, so multi-window ambiguity still fails closed.
-                                if !bypassWindowRouting,
-                                   windowCount == 1,
-                                   chosenID == nil,
-                                   let fallback = try? await self.domainHost.resolveUniqueWindowTool(toolName: toolName),
-                                   case let .window(fallbackWindowID) = fallback.scope
-                                {
-                                    if await self.setAutomaticConnectionWindowMapping(connectionID, windowID: fallbackWindowID) {
-                                        singleWindowFallbackResolvedTool = fallback
-                                        chosenID = fallbackWindowID
-                                        mcpRoutingLog(
-                                            "Auto-routing conn=\(connectionID) to unique registered window=\(fallbackWindowID)"
-                                        )
-                                    } else {
-                                        persistedRoutingAffinityBlocked = true
+                                    } else if topology.windowCount == 1,
+                                              let fallback = try? await self.domainHost.resolveUniqueWindowTool(toolName: toolName),
+                                              case let .window(fallbackWindowID) = fallback.scope
+                                    {
+                                        if await self.setAutomaticConnectionWindowMapping(
+                                            connectionID, windowID: fallbackWindowID, expectedTopology: topology
+                                        ) {
+                                            singleWindowFallbackResolvedTool = fallback
+                                            chosenID = fallbackWindowID
+                                            mcpRoutingLog("Auto-routing conn=\(connectionID) to unique registered window=\(fallbackWindowID)")
+                                        } else {
+                                            persistedRoutingAffinityBlocked = true
+                                        }
                                     }
                                 }
 
@@ -1029,8 +1063,8 @@ extension ServerNetworkManager {
                                 // Only require explicit window selection when multi-window mode is effectively active.
                                 // bind_context is exempt because it is the public routing/binding entry point.
                                 if !bypassWindowRouting,
-                                   multiWindowModeEffective,
                                    chosenID == nil,
+                                   WindowRoutingSnapshotStore.sharedSnapshot().isMultiWindowModeEffectivelyActive,
                                    !Self.isWindowSelectionExempt(toolName: toolName, args: capturedArguments)
                                 {
                                     return Self.toolErrorResult(
@@ -1082,6 +1116,17 @@ extension ServerNetworkManager {
                                 }
                                 if deadlineExpired, mutationCall != nil {
                                     return mutationWaitFailureResult(.admissionTimeout(), settlement: "admission_timeout")
+                                }
+                                if deadlineExpired, !isPromptExport {
+                                    return Self.executionContractToolErrorResult(
+                                        rawJSON: capturedRawJSON,
+                                        code: "tool_execution_admission_timeout",
+                                        message: "Tool '\(toolName)' timed out waiting for resource admission. Retry the call.",
+                                        metadata: [
+                                            "retryable": .bool(true),
+                                            "tool": .string(toolName)
+                                        ]
+                                    )
                                 }
                                 return Self.executionContractToolErrorResult(rawJSON: capturedRawJSON, code: code, message: message)
                             }
@@ -1166,7 +1211,8 @@ extension ServerNetworkManager {
                                 claudeToolUseID: candidateClaudeToolUseID,
                                 codexCallID: candidateCodexCallID,
                                 codexThreadID: candidateCodexThreadID,
-                                publicationHandoff: publicationHandoff
+                                publicationHandoff: publicationHandoff,
+                                budget: toolCallBudget
                             )
                             if let runID = observerRunIDForCallbacksFinal {
                                 let observerState = EditFlowPerf.begin(

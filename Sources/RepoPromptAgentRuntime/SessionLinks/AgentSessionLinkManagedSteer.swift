@@ -1,4 +1,5 @@
 import Foundation
+import os
 import RepoPromptDomainRuntime
 
 // Value model for one managed cross-session `steer`: the provider route it was classified onto
@@ -28,49 +29,81 @@ package enum AgentSessionLinkManagedSteerOutcome: Equatable {
     case unconfirmed(message: String)
 }
 
-/// One-shot main-actor sink every managed submission route resolves exactly once.
+/// One-shot thread-safe sink every managed submission route resolves exactly once.
 ///
 /// Later resolutions are ignored, so a route that resolves on both a fast path and a teardown path
 /// reports whichever happened first. `awaitOutcome` is bounded: a route that never resolves reports
 /// `unconfirmed` rather than parking the observer's tool call forever.
-@MainActor
-package final class AgentSessionLinkManagedSteerSink {
-    package private(set) var outcome: AgentSessionLinkManagedSteerOutcome?
+package final class AgentSessionLinkManagedSteerSink: Sendable {
+    private struct State {
+        var outcome: AgentSessionLinkManagedSteerOutcome?
+        var appendedItemID: UUID?
+        var observers: [CheckedContinuation<AgentSessionLinkManagedSteerOutcome, Never>] = []
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    package var outcome: AgentSessionLinkManagedSteerOutcome? {
+        state.withLock(\.outcome)
+    }
+
     /// The attributed row the submission appended, recorded synchronously at append time.
-    package private(set) var appendedItemID: UUID?
-    private var continuation: CheckedContinuation<AgentSessionLinkManagedSteerOutcome, Never>?
+    package var appendedItemID: UUID? {
+        state.withLock(\.appendedItemID)
+    }
 
     package init() {}
 
     package func noteAppended(itemID: UUID) {
-        guard appendedItemID == nil else { return }
-        appendedItemID = itemID
+        state.withLock { state in
+            guard state.appendedItemID == nil else { return }
+            state.appendedItemID = itemID
+        }
     }
+
+    #if DEBUG
+        var test_observerCount: Int {
+            state.withLock { $0.observers.count }
+        }
+    #endif
 
     package func resolve(_ value: AgentSessionLinkManagedSteerOutcome) {
-        guard outcome == nil else { return }
-        outcome = value
-        let pending = continuation
-        continuation = nil
-        pending?.resume(returning: value)
+        let pending = state.withLock { state -> [CheckedContinuation<AgentSessionLinkManagedSteerOutcome, Never>] in
+            guard state.outcome == nil else { return [] }
+            state.outcome = value
+            let observers = state.observers
+            state.observers.removeAll()
+            return observers
+        }
+        for observer in pending {
+            observer.resume(returning: value)
+        }
     }
 
-    package func awaitOutcome(timeoutSeconds: TimeInterval) async -> AgentSessionLinkManagedSteerOutcome {
-        if let outcome { return outcome }
-        let timeout = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(max(0.1, timeoutSeconds) * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            self?.resolve(.unconfirmed(
-                message: "RepoPrompt did not observe the provider accept the steer in time."
-            ))
-        }
-        defer { timeout.cancel() }
-        return await withCheckedContinuation { continuation in
-            if let outcome {
-                continuation.resume(returning: outcome)
-                return
+    package func awaitOutcome(timeoutSeconds: TimeInterval?) async -> AgentSessionLinkManagedSteerOutcome {
+        if let existing = outcome { return existing }
+        let timeout = timeoutSeconds.map { seconds in
+            Task { [weak self] in
+                let bounded = min(max(0.1, seconds), Double(UInt64.max / 1_000_000_000))
+                try? await Task.sleep(for: .seconds(bounded))
+                guard !Task.isCancelled else { return }
+                self?.resolve(.unconfirmed(
+                    message: "RepoPrompt did not observe the provider accept the steer in time."
+                ))
             }
-            self.continuation = continuation
+        }
+        defer { timeout?.cancel() }
+        return await withCheckedContinuation { continuation in
+            let immediate = state.withLock { state -> AgentSessionLinkManagedSteerOutcome? in
+                if let outcome = state.outcome {
+                    return outcome
+                }
+                state.observers.append(continuation)
+                return nil
+            }
+            if let immediate {
+                continuation.resume(returning: immediate)
+            }
         }
     }
 }
@@ -85,17 +118,21 @@ package struct AgentSessionLinkManagedTurn {
     /// Attribution persisted on the transcript row, identical to a `send` row's badge.
     package let attribution: AgentCrossSessionAttribution
     package let sink: AgentSessionLinkManagedSteerSink
+    /// Narrow read-only liveness witness captured at admission (never re-invokes `commitAuthorization`).
+    package let liveness: AgentSessionLinkSendLivenessProbe?
 
     package init(
         candidate: AgentSessionLinkEndpointCandidate,
         providerText: String,
         attribution: AgentCrossSessionAttribution,
-        sink: AgentSessionLinkManagedSteerSink
+        sink: AgentSessionLinkManagedSteerSink,
+        liveness: AgentSessionLinkSendLivenessProbe? = nil
     ) {
         self.candidate = candidate
         self.providerText = providerText
         self.attribution = attribution
         self.sink = sink
+        self.liveness = liveness
     }
 }
 
@@ -173,24 +210,32 @@ package struct AgentNoncomposerTurn {
     package let endpoint: DomainAgentSessionLinkEndpointIdentity
     package let providerText: String
     package let attribution: AgentCrossSessionAttribution?
+    package let externalInputMetadata: AgentExternalInputMetadata?
     package let sink: AgentSessionLinkManagedSteerSink
+    package let liveness: AgentSessionLinkSendLivenessProbe?
 
     package init(
         endpoint: DomainAgentSessionLinkEndpointIdentity,
         providerText: String,
         attribution: AgentCrossSessionAttribution? = nil,
-        sink: AgentSessionLinkManagedSteerSink
+        externalInputMetadata: AgentExternalInputMetadata? = nil,
+        sink: AgentSessionLinkManagedSteerSink,
+        liveness: AgentSessionLinkSendLivenessProbe? = nil
     ) {
         self.endpoint = endpoint
         self.providerText = providerText
         self.attribution = attribution
+        self.externalInputMetadata = externalInputMetadata
         self.sink = sink
+        self.liveness = liveness
     }
 
     package init(managed turn: AgentSessionLinkManagedTurn) {
         endpoint = turn.candidate.domainEndpoint
         providerText = turn.providerText
         attribution = turn.attribution
+        externalInputMetadata = nil
         sink = turn.sink
+        liveness = turn.liveness
     }
 }

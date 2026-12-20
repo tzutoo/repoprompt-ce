@@ -898,35 +898,19 @@ extension CodexAgentModeCoordinator {
         } else {
             .deleteFiles
         }
-        var terminalBinding = terminalSessionBinder(session)
+        let terminalBinding = terminalSessionBinder(session)
         #if DEBUG
             let usesInjectedCut = session.test_flushQuietToolObservations != nil
         #else
             let usesInjectedCut = false
         #endif
         if !usesInjectedCut {
-            terminalBinding.hooks.flushQuietToolObservations = { [weak self, weak session] in
-                guard let self, let session, let runID = expectedRunID,
-                      session.isCurrentRunAttemptForCurrentBinding(ownership, expectedRunID: runID),
-                      session.quietLedger.acceptedDeclarationInvocationID(owner: ownership) != nil,
-                      !activeToolQuery(runID),
-                      !ServerNetworkManager.shared.hasPendingToolCardObservations(windowID: windowID, runID: runID),
-                      let tracker = toolTrackingByTabID[session.tabID] else { return false }
-                // Host-call identity may itself be waiting in this already-enqueued FIFO. Exact
-                // native result and complete host association remain mandatory at the second cut.
-                await tracker.waitForPendingEventDeliveries()
-                return true
-            }
-            terminalBinding.hooks.quietToolObservationsAreComplete = { [weak self, weak session] in
-                guard let self, let session, let runID = expectedRunID,
-                      session.isCurrentRunAttemptForCurrentBinding(ownership, expectedRunID: runID),
-                      let id = session.quietLedger.acceptedDeclarationInvocationID(owner: ownership),
-                      !activeToolQuery(runID),
-                      !ServerNetworkManager.shared.hasPendingToolCardObservations(windowID: windowID, runID: runID) else { return false }
-                return session.quietLedger.codexAssociationIsComplete(
-                    owner: ownership, hostID: id, runID: runID, threadID: session.codexConversationID
-                ) && session.quietLedger.declarationMaySeal(owner: ownership, canonicalInvocations: [id])
-            }
+            terminalBinding.terminalObservations = CodexTerminalObservationDelegate(
+                coordinator: self,
+                session: session,
+                ownership: ownership,
+                expectedRunID: expectedRunID
+            )
         }
         let request = AgentRunTerminalCommitBarrier.Request(
             binding: terminalBinding,
@@ -940,7 +924,8 @@ extension CodexAgentModeCoordinator {
                 : nil,
             attachmentDisposition: attachmentDisposition,
             finalizeNonCodexUsage: false,
-            supportsFollowUp: false,
+            // A provider retry owns this boundary. The explicit queue waits for its completion.
+            supportsFollowUp: providerSuccessor == nil,
             providerSuccessor: providerSuccessor,
             notifyTurnComplete: turnStatus == .completed && notifyOnCompleted,
             classifiesQuietCheckIn: classifiesQuietCheckIn,
@@ -1193,13 +1178,13 @@ extension CodexAgentModeCoordinator {
             persistenceRuntime?.scheduleSaveForCommandOutput(session: session, minInterval: 2.0)
         case let .approvalRequest(request):
             guard session.runState.isActive else { return }
-            CodexComputerUseWorkflow.logApprovalDecision(
+            CodexComputerUsePolicy.logApprovalDecision(
                 path: .approval, server: nil, armed: session.codexControllerFeatureState?.computerUseEnabled == true,
                 approvalPolicy: session.permissionProfile.codexApprovalPolicy, sandboxMode: session.permissionProfile.codexSandboxMode, outcome: "surface"
             )
             clearCodexPendingAuthRetryTurn(session)
             sealAssistantBoundary(session)
-            session.pendingApproval = request
+            session.enqueuePendingApproval(request)
             AgentSessionInteractionRuntime.reconcileInteractiveRunState(session)
             presentationRuntime.requestUIRefresh(for: session, urgent: true)
             mcpRuntime?.handleObservedMCPStateChange(for: session)
@@ -1238,7 +1223,7 @@ extension CodexAgentModeCoordinator {
                 await session.codexController?.respondToServerRequest(receipt: request.receipt, result: response.jsonObject)
                 return
             }
-            let autoApproveCompanion = CodexComputerUseWorkflow.automaticallyApprovesCompanion(
+            let autoApproveCompanion = CodexComputerUsePolicy.automaticallyApprovesCompanion(
                 armed: computerUseArmed && session.isCodexComputerUseArmed
                     && session.codexComputerUseOwnershipTransitionHolds.isEmpty && CodexComputerUseWorkflow.isEnabled,
                 approvalPolicy: session.permissionProfile.codexApprovalPolicy,
@@ -1249,7 +1234,7 @@ extension CodexAgentModeCoordinator {
                ?? (autoApproveCompanion ? request.companionOneShotAutoApprovalResponse : nil),
                let controller = session.codexController
             {
-                CodexComputerUseWorkflow.logApprovalDecision(
+                CodexComputerUsePolicy.logApprovalDecision(
                     path: .requestUserInput, server: request.repoPromptAutoApprovalVerified ? MCPIntegrationHelper.repoPromptMCPServerName : "computer-use", armed: true,
                     approvalPolicy: session.permissionProfile.codexApprovalPolicy, sandboxMode: session.permissionProfile.codexSandboxMode, outcome: "accept"
                 )
@@ -1263,7 +1248,7 @@ extension CodexAgentModeCoordinator {
                 return
             }
             if request.questions.contains(where: \.isLegacyMCPToolApproval) {
-                CodexComputerUseWorkflow.logApprovalDecision(
+                CodexComputerUsePolicy.logApprovalDecision(
                     path: .requestUserInput, server: request.repoPromptAutoApprovalVerified ? MCPIntegrationHelper.repoPromptMCPServerName : (request.computerUseCompanionVerified ? "computer-use" : nil), armed: computerUseArmed,
                     approvalPolicy: session.permissionProfile.codexApprovalPolicy, sandboxMode: session.permissionProfile.codexSandboxMode, outcome: "surface"
                 )
@@ -1434,7 +1419,7 @@ extension CodexAgentModeCoordinator {
                 {
                     return index
                 }
-                if let idx = CodexNativeSessionController.matchingBashToolResultIndex(
+                if let idx = CodexCommandExecutionTranscriptProjector.matchingBashToolResultIndex(
                     in: session.items,
                     toolName: toolName,
                     invocationID: invocationID,
@@ -1546,10 +1531,18 @@ extension CodexAgentModeCoordinator {
             if let completedIdentity {
                 upgradeCodexFallbackHookGateOwnerBlocker(to: completedIdentity, session: session)
             }
+            var earlyCompletion: EarlyCompletion?
+            defer {
+                if let earlyCompletion, earlyCompletionsByDispatchOwner[earlyCompletion.owner] === earlyCompletion {
+                    earlyCompletionsByDispatchOwner.removeValue(forKey: earlyCompletion.owner)
+                    earlyCompletion.sender?.resume()
+                }
+            }
             let providerSuccessor = await codexFallbackSuccessorForCompletion(
                 turnID: turnID,
                 status: status,
                 completedIdentity: completedIdentity,
+                earlyCompletion: &earlyCompletion,
                 session: session
             )
             abandonCodexFallbackQueueBlockedByTerminalTurn(
@@ -1753,5 +1746,53 @@ extension CodexAgentModeCoordinator {
                 )
             }
         #endif
+    }
+}
+
+@MainActor
+private final class CodexTerminalObservationDelegate: AgentRunTerminalObservationDelegate {
+    private weak var coordinator: CodexAgentModeCoordinator?
+    private weak var session: AgentTabSession?
+    private let ownership: AgentRunOwnership
+    private let expectedRunID: UUID?
+
+    init(
+        coordinator: CodexAgentModeCoordinator,
+        session: AgentTabSession,
+        ownership: AgentRunOwnership,
+        expectedRunID: UUID?
+    ) {
+        self.coordinator = coordinator
+        self.session = session
+        self.ownership = ownership
+        self.expectedRunID = expectedRunID
+    }
+
+    var canFlushQuietToolObservations: Bool {
+        true
+    }
+
+    func flushQuietToolObservations() async -> Bool {
+        guard let coordinator, let session, let runID = expectedRunID,
+              session.isCurrentRunAttemptForCurrentBinding(ownership, expectedRunID: runID),
+              session.quietLedger.acceptedDeclarationInvocationID(owner: ownership) != nil,
+              !coordinator.activeToolQuery(runID),
+              !ServerNetworkManager.shared.hasPendingToolCardObservations(windowID: coordinator.windowID, runID: runID),
+              let tracker = coordinator.toolTrackingByTabID[session.tabID] else { return false }
+        // Host-call identity may itself be waiting in this already-enqueued FIFO. Exact
+        // native result and complete host association remain mandatory at the second cut.
+        await tracker.waitForPendingEventDeliveries()
+        return true
+    }
+
+    func quietToolObservationsAreComplete() -> Bool {
+        guard let coordinator, let session, let runID = expectedRunID,
+              session.isCurrentRunAttemptForCurrentBinding(ownership, expectedRunID: runID),
+              let id = session.quietLedger.acceptedDeclarationInvocationID(owner: ownership),
+              !coordinator.activeToolQuery(runID),
+              !ServerNetworkManager.shared.hasPendingToolCardObservations(windowID: coordinator.windowID, runID: runID) else { return false }
+        return session.quietLedger.codexAssociationIsComplete(
+            owner: ownership, hostID: id, runID: runID, threadID: session.codexConversationID
+        ) && session.quietLedger.declarationMaySeal(owner: ownership, canonicalInvocations: [id])
     }
 }

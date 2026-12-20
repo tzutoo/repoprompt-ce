@@ -165,8 +165,13 @@ extension CodexAgentModeCoordinator {
 
     static func codexResumeCandidate(
         for session: AgentTabSession,
-        skipResumeWhenNoPriorCodexHistory: Bool
+        skipResumeWhenNoPriorCodexHistory: Bool,
+        isLocalHandover: Bool = false
     ) -> CodexNativeSessionController.SessionRef? {
+        // A rejected fresh handover can require transport reconnection without a thread to resume.
+        // A saved rollout still needs the controller's normal reference validation.
+        if isLocalHandover, session.codexRolloutPath == nil,
+           (session.codexConversationID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
         // A failed pre-turn start deliberately clears the transient reconnect flag,
         // but its previously committed reference remains the next send's candidate.
         guard session.codexNeedsReconnect
@@ -1499,6 +1504,7 @@ extension CodexAgentModeCoordinator {
         guard let runID = session.runID,
               var pendingTurn = session.codexPendingAuthRetryTurn,
               !pendingTurn.retryAttempted,
+              pendingTurn.externalInputFence?.isCurrent() != false,
               codexAuthRecoveryAttemptedRunIDs.insert(runID).inserted
         else {
             return false
@@ -1723,7 +1729,7 @@ extension CodexAgentModeCoordinator {
                 ?? AgentSessionLinkDispatchContext(session: session, dispatchID: replayDispatchID)
             let replayClaim = acceptedReplayClaim
             let replayProof: AgentSessionLinkProviderInputRelease.Proof?
-            if let replayClaim, !replayClaim.managedMetadataRequirements.isEmpty {
+            if let replayClaim, replayClaim.requiresProviderInputProof {
                 guard let linkExecutionRuntime else { return false }
                 replayProof = await linkExecutionRuntime.agentSessionLinkProveProviderInput(for: session, claim: replayClaim)
                 guard ownsReplayInput(), session.activeRunAttemptID == computerUseRecoveryAttemptID else { return false }
@@ -1758,26 +1764,39 @@ extension CodexAgentModeCoordinator {
                 }
                 guard await validateCodexComputerUseScope(session: session, controller: controller, activationID: computerUseActivationID) else { throw CancellationError() }
                 guard ownsReplayInput(),
+                      replayTurn.externalInputFence?.isCurrent() != false,
                       computerUseActivationID == nil || session.activeRunAttemptID == computerUseRecoveryAttemptID
                 else { throw CancellationError() }
                 var finalReplayText = replayText
+                var releasedReplayClaim: AgentSessionLinkOutboundPromptClaim?
+                let requiresLaneBatch = replayTurn.monitoringDispatchContext?.isPeriodic != true
+                    && originalMonitoringDispatchID?.isAutoWakeFamily == true
                 if let replayClaim {
-                    let requiresLaneBatch = replayTurn.monitoringDispatchContext?.isPeriodic != true
-                        && originalMonitoringDispatchID?.isAutoWakeFamily == true
                     guard let released = linkExecutionRuntime?.agentSessionLinkHandoffAcceptedReplay(
                         for: session, claim: replayClaim, proof: replayProof, requiresLaneBatch: requiresLaneBatch
                     ), !released.mustAbortDispatch else { throw CancellationError() }
+                    releasedReplayClaim = released.claim
                     finalReplayText = released.text(replayTurn.text)
                 }
                 let oracle = session.oracleBackgroundAwareness.reserve(session: session, providerID: ObjectIdentifier(controller))
                 defer { session.oracleBackgroundAwareness.release(oracle) }
+                guard replayTurn.externalInputFence?.isCurrent() != false else { throw CancellationError() }
                 let receipt = try await controller.startUserTurnWithPreparedPermissions(
                     text: oracle?.decorating(finalReplayText) ?? finalReplayText,
                     attachments: replayTurn.attachments,
                     model: replayTurn.model,
                     reasoningEffort: replayTurn.reasoningEffort,
-                    serviceTier: replayTurn.serviceTier
-                )
+                    serviceTier: replayTurn.serviceTier, isolation: #isolation
+                ) {
+                    guard let claim = releasedReplayClaim, claim.requiresProviderInputProof else { return nil }
+                    guard ownsReplayInput(), replayTurn.externalInputFence?.isCurrent() != false,
+                          session.activeRunAttemptID == computerUseRecoveryAttemptID,
+                          let retry = linkExecutionRuntime?.agentSessionLinkHandoffAcceptedReplay(
+                              for: session, claim: claim, proof: replayProof, requiresLaneBatch: requiresLaneBatch
+                          ), !retry.mustAbortDispatch else { throw CancellationError() }
+                    let baseline = retry.text(replayTurn.text)
+                    return oracle?.decorating(baseline) ?? baseline
+                }
                 session.oracleBackgroundAwareness.accept(oracle)
                 if let auditTurnID = replayTurn.auditTurnID {
                     session.updateAutomationAudit(turnID: auditTurnID) {

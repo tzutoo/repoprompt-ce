@@ -4,7 +4,6 @@ import os
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
-import RepoPromptMCPCore
 import RepoPromptProcess
 
 extension ACPAgentSessionController {
@@ -20,9 +19,15 @@ extension ACPAgentSessionController {
         writeReceipt: PromptWriteReceipt? = nil,
         maximumTextBytes: Int? = nil,
         steeringActivePrompt: Bool = false,
+        replacementToken: SteeringReplacementToken? = nil,
         acknowledgeBeforeTerminal: (@MainActor @Sendable () async -> Void)? = nil
     ) async throws {
         let promptTurnID = UUID()
+        if provider.providerID == .antigravity {
+            antigravityIdleStartTurnID = !steeringActivePrompt && state == .sessionOpen
+                && activePromptTurnID == nil && antigravityOpenToolIDs.isEmpty && !antigravityToolInventoryUncertain
+                ? promptTurnID : nil
+        }
         if !steeringActivePrompt {
             activePromptRequestKey = nil
             suppressSessionLoadReplayUpdates = false
@@ -85,7 +90,12 @@ extension ACPAgentSessionController {
                     "sessionId": sessionID,
                     "prompt": promptBlocks
                 ],
-                promptDispatch: PromptDispatch(turnID: promptTurnID, overlaps: steeringActivePrompt, receipt: writeReceipt)
+                promptDispatch: PromptDispatch(
+                    turnID: promptTurnID,
+                    overlaps: steeringActivePrompt,
+                    receipt: writeReceipt,
+                    replacementToken: replacementToken
+                )
             )
             #if DEBUG
                 if isRawACPCaptureEnabled {
@@ -126,8 +136,11 @@ extension ACPAgentSessionController {
             // Latched when the response arrived; only the preserved branch below sets it again.
             lastPromptFailurePreservedSession = false
             // Local admission refused before construction or transport; the connection is intact.
-            if refusedUnsupportedImages || error is PromptTextBudgetExceeded {
-                if state == .promptRunning {
+            if refusedUnsupportedImages || error is PromptTextBudgetExceeded || writeReceipt?.isRevokedBeforeWrite == true {
+                if let replacementToken {
+                    abandonSteeringReplacement(token: replacementToken)
+                }
+                if !steeringActivePrompt, state == .promptRunning {
                     state = .sessionOpen
                 }
                 throw error
@@ -203,10 +216,17 @@ extension ACPAgentSessionController {
             emit(.stream(AIStreamResult(type: "final_content", text: diagnosticMessage)))
         }
         retireSupersededPromptRequest(with: .acknowledgedSuccessor)
-        emit(.stream(messageStopResult(from: response, sessionID: sessionID, stopReason: stopReason)))
+        var stop = messageStopResult(from: response, sessionID: sessionID, stopReason: stopReason)
+        if antigravityIdleStartTurnID == promptTurnID, stopReason == "end_turn",
+           antigravityOpenToolIDs.isEmpty, !antigravityToolInventoryUncertain
+        {
+            stop.antigravityQuietEvidence = .idleStartEndTurn
+        }
+        emit(.stream(stop))
         emitTerminal(
             state: terminalState(for: stopReason),
-            errorText: terminalErrorText(for: stopReason)
+            errorText: terminalErrorText(for: stopReason),
+            promptTurnID: promptTurnID
         )
         if state != .closing, state != .closed {
             state = .sessionOpen
@@ -306,12 +326,12 @@ extension ACPAgentSessionController {
                     baseModelRaw: baseModel,
                     reasoningEffortRaw: resolvedEffort?.rawValue
                 )
-                // A rejected direct selection preserves the session's current model. Grok
-                // answers `session/set_model` with `_meta.model` = {"Ok": id} | {"Err": …};
-                // the Err variant is a failure even though the RPC itself succeeded. Fail
-                // closed: only an `Ok` echoing the requested base model may update local
-                // model authority — missing, malformed, or mismatched acknowledgements leave
-                // the session's real current model unknown, so local state must not move.
+                // A rejected direct selection preserves the session's current model. The
+                // provider owns the acknowledgement wire shape (it changed between grok 1.0.x
+                // and the unified 2.0.x agent-host). Fail closed: only a confirmed echo of the
+                // requested base model may update local model authority — missing, malformed,
+                // or mismatched acknowledgements leave the session's real current model
+                // unknown, so local state must not move.
                 let selectionBaselineSequence = inboundMessageSequence
                 let selectionResponse: RequestResponse
                 do {
@@ -319,40 +339,41 @@ extension ACPAgentSessionController {
                         method: selectionRequest.method,
                         params: selectionRequest.params
                     )
+                } catch let rejection as ACPDirectModelSelectionRejection {
+                    throw ControllerError.requestFailed("Grok Build rejected model '\(canonicalModel)': \(rejection.reason)", code: rejection.code)
                 } catch {
-                    // A throw here (timeout, EOF, cancellation, decode failure) is also an
-                    // ambiguous post-dispatch outcome: the request may have been applied.
-                    invalidateDirectModelAuthorityAfterAmbiguousOutcome(snapshotOptions: snapshotOptions)
+                    // Any other throw (timeout, EOF, cancellation, decode failure, other error
+                    // response) is an ambiguous post-dispatch outcome: the request may have
+                    // been applied.
+                    invalidateDirectModelAuthorityAfterAmbiguousOutcome(sessionID: sessionID, snapshotOptions: snapshotOptions)
                     throw error
                 }
-                let modelOutcome = (selectionResponse.result["_meta"] as? [String: Any])?["model"] as? [String: Any]
-                let hasOk = modelOutcome?.keys.contains("Ok") == true
-                let hasErr = modelOutcome?.keys.contains("Err") == true
-                if hasErr, !hasOk {
-                    // An exclusive Err is a confirmed rejection: the session's current model
-                    // is untouched, so local authority stays valid.
-                    let modelError = modelOutcome?["Err"] ?? "unknown"
-                    throw ControllerError.requestFailed("Grok Build rejected model '\(canonicalModel)': \(modelError)")
-                }
-                guard !hasErr,
-                      hasOk,
-                      let confirmedModel = modelOutcome?["Ok"] as? String,
-                      confirmedModel.trimmingCharacters(in: .whitespacesAndNewlines)
-                      .caseInsensitiveCompare(selectionRequest.expectedConfirmationModelRaw) == .orderedSame
-                else {
-                    // Ambiguous post-send outcome (missing/malformed/mixed/mismatched ack):
-                    // the server may or may not have applied anything, and neither the
-                    // requested nor the prior model is confirmed. Invalidate current
-                    // model/effort authority so stale state can never short-circuit a
-                    // corrective selection; the advertised options remain live and valid.
-                    invalidateDirectModelAuthorityAfterAmbiguousOutcome(snapshotOptions: snapshotOptions)
+                let effortConfirmedByAcknowledgement: Bool
+                switch directProvider.parseDirectModelSelectionAcknowledgement(
+                    selectionResponse.result,
+                    for: selectionRequest
+                ) {
+                case let .confirmed(effortConfirmed):
+                    effortConfirmedByAcknowledgement = effortConfirmed
+                case let .rejected(reason):
+                    // An exclusive rejection is confirmed: the session's current model is
+                    // untouched, so local authority stays valid.
+                    throw ControllerError.requestFailed("Grok Build rejected model '\(canonicalModel)': \(reason)")
+                case let .ambiguous(description):
+                    // Ambiguous post-send outcome: the server may or may not have applied
+                    // anything, and neither the requested nor the prior model is confirmed.
+                    // Invalidate current model/effort authority so stale state can never
+                    // short-circuit a corrective selection; the advertised options remain
+                    // live and valid.
+                    invalidateDirectModelAuthorityAfterAmbiguousOutcome(sessionID: sessionID, snapshotOptions: snapshotOptions)
                     throw ControllerError.protocolViolation(
-                        "Grok Build did not confirm model '\(canonicalModel)': unexpected session/set_model acknowledgement \(String(describing: modelOutcome))"
+                        "Grok Build did not confirm model '\(canonicalModel)': \(description)"
                     )
                 }
                 #if DEBUG
                     await debugSuspendConfigurationMutationPostcheckIfNeeded()
                 #endif
+                guard hasLiveProviderSession, self.sessionID == sessionID else { throw ControllerError.transportClosed }
                 // Never overwrite a different-base report that arrived after this acknowledgement.
                 if let reported = discoveredSessionModels,
                    reported.currentModelRaw != baseModel,
@@ -367,17 +388,25 @@ extension ACPAgentSessionController {
                 let updatedOptions = discoveredSessionModels?.options
                     ?? host.resolvedModelSnapshot(for: provider.providerID)?.options
                     ?? []
-                // The Ok confirms only the base. Preserve effort only from a report that
-                // arrived after dispatch and names this acknowledged base; a newer model-only
-                // or mode-only snapshot cannot turn old effort into fresh confirmation.
+                // A base-only acknowledgement confirms only the base. Preserve effort only
+                // from a report that arrived after dispatch and names this acknowledged base;
+                // a newer model-only or mode-only snapshot cannot turn old effort into fresh
+                // confirmation. An acknowledgement that echoed the exact requested effort
+                // confirms it, unless a report for this base arrived after the acknowledgement.
                 let reported = discoveredSessionModels
-                let hasFreshEffortReport = reported?.currentModelRaw == baseModel
+                let reportNamesBase = reported?.currentModelRaw == baseModel
+                let hasFreshEffortReport = reportNamesBase
                     && reported?.currentEffortInboundSequence.map { $0 > selectionBaselineSequence } == true
-                let updated = ACPDiscoveredSessionModels(
+                let hasPostAcknowledgementEffortReport = reportNamesBase
+                    && reported?.currentEffortInboundSequence.map { $0 > selectionResponse.inboundSequence } == true
+                var updated = ACPDiscoveredSessionModels(
                     options: updatedOptions,
                     currentModelRaw: baseModel,
                     currentEffortRaw: hasFreshEffortReport ? reported?.currentEffortRaw : nil
                 )
+                if effortConfirmedByAcknowledgement, !hasPostAcknowledgementEffortReport, let resolvedEffort {
+                    updated.currentEffortRaw = resolvedEffort.rawValue
+                }
                 discoveredSessionModels = updated
                 publishDiscoveredSessionModelsIfGloballyAuthoritative(updated)
                 return
@@ -445,7 +474,10 @@ extension ACPAgentSessionController {
     /// still the valid advertisement — but nothing about the session's current model or
     /// effort is confirmed anymore. Works for warmed-only sessions too (discoveredSessionModels
     /// may be nil there), and never promotes warmed data to live authority.
-    func invalidateDirectModelAuthorityAfterAmbiguousOutcome(snapshotOptions: [AgentModelOption]) {
+    func invalidateDirectModelAuthorityAfterAmbiguousOutcome(sessionID: String, snapshotOptions: [AgentModelOption]) {
+        // Shutdown fails pending RPCs. Their catch blocks must not republish a
+        // cleared selection over a newer session's catalog.
+        guard self.sessionID == sessionID, state != .closing, state != .closed else { return }
         let options = discoveredSessionModels?.options ?? snapshotOptions
         guard !options.isEmpty else { return }
         let cleared = ACPDiscoveredSessionModels(
@@ -771,6 +803,32 @@ extension ACPAgentSessionController {
         }
     }
 
+    /// Validate the owning run after a mode change, then check the provider's
+    /// live mode and the same pending approval immediately before writing.
+    package func respondToPendingPermissionAfterModeChange(
+        id: String, expectedID: UUID, authorize: @Sendable () async -> Bool
+    ) async -> Bool {
+        guard let key = permissionStorageKeyByApprovalID[id],
+              pendingPermissionRequests[key]?.request.id == expectedID,
+              await authorize(), state == .promptRunning,
+              permissionStorageKeyByApprovalID[id] == key,
+              let pending = pendingPermissionRequests[key], pending.request.id == expectedID
+        else { return false }
+        if provider.providerID == .cursor { return respondToPendingPermissionRequestForFullAccess(id: id) }
+        guard provider.providerID == .openCode,
+              sessionModeSnapshot?.currentValue == OpenCodeAgentConfig.managedFullAccessSessionModeID,
+              let option = preferredAllowOptionID(for: pending.options, sessionScoped: true)
+        else { return false }
+        do {
+            try sendPermissionSelectionResponse(id: pending.rpcID, optionID: option)
+            removePendingPermissionRequest(approvalID: id)
+            return true
+        } catch {
+            log("Failed to respond to pending OpenCode permission request: \(error.localizedDescription)")
+            return false
+        }
+    }
+
     /// Applying full access to an already surfaced prompt uses the same per-request
     /// policy as a new request. Ineligible prompts remain available for manual approval.
     @discardableResult
@@ -853,6 +911,12 @@ extension ACPAgentSessionController {
     }
 
     package func cancelPrompt() async {
+        if let held = heldSteeringReplacement {
+            heldSteeringReplacement = nil
+            if let terminal = held.heldTerminal {
+                emitTerminal(state: terminal.state, errorText: terminal.errorText)
+            }
+        }
         guard sessionID != nil else { return }
         do {
             try sendSessionCancelNotification()
@@ -868,7 +932,25 @@ extension ACPAgentSessionController {
         }
     #endif
 
+    package func abandonSteeringReplacement(token: SteeringReplacementToken) {
+        guard let held = heldSteeringReplacement, held.token == token else { return }
+        heldSteeringReplacement = nil
+        if let terminal = held.heldTerminal {
+            emitTerminal(state: terminal.state, errorText: terminal.errorText)
+        }
+    }
+
     package func interruptActivePromptForSteering(timeoutSeconds: TimeInterval = 15) async throws {
+        _ = try await interruptActivePromptForSteering(
+            timeoutSeconds: timeoutSeconds,
+            replacementBatchID: nil
+        )
+    }
+
+    package func interruptActivePromptForSteering(
+        timeoutSeconds: TimeInterval = 15,
+        replacementBatchID: UUID?
+    ) async throws -> SteeringInterruptDisposition {
         guard sessionID != nil else {
             throw ControllerError.invalidState(expected: "sessionOpen or promptRunning", actual: state)
         }
@@ -892,27 +974,64 @@ extension ACPAgentSessionController {
             guard state == .promptRunning || state == .sessionOpen else {
                 throw ControllerError.invalidState(expected: "sessionOpen or promptRunning", actual: state)
             }
-            if state == .promptRunning {
-                log("ACP steering interrupt sending session/cancel turn=\(promptTurnID)")
-                try sendSessionCancelNotification()
-            } else {
-                log("ACP steering interrupt waiting stale active turn=\(promptTurnID) state=\(state.rawValue)")
+            let token = replacementBatchID.map {
+                SteeringReplacementToken(predecessorPromptTurnID: promptTurnID, replacementBatchID: $0)
             }
-            cancelPendingPermissionRequestsLocally()
-            try await waitForPromptSettlement(turnID: promptTurnID, timeoutSeconds: timeoutSeconds)
+            if let token {
+                heldSteeringReplacement = HeldSteeringReplacement(token: token, heldTerminal: nil)
+            }
+            do {
+                if state == .promptRunning {
+                    log("ACP steering interrupt sending session/cancel turn=\(promptTurnID)")
+                    try sendSessionCancelNotification()
+                } else {
+                    log("ACP steering interrupt waiting stale active turn=\(promptTurnID) state=\(state.rawValue)")
+                }
+                cancelPendingPermissionRequestsLocally()
+                try await waitForPromptSettlement(turnID: promptTurnID, timeoutSeconds: timeoutSeconds)
+            } catch {
+                if let token {
+                    abandonSteeringReplacement(token: token)
+                }
+                throw error
+            }
             if activePromptTurnID == promptTurnID {
                 log("ACP steering interrupt clearing settled turn still marked active turn=\(promptTurnID) state=\(state.rawValue)")
                 settlePromptTurn(promptTurnID, result: .success(()))
             }
             log("ACP steering interrupt prompt settled turn=\(promptTurnID) state=\(state.rawValue) hasActiveTurn=\(activePromptTurnID != nil)")
-            guard state != .closing, state != .closed else {
+            guard state != .closing, state != .closed, state != .failed else {
+                if let token {
+                    abandonSteeringReplacement(token: token)
+                }
                 throw ControllerError.transportClosed
+            }
+            if let token {
+                if let held = heldSteeringReplacement, held.token == token {
+                    if held.heldTerminal?.state == .completed {
+                        abandonSteeringReplacement(token: token)
+                        if state == .promptRunning {
+                            state = .sessionOpen
+                        }
+                        return .predecessorCompleted
+                    }
+                    resetPerTurnStateForSteeringPrompt()
+                    if state == .promptRunning {
+                        state = .sessionOpen
+                    }
+                    return .interrupted(token)
+                }
+                // Token was cleared while awaiting settlement (e.g. Stop or process-wide failure).
+                if state == .promptRunning {
+                    state = .sessionOpen
+                }
+                return .predecessorCompleted
             }
             resetPerTurnStateForSteeringPrompt()
             if state == .promptRunning {
                 state = .sessionOpen
             }
-            return
+            return .predecessorCompleted
         }
 
         guard state == .sessionOpen || state == .promptRunning else {
@@ -924,7 +1043,15 @@ extension ACPAgentSessionController {
         } else {
             log("ACP steering interrupt skipped; controller already sessionOpen")
         }
-        resetPerTurnStateForSteeringPrompt()
+        if replacementBatchID == nil {
+            resetPerTurnStateForSteeringPrompt()
+            return .predecessorCompleted
+        }
+        if !didEmitTerminal {
+            resetPerTurnStateForSteeringPrompt()
+            return .readyWithoutPredecessor
+        }
+        return .predecessorCompleted
     }
 
     func sendSessionCancelNotification() throws {

@@ -17,6 +17,9 @@ class WindowState: ObservableObject {
 
     /// Single shared MCP service instance across all windows
     static let sharedMCPService = AppGlobalMCPServiceComposition.transport
+    static var sharedMCPWindowRouting: WindowRoutingService {
+        AppGlobalMCPServiceComposition.shared.windowRoutingService
+    }
 
     // MARK: - Window identification
 
@@ -41,6 +44,12 @@ class WindowState: ObservableObject {
     /// Why this window was created (`nil` for SwiftUI's own launch/reopen window).
     let openIntent: MainWindowOpenIntent?
 
+    /// Registration and pending-window lookup must match the same request.
+    var mcpOpenRequestID: UUID? {
+        guard case let .mcp(requestID)? = openIntent else { return nil }
+        return requestID
+    }
+
     /// Pending frame/tab-group restoration applied as soon as `nsWindow` (and any tab host) attaches.
     var pendingRestorePlacement: WindowRestorePlacementPlanner.Placement?
 
@@ -59,7 +68,7 @@ class WindowState: ObservableObject {
             guard oldValue != isClosing else { return }
             // Exact candidate lookup excludes this window only after the flag changes.
             AgentSessionLinkCandidateReadinessSignal.didChange()
-            WindowStatesManager.shared.schedulePreparedOversightCleanup()
+            WindowStatesManager.shared.sessionLinkHost.schedulePreparedOversightCleanup()
         }
     }
 
@@ -84,8 +93,8 @@ class WindowState: ObservableObject {
 
     // MARK: - Per-Window View Models
 
-    private let chooserResources: AgentHostWorkspaceResources
-    private let chooserSearchService: WorkspaceSearchService
+    let chooserResources: AgentHostWorkspaceResources
+    let chooserSearchService: WorkspaceSearchService
     var workspaceResources: AgentHostWorkspaceResources {
         AgentHostWorkspaceResources(files: workspaceFileContextStore, contexts: chooserResources.contexts)
     }
@@ -104,7 +113,7 @@ class WindowState: ObservableObject {
     let promptManager: PromptViewModel
     let oracleViewModel: OracleViewModel
     let apiSettingsViewModel: APISettingsViewModel
-    let routerSettingsViewModel: RouterSettingsViewModel
+    @DeferredRouterSettingsPresentation var routerSettingsViewModel: RouterSettingsViewModel
     let contextBuilderAgentViewModel: ContextBuilderAgentViewModel
     let agentModeViewModel: AgentModeViewModel
     #if DEBUG
@@ -128,9 +137,9 @@ class WindowState: ObservableObject {
     let workspaceCatalogStore: WorkspaceCatalogStore?
     let workspaceRuntimeRegistry: WorkspaceRuntimeRegistry?
     @Published private(set) var activeWorkspaceRuntime: WorkspaceRuntime?
-    private var activeWorkspaceRuntimeLease: WorkspaceRuntimeLease?
-    private var workspaceRuntimeSyncGeneration: UInt64 = 0
-    private var workspaceRuntimeSyncTask: Task<Void, Never>?
+    var activeWorkspaceRuntimeLease: WorkspaceRuntimeLease?
+    var workspaceRuntimeSyncGeneration: UInt64 = 0
+    var workspaceRuntimeSyncTask: Task<Void, Never>?
     let domainWorkspacePresentationBridge: DomainWorkspacePresentationBridge?
     weak var windowStatesManager: WindowStatesManager?
 
@@ -149,9 +158,8 @@ class WindowState: ObservableObject {
     var isAgentSidebarCollapsed = false
     /// Narrow titlebar state observed only by the principal toolbar title cluster.
     let agentChatTitleCluster = AgentChatTitleClusterModel(title: WindowTitleFormatter.defaultTitle)
-    /// The workspace colour sticker and its picker, fed from the resolved title; observed only by
-    /// the sticker buttons in the sidebar's titlebar cluster and the leading titlebar accessory.
-    let workspaceSticker = WorkspaceStickerModel()
+    /// Isolate workspace colour changes from window-wide observation.
+    let workspaceAccent = WorkspaceAccentModel()
 
     /// The sticky instance number assigned for this window's workspace, qualified by that workspace.
     /// Installed only by `setWorkspaceInstanceAssignment(_:)`; never allocated here.
@@ -397,6 +405,7 @@ class WindowState: ObservableObject {
             AgentSessionLinkRuntimeBridge.shared.noteOversightWindowClosing(windowID: windowID)
         }
         isClosing = true
+        windowStatesManager?.scheduleMCPApprovalHostUpdate()
         if !manager.isTerminating, preservingOversightIntent, !isRequestingWorkspaceDeletionClose,
            let host = agentModeViewModel.detachExecutionForWindowClose()
         {
@@ -663,7 +672,7 @@ class WindowState: ObservableObject {
         promptManager = composition.promptManager
         oracleViewModel = composition.oracleViewModel
         apiSettingsViewModel = composition.apiSettingsViewModel
-        routerSettingsViewModel = composition.routerSettingsViewModel
+        _routerSettingsViewModel = DeferredRouterSettingsPresentation(composition.makeRouterSettingsViewModel)
         contextBuilderAgentViewModel = composition.contextBuilderAgentViewModel
         agentModeViewModel = composition.agentModeViewModel
         #if DEBUG
@@ -679,9 +688,6 @@ class WindowState: ObservableObject {
         workspaceRuntimeRegistry = composition.workspaceRuntimeRegistry
         domainWorkspacePresentationBridge = composition.domainWorkspacePresentationBridge
 
-        workspaceSticker.onSelectColor = { [weak self] workspaceID, color in
-            self?.setTitleWorkspaceColor(color, expectedWorkspaceID: workspaceID)
-        }
         contextBuilderAgentViewModel.onRevealPendingQuestion = { [weak self] tabID in
             guard let self,
                   WindowStatesManager.shared.allWindows.contains(where: { $0.windowID == self.windowID })
@@ -942,110 +948,16 @@ class WindowState: ObservableObject {
         displayedWindowTitle = title
     }
 
+    func setActiveWorkspaceRuntime(_ runtime: WorkspaceRuntime?) {
+        activeWorkspaceRuntime = runtime
+    }
+
     // MARK: - Window ID Management
 
     /// Returns the ID of the most recently created window
     static func latestWindowID() -> Int {
         windowCounter
     }
-
-    // MARK: - Process-Owned WorkspaceRuntime Viewport Binding
-
-    @discardableResult
-    private func installFileResources(runtime: WorkspaceRuntime?) -> [Task<Void, Never>] {
-        let store = runtime?.fileContextStore ?? chooserResources.files
-        guard store !== workspaceFileContextStore else { return [] }
-        let search = runtime?.searchService ?? chooserSearchService
-        let previous = workspaceFilesViewModel.bindFileStore(store, viewportID: runtime == nil ? nil : windowID)
-        selectionCoordinator.bindFileStore(store)
-        workspaceManager.workspaceSearchService = search
-        workspaceManager.checkoutRefreshService = WorkspaceCheckoutRefreshService(store: store, searchService: search)
-        return previous
-    }
-
-    func syncWorkspaceRuntimeAttachment(workspaceID: UUID?) {
-        guard let registry = workspaceRuntimeRegistry else { return }
-        if let workspaceID, activeWorkspaceRuntime?.workspaceID == workspaceID { return }
-        workspaceRuntimeSyncGeneration &+= 1
-        let generation = workspaceRuntimeSyncGeneration
-        let viewportID = DomainWorkspaceViewportID.window(windowID)
-        let priorTask = workspaceRuntimeSyncTask
-        let outgoingStore = workspaceFileContextStore
-        let outgoingViewport = workspaceFilesViewModel.runtimeViewportID
-        let bindsFileResources = workspaceManager.awaitWorkspaceFileResources != nil
-        let oldSubscriptions = bindsFileResources ? installFileResources(runtime: nil) : []
-        activeWorkspaceRuntimeLease = nil
-        activeWorkspaceRuntime = nil
-
-        let target = workspaceID.flatMap { workspaceManager.workspace(withID: $0) }
-        let targetContext = target?.activeComposeTabID
-        let roots = target?.repoPaths ?? []
-        workspaceRuntimeSyncTask = Task { [weak self] in
-            await priorTask?.value
-            for task in oldSubscriptions {
-                await task.value
-            }
-            if let outgoingViewport { await outgoingStore.detachAllRootPresentations(viewportID: outgoingViewport) }
-            guard let self, workspaceRuntimeSyncGeneration == generation else { return }
-            guard !isClosing, let workspaceID else {
-                _ = await registry.release(viewportID: viewportID)
-                return
-            }
-            let lease = await registry.acquire(workspaceID: workspaceID, viewportID: viewportID, contextID: targetContext, rootPaths: roots)
-            guard !isClosing, workspaceRuntimeSyncGeneration == generation else { return }
-            if bindsFileResources {
-                let settings = workspaceFilesViewModel.settingsStore
-                await lease.runtime.fileContextStore.setNonGitCodeMapsEnabled(settings.nonGitCodeMapsEnabled)
-                await lease.runtime.fileContextStore.setCodeMapsGloballyDisabled(settings.globalCodeMapsDisabled())
-                guard !isClosing, workspaceRuntimeSyncGeneration == generation else { return }
-                installFileResources(runtime: lease.runtime)
-            }
-            activeWorkspaceRuntimeLease = lease
-            activeWorkspaceRuntime = lease.runtime
-        }
-    }
-
-    func syncWorkspaceRuntimeContext(tabID: UUID?) {
-        guard let registry = workspaceRuntimeRegistry, !isClosing,
-              workspaceManager.activeWorkspaceID != nil
-        else { return }
-        let viewportID = DomainWorkspaceViewportID.window(windowID)
-        let priorTask = workspaceRuntimeSyncTask
-        workspaceRuntimeSyncTask = Task {
-            await priorTask?.value
-            _ = await registry.updateContext(viewportID: viewportID, contextID: tabID)
-        }
-    }
-
-    func syncWorkspaceRuntimeRoots(workspaceID: UUID, rootPaths: [String]) {
-        guard let registry = workspaceRuntimeRegistry, !isClosing else { return }
-        let priorTask = workspaceRuntimeSyncTask
-        workspaceRuntimeSyncTask = Task {
-            await priorTask?.value
-            _ = await registry.updateRoots(workspaceID: workspaceID, rootPaths: rootPaths)
-        }
-    }
-
-    func detachWorkspaceRuntimeForWindowClose() async {
-        workspaceRuntimeSyncGeneration &+= 1
-        let priorTask = workspaceRuntimeSyncTask
-        workspaceRuntimeSyncTask = nil
-        activeWorkspaceRuntimeLease = nil
-        activeWorkspaceRuntime = nil
-        await priorTask?.value
-        if let viewportID = workspaceFilesViewModel.runtimeViewportID {
-            await workspaceFileContextStore.detachAllRootPresentations(viewportID: viewportID)
-        }
-        if let registry = workspaceRuntimeRegistry {
-            _ = await registry.release(viewportID: .window(windowID))
-        }
-    }
-
-    #if DEBUG
-        func awaitWorkspaceRuntimeSyncForTesting() async {
-            await workspaceRuntimeSyncTask?.value
-        }
-    #endif
 
     // MARK: - Teardown
 

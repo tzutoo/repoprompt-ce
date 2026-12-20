@@ -78,6 +78,7 @@ extension AgentModeViewModel {
     /// committed .cancelled run must not count as live forever.
     private func providerSwitchSourceIsSettled(_ session: TabSession) -> Bool {
         !session.runState.isActive && session.agentTask == nil && !session.terminalCommitInProgress && session.activeRunOwnership == nil
+            && !session.composerState.hasDispatchingTurns && !runtimeSessionStore.attachments.hasUnsettledFiles(for: session)
     }
 
     enum ProviderSwitchDeadline: Hashable {
@@ -510,7 +511,7 @@ extension AgentModeViewModel {
         let nextSequence = session.nextSequenceIndex
         let state = session.runState
         let originalSlot = preview.originalHandoff
-        let stale = AgentSessionLinkExecutionRuntime.providerSwitchNeedsReview(session)
+        let stale = AgentSessionLinkDeliveryReadiness.providerSwitchNeedsReview(session)
         let composition = preview.composition
         let wrapped = composeProviderSwitchPreviewDraft(composition, destination: preview.destination, session: session)
         let live: @MainActor () -> Bool = { [weak self] in
@@ -539,13 +540,22 @@ extension AgentModeViewModel {
             refreshProviderSwitchPreviewAfterDrift(preview)
             return
         }
+        let pendingMessageBytes = linkExecutionRuntime.pendingOverseerMessageRenderedBytes(for: session)
         let budget = AgentProviderHandover.Budget(
             catalogWindow: linkExecutionRuntime.providerSwitchCatalogWindow(agent: preview.destination, model: preview.model),
             instructions: preview.instructions, composedInput: "\n\n" + composed, isPreview: true,
             codexCarrierScalars: preview.destination == .codexExec
-                ? AgentProviderHandover.codexCarrierAllowance(composedInput: composed, parkedNote: session.selfCompactState.parkedNote?.frame) : nil,
+                ? AgentProviderHandover.codexCarrierAllowance(
+                    composedInput: composed,
+                    parkedNote: session.selfCompactState.parkedNote?.frame,
+                    pendingOverseerMessageScalars: pendingMessageBytes
+                ) : nil,
             antigravityCarrierBytes: preview.destination == .antigravity
-                ? AgentProviderHandover.antigravityCarrierAllowance(composedInput: composed, instructions: preview.instructions) : nil
+                ? AgentProviderHandover.antigravityCarrierAllowance(
+                    composedInput: composed,
+                    instructions: preview.instructions,
+                    pendingOverseerMessageBytes: pendingMessageBytes
+                ) : nil
         )
         let server = preview.destination == .grokBuild ? RepoPromptMCPServerConfiguration.grokBuildRuntimeServerName : MCPIntegrationHelper.repoPromptMCPServerName
         let reference = try? session.activeAgentSessionID.flatMap {
@@ -796,7 +806,7 @@ extension AgentModeViewModel {
                 transcript: session.transcript, items: session.items,
                 nextSequence: session.nextSequenceIndex, state: session.runState,
                 originalSlot: preview.originalHandoff,
-                stale: AgentSessionLinkExecutionRuntime.providerSwitchNeedsReview(session), source: source,
+                stale: AgentSessionLinkDeliveryReadiness.providerSwitchNeedsReview(session), source: source,
                 reference: preview.historyReference, budget: budget
             )
             let carrier: AgentProviderHandover.Carrier? = switch preview.selected ?? .history {

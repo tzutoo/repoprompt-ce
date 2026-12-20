@@ -45,19 +45,26 @@ extension AgentSessionLinkExecutionRuntime {
         // Steering recovery restores a queued instruction's draft into the composer. A managed
         // steer carries none, so a withdrawn one can never reappear as the target user's draft.
         let restorableDraftText = managedTurn == nil ? trimmedText : ""
+        let inputAdmission: AgentProviderInputAdmission? = originatingCommand.flatMap(AgentSessionRuntimeStore.WriterReceipt.init).map { writer in
+            .init(isCurrent: { [weak session] in
+                guard let session else { return false }
+                return writer.disposition(for: session) == .current
+            }, ownsCleanup: { [weak session] in
+                guard let session else { return false }
+                return writer.disposition(for: session) != .claimLost
+            })
+        }
         switch route {
         case .acpPrompt:
             // ACP live steering uses the same serialized queued-flush shape as
             // Claude native steering. The run service waits for MCP tools to go idle,
             // sends session/cancel, waits for the active ACP prompt to settle, then
             // submits the steering session/prompt. Do not prompt directly here.
-            let interruptedPromptProviderText = Self.interruptedACPProviderText(for: session, before: userItem)
             let steering = TabSession.ACPSteeringInstruction(
                 id: UUID(),
                 targetRunID: session.runID,
                 targetRunAttemptID: session.activeRunAttemptID,
                 providerText: wrappedText,
-                interruptedPromptProviderText: interruptedPromptProviderText,
                 attachments: attachmentsToSend,
                 taggedFileAttachments: taggedFilesToSend,
                 draftText: restorableDraftText,
@@ -68,11 +75,13 @@ extension AgentSessionLinkExecutionRuntime {
                         sink: $0.sink,
                         attributedItemID: userItem.id,
                         endpoint: $0.endpoint,
-                        attribution: $0.attribution
+                        attribution: $0.attribution,
+                        liveness: $0.liveness
                     )
                 },
                 skipsSlashExpansion: skipsSlashExpansion,
-                providerTaggedFileAttachments: providerTaggedFiles
+                providerTaggedFileAttachments: providerTaggedFiles,
+                runtimeInputAdmission: inputAdmission
             )
             let command = originatingCommand ?? instructionCommand(for: session)
             #if DEBUG
@@ -92,15 +101,7 @@ extension AgentSessionLinkExecutionRuntime {
                 localComposerCandidate: localComposerCandidate, skipsSlashExpansion: skipsSlashExpansion,
                 providerTaggedFiles: providerTaggedFiles,
                 accepted: { managedTurn?.sink.resolve(.delivered(.queuedInterrupt)) },
-                inputAdmission: originatingCommand.flatMap(AgentSessionRuntimeStore.WriterReceipt.init).map { writer in
-                    .init(isCurrent: { [weak session] in
-                        guard let session else { return false }
-                        return writer.disposition(for: session) == .current
-                    }, ownsCleanup: { [weak session] in
-                        guard let session else { return false }
-                        return writer.disposition(for: session) != .claimLost
-                    })
-                }
+                inputAdmission: inputAdmission
             )
         }
     }
@@ -128,7 +129,7 @@ extension AgentSessionLinkExecutionRuntime {
         }, ownsCleanup: { [weak session] in
             guard let session else { return false }
             return receipt.disposition(for: session) != .claimLost
-        })
+        }, externalInputFence: environment.externalInputFence)
         let wrapped = workflow?.wrapUserText(
             session.isCodexComputerUseArmed
                 ? CodexComputerUseWorkflow.renderProviderPrompt(userInstructions: turn.providerText) : turn.providerText,
@@ -142,7 +143,8 @@ extension AgentSessionLinkExecutionRuntime {
         session.noteAcceptedTaskInput()
         let row = AgentChatItem.user(
             displayText, sequenceIndex: session.nextSequenceIndex, workflow: workflow,
-            crossSessionAttribution: turn.attribution, dispatchedProviderText: wrapped
+            crossSessionAttribution: turn.attribution, externalInputMetadata: turn.externalInputMetadata,
+            dispatchedProviderText: wrapped
         )
         let rollback = owner.turnTiming.recordAgentTurnUserAnchor(for: session, userItem: row)
         session.appendItem(row)
@@ -160,7 +162,8 @@ extension AgentSessionLinkExecutionRuntime {
         cancelAgentSessionLinkAutoWake(for: turn.endpoint, reason: .localUserWon)
         owner.presentation.bindingChanged(session)
         owner.persistence.scheduleSave(for: session)
-        wakeInputWaiters(session: session, message: displayText, environment: environment, isManaged: true)
+        // Wait results are provider-facing, not transcript display text.
+        wakeInputWaiters(session: session, message: turn.externalInputMetadata == nil ? displayText : turn.providerText, environment: environment, isManaged: true)
 
         if session.selectedAgent != .codexExec {
             let preview = AgentSessionProviderInputRuntime.renderProviderMessage(text: wrapped, attachments: [], agent: session.selectedAgent)
@@ -201,13 +204,14 @@ extension AgentSessionLinkExecutionRuntime {
             guard let service = owner.execution else { preconditionFailure("Admission requires an execution service") }
             let steering = TabSession.ACPSteeringInstruction(
                 id: UUID(), targetRunID: session.runID, targetRunAttemptID: session.activeRunAttemptID,
-                providerText: wrapped, interruptedPromptProviderText: Self.interruptedACPProviderText(for: session, before: row),
+                providerText: wrapped,
                 attachments: [], taggedFileAttachments: [], draftText: "", optimisticUserItemID: row.id,
                 createdAt: Date(), managed: .init(
                     sink: turn.sink,
                     attributedItemID: row.id,
                     endpoint: turn.endpoint,
-                    attribution: turn.attribution
+                    attribution: turn.attribution,
+                    liveness: turn.liveness
                 ),
                 runtimeInputAdmission: inputAdmission
             )
@@ -260,7 +264,7 @@ extension AgentSessionLinkExecutionRuntime {
     static func interruptedACPProviderText(for session: TabSession, before row: AgentChatItem) -> String? {
         guard let prior = session.items.last(where: { $0.kind == .user && $0.sequenceIndex < row.sequenceIndex }) else { return nil }
         if let dispatched = prior.dispatchedProviderText { return dispatched }
-        guard prior.crossSessionAttribution == nil else { return nil }
+        guard !prior.hasNonLocalProvenance else { return nil }
         let text = AgentSessionProviderInputRuntime.renderProviderMessage(text: prior.text, attachments: prior.attachments, agent: session.selectedAgent)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? nil : text
@@ -348,7 +352,7 @@ extension AgentSessionLinkExecutionRuntime {
             let fallback = TabSession.CodexFallbackSubmissionContext(
                 queueID: UUID(), providerText: augmented, attachments: [], taggedFileAttachments: [], draftText: "",
                 optimisticUserItemID: row.id, origin: .mcp(attemptID: attemptID), dispatchTicket: ticket,
-                stopFence: stopFence, isLocalUserInput: false
+                stopFence: stopFence, isLocalUserInput: false, externalInputFence: environment.externalInputFence
             )
             var inputWasAttempted = false
             let outcome: CodexAgentModeCoordinator.NativeSendOutcome

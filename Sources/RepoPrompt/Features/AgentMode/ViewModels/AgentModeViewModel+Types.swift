@@ -3,6 +3,7 @@ import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
+import RepoPromptWorkspaceCore
 
 enum AgentSidebarThreadKey: Hashable, Equatable {
     case session(UUID)
@@ -138,6 +139,7 @@ extension AgentModeViewModel {
         let rowContentRevision: Int
         let tabMetadataSignatures: [AgentSessionSidebarTabMetadataSignature]
         let restorePresentation: SidebarRestorePresentationKey
+        var unsentForegroundDraftTabIDs: Set<UUID> = []
     }
 
     struct SidebarListProjectionCacheKey: Equatable {
@@ -154,10 +156,13 @@ extension AgentModeViewModel {
         var liveOverseerRelations: Set<AgentSidebarOverseerRelation> = []
         /// Live running/waiting tabs; non-empty only while the Active tab is selected.
         var liveActiveTabIDs: Set<UUID> = []
+        /// Live unsent foreground draft tabs (opened via New Session before first send).
+        var unsentForegroundDraftTabIDs: Set<UUID> = []
     }
 
     struct SidebarListProjection {
         let workspaceID: UUID?
+        var foreignWriters: [UUID: AgentSessionRuntimeStore.WriterRunState] = [:]
         /// An actual switch/queued adoption is unresolved: no outgoing rows and no target headings (§5.3).
         let isOwnerPending: Bool
         let filteredSessions: [SidebarSession]
@@ -224,6 +229,7 @@ extension AgentModeViewModel {
     /// from `ComposeTabState` values passed by the sidebar view.
     struct AgentSessionSidebarTabMetadataSignature: Equatable {
         let tabID: UUID
+        var foreignWriter: AgentSessionRuntimeStore.WriterRunState?
         let order: Int
         let normalizedName: String
         let activeAgentSessionID: UUID?
@@ -231,6 +237,7 @@ extension AgentModeViewModel {
         let pinnedOrder: Int?
         let sidebarGroup: String?
         let sidebarGroupOrder: Int?
+        let color: String?
         let lastModified: Date
     }
 
@@ -261,6 +268,7 @@ extension AgentModeViewModel {
         /// live change must refresh rows even when no index entry exists to carry it.
         var worktreeBindingSummaries: [AgentSessionWorktreeBindingSummary] = []
         var worktreeMergeAttention: AgentWorktreeMergeAttention?
+        var isUnsentForegroundDraft: Bool = false
     }
 
     /// Fingerprint of every VM-level input that affects the rendered session sidebar.
@@ -482,6 +490,8 @@ extension AgentModeViewModel {
         let lastUserMessageAt: Date?
         let activityDate: Date
         let isPinned: Bool
+        /// User-chosen sidebar colour (`ComposeTabState.color`); nil means None.
+        let color: WorkspaceColor?
         let sessionID: UUID?
         let canStash: Bool
         let parentSessionID: UUID?
@@ -523,6 +533,7 @@ extension AgentModeViewModel {
             lastUserMessageAt: Date?,
             activityDate: Date,
             isPinned: Bool,
+            color: WorkspaceColor? = nil,
             sessionID: UUID?,
             canStash: Bool = false,
             parentSessionID: UUID?,
@@ -546,6 +557,7 @@ extension AgentModeViewModel {
             self.lastUserMessageAt = lastUserMessageAt
             self.activityDate = activityDate
             self.isPinned = isPinned
+            self.color = color
             self.sessionID = sessionID
             self.canStash = canStash
             self.parentSessionID = parentSessionID
@@ -581,6 +593,7 @@ extension AgentModeViewModel {
                 lastUserMessageAt: lastUserMessageAt,
                 activityDate: activityDate,
                 isPinned: isPinned,
+                color: color,
                 sessionID: sessionID,
                 canStash: canStash,
                 parentSessionID: parentSessionID,

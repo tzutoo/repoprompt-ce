@@ -17,7 +17,7 @@ import Logging
 import RepoPromptShared
 
 #if DEBUG
-    private var bootstrapSocketServerDebugLoggingEnabled = ProcessInfo.processInfo.environment["REPOPROMPT_MCP_DEBUG"] == "1"
+    private let bootstrapSocketServerDebugLoggingEnabled = ProcessInfo.processInfo.environment["REPOPROMPT_MCP_DEBUG"] == "1"
     private func bootstrapSocketServerLog(_ message: @autoclosure () -> String) {
         guard bootstrapSocketServerDebugLoggingEnabled else { return }
         print("[BootstrapSocketServer] \(message())")
@@ -30,6 +30,18 @@ import RepoPromptShared
 // RepoPrompt/Shared/MCPBootstrapMessages.swift for sharing with the CLI.
 
 // MARK: - Bootstrap Socket Server
+
+/// Weak actor reference for DispatchSource handlers. A direct `[weak self]` capture
+/// from actor-isolated code is a mutable-var capture in a `sending` closure under
+/// Swift 6 region isolation; the immutable box capture compiles and keeps the
+/// handler from retaining the server.
+private final class WeakBootstrapSocketServerBox: @unchecked Sendable {
+    weak var server: BootstrapSocketServer?
+
+    init(_ server: BootstrapSocketServer) {
+        self.server = server
+    }
+}
 
 /// Lock-protected ownership wrapper for accepted sockets that are still in the
 /// bootstrap handshake. Blocking handshake reads run outside actor isolation,
@@ -163,13 +175,15 @@ private final class BootstrapHandshakeSocket: @unchecked Sendable {
 /// `claimedPID` is handshake metadata used only for compatibility admission heuristics and diagnostics.
 /// `observedKernelPID` is obtained from LOCAL_PEERPID and is the only PID eligible for principal verification.
 package struct BootstrapClientProcessIdentity: Equatable, Sendable {
-    package init(claimedPID: Int, observedKernelPID: Int?) {
+    package init(claimedPID: Int, observedKernelPID: Int?, runBindingTicket: String? = nil) {
         self.claimedPID = claimedPID
         self.observedKernelPID = observedKernelPID
+        self.runBindingTicket = MCPBootstrapProtocol.sanitizedRunBindingTicket(runBindingTicket)
     }
 
     package let claimedPID: Int
     package let observedKernelPID: Int?
+    package let runBindingTicket: String?
 
     package var admissionPID: Int {
         observedKernelPID ?? claimedPID
@@ -579,12 +593,13 @@ package actor BootstrapSocketServer {
         )
 
         // Keep the DispatchSource handler tiny; do the draining/backpressure in actor context.
-        source.setEventHandler { [weak self] in
-            Task { await self?.drainAcceptQueue() }
+        let serverBox = WeakBootstrapSocketServerBox(self)
+        source.setEventHandler { [serverBox] in
+            Task { await serverBox.server?.drainAcceptQueue() }
         }
         let sourceGeneration = listenerGeneration
-        source.setCancelHandler { [weak self] in
-            Task { await self?.acceptSourceDidCancel(generation: sourceGeneration) }
+        source.setCancelHandler { [serverBox] in
+            Task { await serverBox.server?.acceptSourceDidCancel(generation: sourceGeneration) }
         }
 
         acceptSource = source
@@ -834,9 +849,25 @@ package actor BootstrapSocketServer {
 
         guard isActiveHandshake(handshakeSocket, generation: generation) else { return }
 
+        // Validate protocol version (accepts both legacy v2 and run-binding ticket v3).
+        guard MCPBootstrapProtocol.supports(request.protocolVersion) else {
+            logger.warning("BootstrapSocketServer: protocol version mismatch (got \(request.protocolVersion), supported \(MCPBootstrapProtocol.supportedVersions))")
+            _ = await sendResponseAsync(.rejected(reason: "Protocol version mismatch", errorCode: "protocol_version_mismatch"), to: handshakeSocket)
+            return
+        }
+
+        guard request.hasValidRunBinding else {
+            _ = await sendResponseAsync(
+                .rejected(reason: "Invalid run binding", errorCode: "invalid_run_binding_ticket"),
+                to: handshakeSocket
+            )
+            return
+        }
+
         let processIdentity = BootstrapClientProcessIdentity(
             claimedPID: request.clientPid,
-            observedKernelPID: peerPIDResolver(clientFD)
+            observedKernelPID: peerPIDResolver(clientFD),
+            runBindingTicket: request.runBindingTicket
         )
         if let observedKernelPID = processIdentity.observedKernelPID,
            observedKernelPID != processIdentity.claimedPID
@@ -847,13 +878,6 @@ package actor BootstrapSocketServer {
         }
 
         bootstrapSocketServerLog("BootstrapSocketServer: handshake from '\(request.clientName ?? "unknown")' session=\(request.sessionToken.prefix(8))...")
-
-        // Validate protocol version
-        guard request.protocolVersion == MCPBootstrapProtocol.currentVersion else {
-            logger.warning("BootstrapSocketServer: protocol version mismatch (got \(request.protocolVersion), expected \(MCPBootstrapProtocol.currentVersion))")
-            _ = await sendResponseAsync(.rejected(reason: "Protocol version mismatch", errorCode: "protocol_version_mismatch"), to: handshakeSocket)
-            return
-        }
 
         // Invoke callback to let the app connection host decide
         guard let handler = onNewConnection else {
@@ -906,7 +930,12 @@ package actor BootstrapSocketServer {
 
             // CRITICAL: Send accepted response BEFORE starting MCP server
             // This ensures CLI receives "accepted" before we start reading MCP messages
-            let writeOk = await sendResponseAsync(.accepted(), to: handshakeSocket)
+            let agentsMapVersion = request.clientName == AgentsMapDirectSend.clientName ? 1 : nil
+            let externalVersion = request.clientName == ExternalClientSend.clientName ? 1 : nil
+            let writeOk = await sendResponseAsync(
+                .accepted(agentsMapDirectSendVersion: agentsMapVersion, externalClientSendVersion: externalVersion),
+                to: handshakeSocket
+            )
             guard writeOk, isActiveHandshake(handshakeSocket, generation: generation) else {
                 logger.error("BootstrapSocketServer: failed or aborted accepted response for fd \(clientFD)")
                 await abortAcceptedAdmissionIfNeeded(admission)
@@ -956,8 +985,10 @@ package actor BootstrapSocketServer {
     ) async -> MCPBootstrapRequest? {
         #if DEBUG
             let observer = debugHandshakeReadObserver
-            let beforePoll: (@Sendable () -> Void)? = debugBeforeHandshakePoll.map { hook in
-                { hook(handshakeID) }
+            let beforePoll: (@Sendable () -> Void)? = if let hook = debugBeforeHandshakePoll {
+                { @Sendable in hook(handshakeID) }
+            } else {
+                nil
             }
         #else
             let beforePoll: (@Sendable () -> Void)? = nil

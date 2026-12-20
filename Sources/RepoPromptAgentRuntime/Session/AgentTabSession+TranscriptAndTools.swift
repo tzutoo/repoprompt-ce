@@ -2,7 +2,6 @@ import Foundation
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
 
-@MainActor
 package extension AgentTabSession {
     typealias ToolCorrelationScanResult = AgentToolCorrelationScanResult
     typealias ToolCorrelationBoundary = AgentToolCorrelationBoundary
@@ -306,7 +305,8 @@ package extension AgentTabSession {
     func stampQuietCheckInMembers(
         _ members: [(index: Int, id: UUID)], wakeID: UUID,
         turnID: UUID, baseline: AgentTranscriptQuietLocalTurn, expectedSourceRevision: Int,
-        examinedRows: [AgentChatItem]? = nil
+        examinedRows: [AgentChatItem]? = nil,
+        beforeSourceChange: (() -> Bool)? = nil
     ) -> Bool {
         guard sourceItemsRevision == expectedSourceRevision, !members.isEmpty,
               let turnIndex = transcript.turns.indices.last,
@@ -338,6 +338,7 @@ package extension AgentTabSession {
                 source[member.index].quietCheckInWakeID = wakeID
             }
         }
+        guard beforeSourceChange?() != false else { return false }
         suppressSourceItemsChanged = true
         // One inout access publishes one complete array, not per-member @Published updates.
         applyStamps(to: &items)
@@ -502,6 +503,11 @@ package extension AgentTabSession {
         let before = quietSourceSuffix(in: items, startKey: start)
         let after = quietSourceSuffix(in: replacement, startKey: start)
         guard before.count == after.count else { return false }
+        // Retention can trim older rows while ACP is still awaiting the marker receipt.
+        // A zero-tool wake has no declaration to compact. Its entire suffix must survive intact.
+        if quietLedger.quietMode(owner: owner) == .exactZeroToolToken {
+            return before.elementsEqual(after)
+        }
         var compactedDeclaration = false
         let preservesMembership = zip(before, after).allSatisfy { previous, current in
             if previous == current { return true }

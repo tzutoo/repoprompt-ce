@@ -591,7 +591,13 @@ extension MCPServerViewModel {
         )
     }
 
-    private func agentSelfToolService(route routeResources: MCPHostRouteResources) -> AgentSelfMCPToolService {
+    static func wakeRoutingWindow(withID windowID: Int, route: MCPHostRouteResources) -> WindowState? {
+        guard let window = WindowStatesManager.shared.modelRoutingWindow(withID: windowID),
+              window.mcpServer.routeResources === route else { return nil }
+        return window
+    }
+
+    func agentSelfToolService(route routeResources: MCPHostRouteResources) -> AgentSelfMCPToolService {
         AgentSelfMCPToolService(
             captureRequestMetadata: { [self] in await captureRequestMetadata() },
             requireTargetWindow: { [self] in try requireTargetWindow() },
@@ -614,7 +620,26 @@ extension MCPServerViewModel {
                 await window.agentModeViewModel.linkExecutionRuntime.agentSelfCompactMCPAdmission(
                     endpoint: endpoint, origin: origin, note: note, idempotencyKey: key
                 )
-            }
+            },
+            resolveWakeRoute: { metadata, origin in
+                let endpoint = origin.endpoint
+                guard !routeResources.isClosing, let connectionID = metadata.connectionID,
+                      let token = await ServerNetworkManager.shared.authoritativeRunCatalogRouteToken(
+                          runID: origin.runID, windowID: endpoint.windowID, tabID: endpoint.tabID
+                      ), token.connectionID == connectionID, token.observerEndpoint == endpoint
+                else { return nil }
+                guard let window = Self.wakeRoutingWindow(withID: endpoint.windowID, route: routeResources) else { return nil }
+                let links = window.agentModeViewModel.linkExecutionRuntime
+                return .init { patch, settings, outbound in
+                    await links.agentSelfConfigureWakeMCPAdmission(
+                        patch: patch, origin: origin, settings: settings, outbound: outbound
+                    ) {
+                        !routeResources.isClosing && !window.isClosing
+                            && routeResources.runRouteBindings.hasCurrentCatalogRouteToken(token, expectedTabID: endpoint.tabID)
+                    }
+                }
+            },
+            resolveLinkAuthority: { AgentSessionLinkExecutionRuntime.selfWakeLinkAuthority }
         )
     }
 
@@ -684,6 +709,14 @@ extension MCPServerViewModel {
                     route: routeResources,
                     metadata: metadata,
                     modelRouteToken: invocationContext.dispatchAuthorization?.windowIdentity?.modelRouteToken
+                )
+            },
+            captureMessageOrigin: { [self] in
+                guard let invocation = try? service.captureInvocationContext(
+                    toolName: MCPWindowToolName.agentSessionLink, expectedWindowID: windowID
+                ) else { return nil }
+                return routeResources.captureOverseerMessageOrigin(
+                    invocation, windowRuntime: try? requireTargetWindow().agentModeViewModel.linkExecutionRuntime
                 )
             }
         )
@@ -762,6 +795,9 @@ extension MCPServerViewModel {
                 }
                 if MCPInvocationContextBridge.current?.toolName == MCPWindowToolName.selfNoop {
                     return try await agentSelfToolService(route: routeResources).executeNoop(args: args)
+                }
+                if MCPInvocationContextBridge.current?.toolName == MCPWindowToolName.selfConfigureWake {
+                    return try await agentSelfToolService(route: routeResources).configureWake(args: args)
                 }
                 return try await agentSelfToolService(route: routeResources).execute(args: args)
             },
@@ -1226,7 +1262,7 @@ extension MCPServerViewModel {
                 guard let self else { throw MCPError.internalError("Window deallocated while building file tree") }
                 return try await buildStoreBackedFileTreeResult(route: routeResources, mode: mode, maxDepth: maxDepth, startPath: startPath, lookupContext: lookupContext)
             },
-            readSelectedAuthorizedGitArtifact: { [weak self] requestedPath, translatedLookupPath, startLine1Based, lineCount, metadata, lookupContext in
+            readSelectedAuthorizedGitArtifact: { [weak self] requestedPath, translatedLookupPath, startLine1Based, lineCount, metadata, lookupContext, worktreeScope in
                 guard let self else { throw MCPError.internalError("Window deallocated while reading selected Git artifact") }
                 return try await readSelectedAuthorizedGitArtifact(
                     route: routeResources,
@@ -1235,16 +1271,18 @@ extension MCPServerViewModel {
                     startLine1Based: startLine1Based,
                     lineCount: lineCount,
                     metadata: metadata,
-                    lookupContext: lookupContext
+                    lookupContext: lookupContext,
+                    worktreeScope: worktreeScope
                 )
             },
-            readFile: { [weak self] input, startLine1Based, lineCount, lookupContext in
+            readFile: { [weak self] input, startLine1Based, lineCount, lookupContext, worktreeScope in
                 guard let self else { throw MCPError.internalError("Window deallocated while reading file") }
                 return try await readFile(
                     input: input,
                     startLine1Based: startLine1Based,
                     lineCount: lineCount,
-                    lookupContext: lookupContext
+                    lookupContext: lookupContext,
+                    worktreeScope: worktreeScope
                 )
             },
             enqueueReadFileAutoSelection: { [weak self] reply, requestedPath, absolutePhysicalPath, metadata, authority in
@@ -1532,7 +1570,7 @@ extension MCPServerViewModel {
                 guard let self else { return nil }
                 return await resolveAgentSessionLinkObserverEndpoint(route: routeResources, metadata: metadata, targetWindow: targetWindow)
             },
-            runRouting: routeResources.identity.kind == .independent ? makeRunRouting(route: routeResources) : nil
+            runRouting: makeRunRouting(route: routeResources)
         )
     }
 
@@ -1581,7 +1619,7 @@ extension MCPServerViewModel {
             return .converged
         }
         guard let workspaceManager, let workspaceID = key.workspaceID else { return .invalidated }
-        return await workspaceManager.applyStoredSelectionMirrorForReadFileAutoSelection(
+        return await workspaceManager.applyStoredSelectionMirror(
             for: WorkspaceSelectionIdentity(workspaceID: workspaceID, tabID: key.tabID)
         )
     }

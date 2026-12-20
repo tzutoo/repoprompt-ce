@@ -4,6 +4,7 @@ import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptMCPServer
+import RepoPromptMCPToolOutput
 import RepoPromptWorkspaceCore
 
 /// Admission for commands from an executable Agent route. A transport receipt proves the
@@ -57,7 +58,7 @@ struct AgentRunHostAdmission {
     /// and roots, rather than requiring the entire pre-publication document to remain unchanged.
     func canonicalWorkspace() async throws -> WorkspaceModel {
         let current = try await canonicalSnapshot()
-        guard let workspace = try? JSONDecoder().decode(WorkspaceModel.self, from: current.document.documentBytes),
+        guard let workspace = try? WorkspaceModel.sessionWorkspace(from: current.document),
               workspace.id == workspaceID, !workspace.isEphemeral
         else { throw MCPFileToolAuthorityFailure.superseded }
         return workspace
@@ -83,7 +84,7 @@ struct AgentRunHostAdmission {
 
     func resolveStartSelection(
         arguments: [String: Value], resolvedTabID: UUID?, message: String
-    ) async throws -> AgentRunMCPToolService.StartSelection {
+    ) async throws -> AgentRunStartSelection {
         try await requireCurrent()
         guard let initialAvailability = activation.modelAvailability else { throw MCPFileToolAuthorityFailure.superseded }
         let selection = try await AgentRunMCPToolService.resolveStartSelection(
@@ -132,7 +133,7 @@ struct AgentRunHostAdmission {
             let origin = try await host.captureHostFileInvocation(invocation)
             guard origin.command.identity == source.identity else { throw MCPFileToolAuthorityFailure.superseded }
             let snapshot = origin.lease.snapshot
-            let workspace = try JSONDecoder().decode(WorkspaceModel.self, from: snapshot.document.documentBytes)
+            let workspace = try WorkspaceModel.sessionWorkspace(from: snapshot.document)
             return try await .captured(origin.freezeOracleReviewSource(workspace: workspace, storageDirectory: host.route.workspaceStorageDirectory))
         } catch {
             return .unavailable(.init(
@@ -143,7 +144,12 @@ struct AgentRunHostAdmission {
     }
 
     func executeAgentRun(_ args: [String: Value]) async throws -> Value {
-        switch try makeHostToolService().resolveOperation(args) {
+        let operation = try makeHostToolService().resolveOperation(args)
+        if [.start, .steer, .respond].contains(operation), AgentWorkflowReference.isPresent(in: args) {
+            try await AgentWorkflowReference.prepareCatalog()
+            try await requireCurrent()
+        }
+        return switch operation {
         case .start: try await executeCanonicalStart(args)
         case .poll: try await executeControlRead(args, poll: true)
         case .wait: try await executeControlRead(args, poll: false)

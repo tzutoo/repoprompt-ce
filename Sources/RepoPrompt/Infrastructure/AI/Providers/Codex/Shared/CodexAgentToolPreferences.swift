@@ -1,5 +1,6 @@
 import Foundation
 import RepoPromptAIContracts
+import RepoPromptCodexProvider
 
 enum CodexAgentToolPreferences {
     typealias AppServerRequestValueStyle = CodexAppServerRequestValueStyle
@@ -70,20 +71,8 @@ enum CodexAgentToolPreferences {
         }
     }
 
-    struct Snapshot {
-        let bashToolEnabled: Bool
-        let searchToolEnabled: Bool
-        let approvalPolicy: ApprovalPolicy
-        let sandboxMode: SandboxMode
-        let approvalReviewer: ApprovalReviewer
-        let enabledMCPServerNames: Set<String>
-    }
-
-    typealias RequestPermissions = (
-        approvalPolicy: ApprovalPolicy,
-        sandboxMode: SandboxMode,
-        approvalReviewer: ApprovalReviewer
-    )
+    typealias Snapshot = CodexAgentPermissionSnapshot
+    typealias RequestPermissions = CodexRequestPermissions
 
     /// Resolves Codex launch and request decisions through the canonical secure store.
     struct SecurePermissionReader {
@@ -322,12 +311,15 @@ enum CodexAgentToolPreferences {
         defaults.set(effort.rawValue, forKey: lastUsedReasoningEffortKey)
     }
 
-    static func reasoningEffortPreferenceSlug(forModelRaw rawModel: String?) -> String {
+    static func reasoningEffortPreferenceSlug(
+        forModelRaw rawModel: String?,
+        catalogRecords: () -> [CodexDynamicModelRecord] = { CodexDynamicModelStore.load() }
+    ) -> String {
         let trimmed = rawModel?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let trimmed, !trimmed.isEmpty, trimmed.caseInsensitiveCompare(AgentModel.defaultModel.rawValue) != .orderedSame else {
             return AgentModel.defaultModel.rawValue
         }
-        let serviceTierAwareBaseID = CodexServiceTierVariantCatalog.serviceTierAwareBaseID(for: trimmed)
+        let serviceTierAwareBaseID = CodexServiceTierVariantCatalog.serviceTierAwareBaseID(for: trimmed, catalogRecords: catalogRecords)
         let normalized = serviceTierAwareBaseID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return normalized.isEmpty ? AgentModel.defaultModel.rawValue : normalized
     }
