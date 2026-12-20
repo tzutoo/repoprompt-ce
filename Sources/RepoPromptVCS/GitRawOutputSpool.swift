@@ -497,7 +497,7 @@ package final class GitProcessPipeSpoolDrain: @unchecked Sendable {
         return storedError
     }
 
-    /// Returns true when Foundation should stop monitoring readability.
+    /// Returns true when the source should stop monitoring readability.
     @discardableResult
     package func consumeAvailableData() -> Bool {
         lock.lock()
@@ -537,6 +537,7 @@ package final class GitProcessPipeSpoolDrain: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard !isFinished, let descriptor = ownedDescriptor else { return }
+        defer { finishLocked() }
         while true {
             switch readChunk(from: descriptor) {
             case let .data(data):
@@ -554,7 +555,6 @@ package final class GitProcessPipeSpoolDrain: @unchecked Sendable {
                     return
                 }
             case .unavailable, .terminal:
-                finishLocked()
                 return
             case let .failed(error):
                 failLocked(error)
