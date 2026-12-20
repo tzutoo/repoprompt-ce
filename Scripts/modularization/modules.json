@@ -6,6 +6,10 @@
       "source_root": "Vendor/Zstandard",
       "allowed_dependencies": []
     },
+    "CSQLite3": {
+      "source_root": "Vendor/SQLite3",
+      "allowed_dependencies": []
+    },
     "CSwiftPCRE2": {
       "source_root": "Sources/CSwiftPCRE2",
       "allowed_dependencies": []
@@ -75,7 +79,9 @@
     },
     "RepoPromptC": {
       "source_root": "Sources/RepoPromptC",
-      "allowed_dependencies": []
+      "allowed_dependencies": [
+        "CSQLite3"
+      ]
     },
     "RepoPromptPlatform": {
       "source_root": "Sources/RepoPromptPlatform",

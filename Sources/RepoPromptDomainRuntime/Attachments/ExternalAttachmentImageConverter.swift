@@ -158,25 +158,26 @@
             }
             defer { try? outputHandle?.close() }
             process.standardOutput = outputHandle ?? FileHandle.nullDevice
-            let completed = DispatchSemaphore(value: 0)
-            process.terminationHandler = { _ in completed.signal() }
             try process.run()
-            guard completed.wait(timeout: .now() + 20) == .success else {
-                if process.isRunning {
-                    #if os(Windows)
-                        process.terminate()
-                    #else
-                        let pid = process.processIdentifier
-                        if getpgid(pid) == pid {
-                            _ = kill(-pid, SIGKILL)
-                        } else {
-                            _ = kill(pid, SIGKILL)
-                        }
-                    #endif
-                }
-                _ = completed.wait(timeout: .now() + 1)
-                throw CocoaError(.executableRuntimeMismatch)
+            // Wall-clock watchdog (ImageMagick's own `-limit time` is the first
+            // line of defence). The watchdog + waitUntilExit avoids parking a
+            // cooperative thread on a blocking wait for up to 20s.
+            let watchdog = DispatchWorkItem {
+                guard process.isRunning else { return }
+                #if os(Windows)
+                    process.terminate()
+                #else
+                    let pid = process.processIdentifier
+                    if getpgid(pid) == pid {
+                        _ = kill(-pid, SIGKILL)
+                    } else {
+                        _ = kill(pid, SIGKILL)
+                    }
+                #endif
             }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 20, execute: watchdog)
+            process.waitUntilExit()
+            watchdog.cancel()
             guard process.terminationStatus == 0 else { throw CocoaError(.executableRuntimeMismatch) }
         }
     }
