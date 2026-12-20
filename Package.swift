@@ -49,9 +49,17 @@ var packageDependencies: [Package.Dependency] = [
     .package(url: "https://github.com/repoprompt/SwiftOpenAI", revision: "1211782eb337e7968124448a20d9260df1952012"),
     .package(url: "https://github.com/loopwork-ai/JSONSchema.git", exact: "1.3.0"),
     .package(url: "https://github.com/loopwork-ai/ontology.git", exact: "0.6.0"),
-    .package(url: "https://github.com/getsentry/sentry-cocoa", exact: "9.17.1"),
     remoteNetworking
 ]
+
+// Sentry ships macOS XCFramework binary artifacts; declaring the package on
+// Linux/Windows makes SwiftPM download hundreds of MB of unused artifacts
+// (and crash in libcurl on Linux) during resolution. Gate it to macOS hosts
+// (the manifest is evaluated on the host platform); Package.resolved stays
+// canonical on macOS.
+#if os(macOS)
+    packageDependencies.append(.package(url: "https://github.com/getsentry/sentry-cocoa", exact: "9.17.1"))
+#endif
 
 var repoPromptAppDependencies: [Target.Dependency] = [
     "RepoPromptSettingsUI",
