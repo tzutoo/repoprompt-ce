@@ -1068,7 +1068,7 @@ package actor BootstrapSocketServer {
             }
 
             guard let bytesRead = handshakeSocket.withServerOwnedIOLease({ leasedFD in
-                Darwin.read(leasedFD, &byte, 1)
+                read(leasedFD, &byte, 1)
             }) else {
                 return nil
             }
@@ -1128,7 +1128,7 @@ package actor BootstrapSocketServer {
 
             let written = bytes.withUnsafeBytes { buf in
                 let ptr = buf.baseAddress!.advanced(by: totalWritten)
-                return Darwin.write(fd, ptr, bytes.count - totalWritten)
+                return write(fd, ptr, bytes.count - totalWritten)
             }
 
             if written > 0 {

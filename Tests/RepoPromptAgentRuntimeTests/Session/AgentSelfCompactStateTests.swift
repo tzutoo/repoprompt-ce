@@ -1,4 +1,8 @@
-import CryptoKit
+#if canImport(CryptoKit)
+    import CryptoKit
+#else
+    import Crypto
+#endif
 @testable import RepoPromptAgentRuntime
 import XCTest
 
@@ -17,6 +21,7 @@ final class AgentSelfCompactStateTests: XCTestCase {
     }
 
     func testManagedStopHoldCoversOnlyRepoPromptOwnedUnsentDispatch() {
+        MainActor.assumeIsolated {
         let blocking: Set<AgentSelfCompactAttempt.Phase> = [
             .compactDispatchPending, .dispatchingCompact, .awaitingCompactTurn, .acpSettling,
             .awaitingNoteBoundary, .noteDispatchPending, .dispatchingNote
@@ -31,10 +36,14 @@ final class AgentSelfCompactStateTests: XCTestCase {
         XCTAssertFalse(started.blocksManagedStop)
         XCTAssertTrue(started.blocksOverseerDelivery)
         XCTAssertFalse(AgentSelfCompactState().blocksManagedStop)
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testRuntimeTeardownSettlesOrParksEveryWorkerOwnedHold() {
+        MainActor.assumeIsolated {
         for phase in [AgentSelfCompactAttempt.Phase.scheduled, .compactDispatchPending] {
             let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
             session.selfCompactState = Self.holding(phase)
@@ -74,9 +83,11 @@ final class AgentSelfCompactStateTests: XCTestCase {
             session.cancelEphemeralRuntimeState()
             XCTAssertEqual(session.selfCompactState, untouched)
         }
+        }
     }
 
     func testNotePolicyIsByteBoundedAndPreservesBody() {
+        MainActor.assumeIsolated {
         let exact = String(repeating: "x", count: 65536)
         XCTAssertEqual(AgentSessionSelfCompactNotePolicy.validation(of: exact, maximum: AgentSessionSelfCompactNotePolicy.fallbackMaximumUTF8Bytes), .valid(byteCount: 65536))
         XCTAssertEqual(
@@ -94,9 +105,11 @@ final class AgentSelfCompactStateTests: XCTestCase {
             .map { String(format: "%02x", $0) }.joined()
         XCTAssertEqual(AgentSessionSelfCompactNotePolicy.digest(of: body), expected)
         XCTAssertNotEqual(AgentSessionSelfCompactNotePolicy.digest(of: body), AgentSessionSelfCompactNotePolicy.digest(of: body.trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
     }
 
     func testNoteLimitUsesLiteralWindowShareWithoutFloorOrOverflow() {
+        MainActor.assumeIsolated {
         XCTAssertEqual(AgentSessionSelfCompactNotePolicy.maximumNoteUTF8Bytes(windowTokens: 200_000), 80000)
         XCTAssertEqual(AgentSessionSelfCompactNotePolicy.maximumNoteUTF8Bytes(windowTokens: nil), 65536)
         XCTAssertEqual(AgentSessionSelfCompactNotePolicy.maximumNoteUTF8Bytes(windowTokens: 10000), 4000)
@@ -105,9 +118,11 @@ final class AgentSelfCompactStateTests: XCTestCase {
             AgentSessionSelfCompactNotePolicy.maximumNoteUTF8Bytes(windowTokens: Int.max),
             3_689_348_814_741_910_322
         )
+        }
     }
 
     func testNoteLimitAndErrorBasisShareFallbackPredicate() {
+        MainActor.assumeIsolated {
         for window in [nil, 0, -1] {
             let limit = AgentSessionSelfCompactNotePolicy.noteLimit(windowTokens: window)
             XCTAssertEqual(limit.maximumUTF8Bytes, AgentSessionSelfCompactNotePolicy.fallbackMaximumUTF8Bytes)
@@ -116,9 +131,11 @@ final class AgentSelfCompactStateTests: XCTestCase {
         let known = AgentSessionSelfCompactNotePolicy.noteLimit(windowTokens: 1000)
         XCTAssertEqual(known.maximumUTF8Bytes, 400)
         XCTAssertEqual(known.basis, "10% of context window at 4 UTF-8 bytes/token")
+        }
     }
 
     func testRetainedRetryDeduplicatesBeforeCurrentAdmissionByteLimit() throws {
+        try MainActor.assumeIsolated {
         let note = String(repeating: "x", count: 8880)
         for originalLimit in [80000, AgentSessionSelfCompactNotePolicy.fallbackMaximumUTF8Bytes] {
             for settled in [false, true] {
@@ -138,9 +155,11 @@ final class AgentSelfCompactStateTests: XCTestCase {
                 XCTAssertEqual(state.reserve(note: note, idempotencyKey: "", maximumNoteUTF8Bytes: 400), .invalidIdempotencyKey)
             }
         }
+        }
     }
 
     func testReservationUsesExplicitSessionAndFallbackLimits() throws {
+        try MainActor.assumeIsolated {
         let maximum = AgentSessionSelfCompactNotePolicy.maximumNoteUTF8Bytes(windowTokens: 200_000)
         let note = String(repeating: "x", count: maximum)
         var known = AgentSelfCompactState()
@@ -164,9 +183,11 @@ final class AgentSelfCompactStateTests: XCTestCase {
             small.reserve(note: String(repeating: "x", count: 4001), idempotencyKey: "small", maximumNoteUTF8Bytes: 4000),
             .invalidNote(.tooLong(byteCount: 4001, maximum: 4000))
         )
+        }
     }
 
     func testPersistedLargeNotesKeepIntegrityWithoutAdmissionByteCap() throws {
+        try MainActor.assumeIsolated {
         let note = String(repeating: "😀", count: 20000)
         var state = AgentSelfCompactState()
         let attempt = try XCTUnwrap(state.reserve(
@@ -204,9 +225,11 @@ final class AgentSelfCompactStateTests: XCTestCase {
                 AgentSelfCompactState.self, from: JSONSerialization.data(withJSONObject: object)
             ))
         }
+        }
     }
 
     func testActiveRequestTakesPrecedenceOverLatestSettlementRetry() throws {
+        try MainActor.assumeIsolated {
         let maximum = AgentSessionSelfCompactNotePolicy.fallbackMaximumUTF8Bytes
         var state = AgentSelfCompactState()
         let first = try XCTUnwrap(state.reserve(note: "A", idempotencyKey: "A", maximumNoteUTF8Bytes: maximum).scheduledAttempt)
@@ -220,9 +243,11 @@ final class AgentSelfCompactStateTests: XCTestCase {
         )
         XCTAssertEqual(state.active?.id, second.id)
         XCTAssertEqual(state.latest?.requestID, first.id)
+        }
     }
 
     func testActiveAndLatestIdempotencyHorizon() throws {
+        try MainActor.assumeIsolated {
         var state = AgentSelfCompactState()
         let first = try XCTUnwrap(state.reserve(note: "first", idempotencyKey: "same", maximumNoteUTF8Bytes: AgentSessionSelfCompactNotePolicy.fallbackMaximumUTF8Bytes).scheduledAttempt)
         XCTAssertEqual(state.reserve(note: "first", idempotencyKey: "same", maximumNoteUTF8Bytes: AgentSessionSelfCompactNotePolicy.fallbackMaximumUTF8Bytes), .duplicate(first.id))
@@ -237,9 +262,11 @@ final class AgentSelfCompactStateTests: XCTestCase {
         state.settle(.failed, noteDelivery: .notSent, completionVerified: false)
         // The contract intentionally retains only the active and latest keys.
         XCTAssertNotNil(state.reserve(note: "first", idempotencyKey: "same", maximumNoteUTF8Bytes: AgentSessionSelfCompactNotePolicy.fallbackMaximumUTF8Bytes).scheduledAttempt)
+        }
     }
 
     func testColdDecodeConvertsEveryRestoredPhaseIncludingParkedToNonExecutingRecovery() throws {
+        try MainActor.assumeIsolated {
         for phase in AgentSelfCompactAttempt.Phase.allCases {
             var session = AgentSession(name: "Cold", autoEditEnabled: true)
             var state = AgentSelfCompactState()
@@ -259,9 +286,11 @@ final class AgentSelfCompactStateTests: XCTestCase {
             XCTAssertEqual(restored.selfCompactState?.status?.noteDelivery, expectedDelivery, "\(phase)")
             XCTAssertTrue(restored.selfCompactNeedsRecoveryRewrite, "\(phase)")
         }
+        }
     }
 
     func testColdRestoreTreatsUnsavedDispatchMarkerAsDeliveryUnknown() throws {
+        try MainActor.assumeIsolated {
         var session = AgentSession(name: "Prepared", autoEditEnabled: true)
         var state = AgentSelfCompactState()
         _ = state.reserve(note: "recover", idempotencyKey: "prepared", maximumNoteUTF8Bytes: AgentSessionSelfCompactNotePolicy.fallbackMaximumUTF8Bytes)
@@ -273,9 +302,11 @@ final class AgentSelfCompactStateTests: XCTestCase {
         // A persisted dispatching phase cannot prove the transport was never attempted.
         XCTAssertEqual(restored.selfCompactState?.latest?.noteDelivery, .deliveryUnknown)
         XCTAssertEqual(restored.selfCompactState?.latest?.recoveryNote, "recover")
+        }
     }
 
     func testColdRestoreOfParkedSnapshotAfterOrdinaryAcceptanceIsDeliveryUnknown() throws {
+        try MainActor.assumeIsolated {
         // Claude, Codex, and ACP ordinary sends all persist the parked state before their
         // attempt marker, then schedule (rather than require) the marker save at transport.
         for provider in [
@@ -312,9 +343,11 @@ final class AgentSelfCompactStateTests: XCTestCase {
                 maximumNoteUTF8Bytes: AgentSessionSelfCompactNotePolicy.fallbackMaximumUTF8Bytes
             ), .duplicate(attempt.id))
         }
+        }
     }
 
     func testMalformedOptionalRecordsDoNotDiscardSession() throws {
+        try MainActor.assumeIsolated {
         let base = try JSONEncoder().encode(AgentSession(name: "Still here", autoEditEnabled: true))
         for malformed in [
             "{\"unknown\":true}",
@@ -329,9 +362,11 @@ final class AgentSelfCompactStateTests: XCTestCase {
             XCTAssertTrue(restored.selfCompactPersistenceWarning)
             XCTAssertEqual(restored.selfCompactState?.latest?.outcome, .recoveryRequired)
         }
+        }
     }
 
     func testColdRestorePreservesUnknownNoteDeliveryWithoutRetry() throws {
+        try MainActor.assumeIsolated {
         var session = AgentSession(name: "Ambiguous", autoEditEnabled: true)
         var state = AgentSelfCompactState()
         let attempt = try XCTUnwrap(state.reserve(note: "exact body", idempotencyKey: "same", maximumNoteUTF8Bytes: AgentSessionSelfCompactNotePolicy.fallbackMaximumUTF8Bytes).scheduledAttempt)
@@ -346,6 +381,7 @@ final class AgentSelfCompactStateTests: XCTestCase {
         XCTAssertEqual(restored.selfCompactState?.latest?.recoveryNote, "exact body")
         var retry = try XCTUnwrap(restored.selfCompactState)
         XCTAssertEqual(retry.reserve(note: "exact body", idempotencyKey: "same", maximumNoteUTF8Bytes: AgentSessionSelfCompactNotePolicy.fallbackMaximumUTF8Bytes), .duplicate(attempt.id))
+        }
     }
 
     func testMalformedRecordIsBackedUpBeforeRepair() async throws {
@@ -375,6 +411,7 @@ final class AgentSelfCompactStateTests: XCTestCase {
     }
 
     func testRepeatedMaximumSizeRetryHasBoundedCost() throws {
+        try MainActor.assumeIsolated {
         let note = String(repeating: "😀", count: 16384)
         var state = AgentSelfCompactState()
         let first = try XCTUnwrap(state.reserve(note: note, idempotencyKey: "retry", maximumNoteUTF8Bytes: AgentSessionSelfCompactNotePolicy.fallbackMaximumUTF8Bytes).scheduledAttempt)
@@ -384,6 +421,7 @@ final class AgentSelfCompactStateTests: XCTestCase {
         }
         XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 5)
         XCTAssertEqual(state.active?.note, note)
+        }
     }
 }
 

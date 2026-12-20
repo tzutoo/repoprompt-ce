@@ -1,8 +1,10 @@
 import Foundation
-import LocalAuthentication
 @testable import RepoPromptSecureStorage
-import Security
 import XCTest
+
+#if canImport(LocalAuthentication) && canImport(Security)
+    import LocalAuthentication
+    import Security
 
 final class KeychainServiceTests: XCTestCase {
     func testSuccessorProbeIgnoresUnrelatedAndSuccessorServicesAndReadsNoPasswords() throws {
@@ -1061,3 +1063,4 @@ private struct CapturedQuery {
         return nil
     }
 }
+#endif

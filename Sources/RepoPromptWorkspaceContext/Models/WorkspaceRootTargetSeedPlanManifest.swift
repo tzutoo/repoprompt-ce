@@ -877,11 +877,11 @@ final class WorkspaceRootTargetSeedPlanManifestReader: @unchecked Sendable {
     deinit { PlatformPOSIX.close(descriptor) }
 
     func nextRecordFileOffset() throws -> Int64 {
-        let offset = Darwin.lseek(descriptor, 0, SEEK_CUR)
+        let offset = lseek(descriptor, 0, SEEK_CUR)
         guard offset >= 0 else {
             throw WorkspaceRootTargetSeedPlanManifestError.io(operation: "record-offset", code: errno)
         }
-        return offset
+        return Int64(offset)
     }
 
     func next() throws -> WorkspaceRootTargetSeedPlanRecord? {
@@ -979,7 +979,7 @@ final class WorkspaceRootTargetSeedPlanManifestLookupReader: @unchecked Sendable
         self.descriptor = descriptor
         retainedLease = lease
         _ = try WorkspaceRootTargetSeedPlanCodec.readHeaderFrame(from: descriptor)
-        guard Darwin.lseek(descriptor, startingOffset, SEEK_SET) == startingOffset else {
+        guard lseek(descriptor, off_t(startingOffset), SEEK_SET) == off_t(startingOffset) else {
             throw WorkspaceRootTargetSeedPlanManifestError.io(operation: "lookup-seek", code: errno)
         }
         try lease.validateOpenDescriptor(descriptor)

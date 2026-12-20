@@ -2,9 +2,12 @@ import Foundation
 @testable import RepoPromptSettingsCore
 import XCTest
 
+#if canImport(Darwin)
 @MainActor
+#endif
 final class RoutingProfileLegacySettingsCompatibilityTests: XCTestCase {
     func testSchemaV12LegacyProfileFieldsSurviveUnrelatedEditAndReload() throws {
+        try MainActor.assumeIsolated {
         let fixture = try makeStore()
         let lastCheckAt = Date(timeIntervalSince1970: 1_790_000_000)
         try fixture.file.save(
@@ -24,9 +27,11 @@ final class RoutingProfileLegacySettingsCompatibilityTests: XCTestCase {
         XCTAssertEqual(document.schemaVersion, GlobalSettingsDocument.routingProfileUpdatePreferenceSchemaVersion)
         XCTAssertEqual(document.scalarPreferences?.modelRoutingProfiles?.remoteUpdatesDisabled, true)
         XCTAssertEqual(document.scalarPreferences?.modelRoutingProfiles?.lastCheckAt, lastCheckAt)
+        }
     }
 
     func testEitherLegacyFieldKeepsTheContentDerivedV12Fence() {
+        MainActor.assumeIsolated {
         let date = Date(timeIntervalSince1970: 1_790_000_000)
         let optedOut = GlobalSettingsDocument(
             scalarPreferences: .init(modelRoutingProfiles: .init(remoteUpdatesDisabled: true))
@@ -37,6 +42,7 @@ final class RoutingProfileLegacySettingsCompatibilityTests: XCTestCase {
 
         XCTAssertEqual(optedOut.requiredSchemaVersion, GlobalSettingsDocument.routingProfileUpdatePreferenceSchemaVersion)
         XCTAssertEqual(checked.requiredSchemaVersion, GlobalSettingsDocument.routingProfileUpdatePreferenceSchemaVersion)
+        }
     }
 
     private struct Fixture {
@@ -44,6 +50,7 @@ final class RoutingProfileLegacySettingsCompatibilityTests: XCTestCase {
         let file: GlobalSettingsFileStore
     }
 
+    @MainActor
     private func makeStore() throws -> Fixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

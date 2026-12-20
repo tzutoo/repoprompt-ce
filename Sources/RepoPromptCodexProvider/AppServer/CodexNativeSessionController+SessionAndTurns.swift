@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(OSLog)
+#if canImport(OSLog)
 import OSLog
+#endif
+#endif
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
@@ -1454,7 +1458,7 @@ package extension CodexNativeSessionController {
             throw CancellationError()
         } catch {
             try Task.checkCancellation()
-            Self.logger.notice("Codex config/read failed (\(String(describing: type(of: error)), privacy: .public)); sending the RepoPrompt developer note without configured developer instructions")
+            Self.logger.notice("Codex config/read failed (\(String(describing: type(of: error)))); sending the RepoPrompt developer note without configured developer instructions")
             return note
         }
     }

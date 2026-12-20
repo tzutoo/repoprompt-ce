@@ -1,11 +1,17 @@
-import Combine
+#if canImport(Combine)
+    import Combine
+#else
+    import RepoPromptPlatform
+#endif
 import Foundation
 @testable import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import XCTest
 
+#if canImport(Darwin)
 @MainActor
+#endif
 final class TestAgentSessionPresenter: AgentSessionPresenter {
     var onActivityChanged: ((AgentTabSession, Bool) -> Void)?
     var onRefresh: ((AgentTabSession, Bool, AgentSessionPresentationRefreshScope) -> Void)?
@@ -62,9 +68,15 @@ final class TestAgentSessionPresenter: AgentSessionPresenter {
     }
 }
 
+#if canImport(Darwin)
 @MainActor
+#endif
 final class AgentSessionPresentationRuntimeTests: XCTestCase {
     func testDroppingPopulatedScopeInvalidatesWriterCensus() async {
+        await performtestDroppingPopulatedScopeInvalidatesWriterCensus()
+    }
+
+    @MainActor private func performtestDroppingPopulatedScopeInvalidatesWriterCensus() async {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         var scope: AgentSessionRuntimeStore.Scope? = store.makeScope()
         let child = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
@@ -76,7 +88,11 @@ final class AgentSessionPresentationRuntimeTests: XCTestCase {
         let initial = changes.prefix(1).sink { _ in installed.fulfill() }
         defer { initial.cancel() }
         scope?.installSession(child)
+        #if os(Linux)
+        await waitForFulfillment(of: [installed], timeout: 5)
+        #else
         await fulfillment(of: [installed], timeout: 5)
+        #endif
         XCTAssertEqual(store.censusSessions(workspaceID: workspaceID).count, 1)
 
         // Only a separate invalidation after release can satisfy the second expectation.
@@ -84,11 +100,16 @@ final class AgentSessionPresentationRuntimeTests: XCTestCase {
         let observer = changes.prefix(1).sink { _ in released.fulfill() }
         defer { observer.cancel() }
         scope = nil
+        #if os(Linux)
+        await waitForFulfillment(of: [released], timeout: 5)
+        #else
         await fulfillment(of: [released], timeout: 5)
+        #endif
         XCTAssertTrue(store.censusSessions(workspaceID: workspaceID).isEmpty)
     }
 
     func testDetachLeavesWriterAndActivityOwnedWithoutPresentation() throws {
+        try MainActor.assumeIsolated {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let scope = store.makeScope()
         let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
@@ -119,9 +140,11 @@ final class AgentSessionPresentationRuntimeTests: XCTestCase {
         XCTAssertEqual(events.refreshes, 0)
         XCTAssertEqual(events.completions, 0)
         XCTAssertEqual(events.failures, 0)
+        }
     }
 
     func testPresenterClosedToAdmissionStillReceivesTerminalActivityUntilDetach() {
+        MainActor.assumeIsolated {
         let runtime = AgentSessionPresentationRuntime()
         let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
         let events = Events()
@@ -139,9 +162,11 @@ final class AgentSessionPresentationRuntimeTests: XCTestCase {
 
         runtime.detach(attachment)
         XCTAssertFalse(runtime.hasPresenter(for: session))
+        }
     }
 
     func testOldDetachCannotDisconnectNewAttachmentAndRecycledTabCannotReceiveCallbacks() {
+        MainActor.assumeIsolated {
         let runtime = AgentSessionPresentationRuntime()
         let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
         let oldEvents = Events(), newEvents = Events(), replacementEvents = Events()
@@ -162,9 +187,11 @@ final class AgentSessionPresentationRuntimeTests: XCTestCase {
         XCTAssertEqual(replacementEvents.refreshes, 0)
         hooks.requestUIRefresh(replacement, true)
         XCTAssertEqual(replacementEvents.refreshes, 1)
+        }
     }
 
     func testReattachmentSeedsAlreadySettledStateWithoutReplayingCompletion() throws {
+        try MainActor.assumeIsolated {
         let runtime = AgentSessionPresentationRuntime()
         let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
         let outgoing = Events(), incoming = Events()
@@ -194,9 +221,11 @@ final class AgentSessionPresentationRuntimeTests: XCTestCase {
         hooks.requestUIRefresh(session, true)
         XCTAssertEqual(incoming.refreshes, 1)
         runtime.detach(next)
+        }
     }
 
     func testRejectedProvisionalAttachmentLeavesCurrentPresenterInstalled() {
+        MainActor.assumeIsolated {
         let runtime = AgentSessionPresentationRuntime()
         let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
         let incumbent = Events(), candidate = Events()
@@ -214,9 +243,11 @@ final class AgentSessionPresentationRuntimeTests: XCTestCase {
         runtime.makeRunHooks().requestUIRefresh(session, true)
         XCTAssertEqual(incumbent.refreshes, 1)
         XCTAssertEqual(candidate.refreshes, 0)
+        }
     }
 
     func testReentrantSuccessorAttachmentPreventsObsoleteSeed() {
+        MainActor.assumeIsolated {
         let runtime = AgentSessionPresentationRuntime()
         let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
         let obsolete = Events(), successor = Events()
@@ -233,9 +264,11 @@ final class AgentSessionPresentationRuntimeTests: XCTestCase {
         runtime.makeRunHooks().requestUIRefresh(session, true)
         XCTAssertEqual(successor.refreshes, 1)
         XCTAssertEqual(obsolete.refreshes, 0)
+        }
     }
 
     func testRouterHooksDoNotRetainOptionalPresenter() throws {
+        try MainActor.assumeIsolated {
         let runtime = AgentSessionPresentationRuntime()
         let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
         var presenter: Events? = Events()
@@ -247,9 +280,11 @@ final class AgentSessionPresentationRuntimeTests: XCTestCase {
         XCTAssertNil(weakPresenter, "The presentation adapter supplies weak host callbacks")
         hooks.setAgentRunActive(session, false)
         XCTAssertNil(session.activeAgentRunStartedAt)
+        }
     }
 
     func testDetachedSinkTakesOverOnlyAfterExactPresenterIsGone() throws {
+        try MainActor.assumeIsolated {
         let runtime = AgentSessionPresentationRuntime()
         let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
         var complete = 0, failed = 0, stateChanges = 0
@@ -281,9 +316,14 @@ final class AgentSessionPresentationRuntimeTests: XCTestCase {
         hooks.notifyAgentTurnComplete(session)
         XCTAssertEqual(next.completions, 1)
         XCTAssertEqual(complete, 1, "A stale detach cannot re-enable fallback over a newer presenter")
+        }
     }
 
     func testDataServiceRuntimeDelegateOverrideTakesPrecedenceOverDefault() async {
+        await performtestDataServiceRuntimeDelegateOverrideTakesPrecedenceOverDefault()
+    }
+
+    @MainActor private func performtestDataServiceRuntimeDelegateOverrideTakesPrecedenceOverDefault() async {
         struct StubDelegate: AgentSessionDataServiceRuntimeDelegate {
             func normalizePersistedSelection(agentRaw _: String?, modelRaw _: String?) -> AgentNormalizedSelection {
                 AgentNormalizedSelection(agent: .codexExec, modelRaw: "stub-model")
@@ -330,3 +370,30 @@ final class AgentSessionPresentationRuntimeTests: XCTestCase {
         }
     }
 }
+
+#if os(Linux)
+    /// corelibs XCTest's `fulfillment(of:timeout:)` is nonisolated, so it
+    /// cannot be called from @MainActor test contexts without sending `self`.
+    /// Wait on a global dispatch queue instead (a synchronous context where
+    /// `XCTWaiter.wait` is available); the fulfilling work runs on the
+    /// main-actor executor and is not blocked by this wait.
+    private final class FulfillmentWaiterResultBox: @unchecked Sendable {
+        var result: XCTWaiter.Result = .incorrectOrder
+    }
+
+    private func waitForFulfillment(of expectations: [XCTestExpectation], timeout: TimeInterval) async {
+        let box = FulfillmentWaiterResultBox()
+        let semaphore = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            box.result = XCTWaiter().wait(for: expectations, timeout: timeout)
+            semaphore.signal()
+        }
+        let result = await withCheckedContinuation { (continuation: CheckedContinuation<XCTWaiter.Result, Never>) in
+            DispatchQueue.global().async {
+                semaphore.wait()
+                continuation.resume(returning: box.result)
+            }
+        }
+        XCTAssertEqual(result, .completed, "Expectations not fulfilled within \(timeout)s")
+    }
+#endif

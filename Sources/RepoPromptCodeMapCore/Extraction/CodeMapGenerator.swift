@@ -792,7 +792,7 @@ struct CodeMapGenerator {
 
         let loopToken = Signpost.begin("codemap.capture_loop")
         let loopStart = perfEnabled ? CodeMapMonotonicClock.nowSeconds() : 0
-        func recordCaptureAttribution(_ category: CaptureLoopAttributionCategory, since start: CFAbsoluteTime) {
+        func recordCaptureAttribution(_ category: CaptureLoopAttributionCategory, since start: Double) {
             guard perfEnabled else { return }
             Self.recordCaptureLoopAttribution(
                 category: category,
@@ -801,7 +801,7 @@ struct CodeMapGenerator {
                 perfStats: activePerfStats
             )
         }
-        func recordFallbackFunctionAttribution(_ category: FallbackFunctionAttributionCategory, since start: CFAbsoluteTime) {
+        func recordFallbackFunctionAttribution(_ category: FallbackFunctionAttributionCategory, since start: Double) {
             guard perfEnabled else { return }
             Self.recordFallbackFunctionAttribution(
                 category: category,

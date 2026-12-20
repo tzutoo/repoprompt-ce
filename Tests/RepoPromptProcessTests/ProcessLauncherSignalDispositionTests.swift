@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 @testable import RepoPromptProcess
 import XCTest
@@ -42,7 +46,7 @@ final class ProcessLauncherSignalDispositionTests: XCTestCase {
         var bytes = Data()
         var buffer = [UInt8](repeating: 0, count: 1024)
         for _ in 0 ..< 50 {
-            let count = Darwin.read(child.master, &buffer, buffer.count)
+            let count = read(child.master, &buffer, buffer.count)
             if count > 0 { bytes.append(contentsOf: buffer.prefix(count)) }
             if String(decoding: bytes, as: UTF8.self).contains("RPCE_PTY_OK") { break }
             try? await Task.sleep(for: .milliseconds(20))
@@ -77,9 +81,17 @@ final class ProcessLauncherSignalDispositionTests: XCTestCase {
             XCTFail("isolated SIGTERM helper did not write its completion marker:\n\(result.output)")
             return
         }
+        // The launcher path must restore SIGTERM everywhere. Foundation's
+        // own Process resets ignored dispositions on Darwin but inherits
+        // them on Linux, so only that control observation is platform-bound.
+        #if canImport(Darwin)
+            let expectedMarker = "child-helper-passed\nfoundation-process-resets-sigterm\n"
+        #else
+            let expectedMarker = "child-helper-passed\nfoundation-process-inherits-ignored-sigterm\n"
+        #endif
         XCTAssertEqual(
             marker,
-            "child-helper-passed\nfoundation-process-resets-sigterm\n",
+            expectedMarker,
             "Both child launch paths must restore SIGTERM: \(marker)\n\(result.output)"
         )
         print("ProcessLauncher SIGTERM helper observation:\n\(marker)")
@@ -87,13 +99,28 @@ final class ProcessLauncherSignalDispositionTests: XCTestCase {
 
     private func runHelperTestProcess(markerURL: URL) throws -> (terminationStatus: Int32, output: String) {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-        process.arguments = [
-            "xctest",
-            "-XCTest",
-            "RepoPromptProcessTests.ProcessLauncherSignalDispositionTests",
-            Bundle(for: ProcessLauncherSignalDispositionTests.self).bundleURL.path
-        ]
+        #if canImport(Darwin)
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+            process.arguments = [
+                "xctest",
+                "-XCTest",
+                "RepoPromptProcessTests.ProcessLauncherSignalDispositionTests",
+                Bundle(for: ProcessLauncherSignalDispositionTests.self).bundleURL.path
+            ]
+        #else
+            // Linux test bundles are directly executable and take test IDs.
+            // Bundle(for:) does not resolve to the executable on Linux; the
+            // running test bundle is this process's own executable.
+            let selfExecutable = CommandLine.arguments.first ?? ""
+            process.executableURL = URL(
+                fileURLWithPath: selfExecutable.isEmpty
+                    ? Bundle(for: ProcessLauncherSignalDispositionTests.self).bundleURL.path
+                    : selfExecutable
+            )
+            process.arguments = [
+                "RepoPromptProcessTests.ProcessLauncherSignalDispositionTests/testSpawnedChildResetsIgnoredParentSIGTERMToDefault"
+            ]
+        #endif
 
         var environment = ProcessInfo.processInfo.environment
         environment[HelperEnvironment.isHelper] = "1"
@@ -113,7 +140,7 @@ final class ProcessLauncherSignalDispositionTests: XCTestCase {
         try process.run()
         if completion.wait(timeout: .now() + 30) == .timedOut {
             if process.isRunning {
-                _ = Darwin.kill(process.processIdentifier, SIGKILL)
+                _ = kill(process.processIdentifier, SIGKILL)
             }
             _ = completion.wait(timeout: .now() + 5)
             throw NSError(
@@ -141,10 +168,10 @@ final class ProcessLauncherSignalDispositionTests: XCTestCase {
         var childWasReaped = false
         defer {
             if !childWasReaped {
-                _ = Darwin.kill(spawned.pid, SIGKILL)
+                _ = kill(spawned.pid, SIGKILL)
                 var cleanupStatus: Int32 = 0
                 while true {
-                    let result = Darwin.waitpid(spawned.pid, &cleanupStatus, 0)
+                    let result = waitpid(spawned.pid, &cleanupStatus, 0)
                     if result == spawned.pid || (result == -1 && errno != EINTR) {
                         break
                     }
@@ -163,7 +190,7 @@ final class ProcessLauncherSignalDispositionTests: XCTestCase {
 
         var status: Int32 = 0
         while true {
-            let result = Darwin.waitpid(spawned.pid, &status, 0)
+            let result = waitpid(spawned.pid, &status, 0)
             if result == spawned.pid {
                 childWasReaped = true
                 break
@@ -198,9 +225,9 @@ final class ProcessLauncherSignalDispositionTests: XCTestCase {
     private func spawnWhileHelperIgnoresSIGTERM() throws -> SpawnedProcess {
         // This disposition change occurs only in the dedicated child XCTest process. The
         // shared XCTest runner never changes its SIGTERM disposition.
-        let previousDisposition = Darwin.signal(SIGTERM, SIG_IGN)
+        let previousDisposition = signal(SIGTERM, SIG_IGN)
         defer {
-            _ = Darwin.signal(SIGTERM, previousDisposition)
+            _ = signal(SIGTERM, previousDisposition)
         }
 
         return try ProcessLauncher.spawn(
@@ -253,9 +280,9 @@ final class ProcessLauncherSignalDispositionTests: XCTestCase {
         input: Pipe,
         output: Pipe
     ) {
-        let previousDisposition = Darwin.signal(SIGTERM, SIG_IGN)
+        let previousDisposition = signal(SIGTERM, SIG_IGN)
         defer {
-            _ = Darwin.signal(SIGTERM, previousDisposition)
+            _ = signal(SIGTERM, previousDisposition)
         }
 
         let process = Process()
@@ -301,12 +328,17 @@ final class ProviderProcessLaunchPolicyTests: XCTestCase {
 
         // Compile the real policy, not a copied classifier, into a non-XCTest tool fixture.
         // This runs inside the coordinated test job and never starts a provider CLI.
+        #if canImport(Darwin)
+            let swiftCompiler = URL(fileURLWithPath: "/usr/bin/xcrun")
+            var swiftCompilerArguments = ["swiftc"]
+        #else
+            let swiftCompiler = URL(fileURLWithPath: "/usr/bin/swiftc")
+            var swiftCompilerArguments: [String] = []
+        #endif
+        swiftCompilerArguments += ["-package-name", "RepoPrompt", policy.path, source.path, "-o", executable.path]
         let compiled = try runProbe(
-            executable: URL(fileURLWithPath: "/usr/bin/xcrun"),
-            arguments: [
-                "swiftc", "-package-name", "RepoPrompt", policy.path, source.path,
-                "-o", executable.path
-            ],
+            executable: swiftCompiler,
+            arguments: swiftCompilerArguments,
             environment: ProcessInfo.processInfo.environment,
             root: root
         )
@@ -354,7 +386,7 @@ final class ProviderProcessLaunchPolicyTests: XCTestCase {
         try process.run()
         if completion.wait(timeout: .now() + 30) == .timedOut {
             if process.isRunning {
-                _ = Darwin.kill(process.processIdentifier, SIGKILL)
+                _ = kill(process.processIdentifier, SIGKILL)
             }
             _ = completion.wait(timeout: .now() + 5)
             throw NSError(

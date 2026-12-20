@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(os)
 import os
+#endif
 import RepoPromptPlatform
 import RepoPromptWorkspaceCore
 
@@ -931,8 +933,11 @@ private enum DomainWorkspaceDocumentDecoder {
         }
         let schemaVersion: Int
         if let raw = object["schemaVersion"], !(raw is NSNull) {
+            // NSNumber objCType distinguishes Bool ("c"/"B") from numbers on
+            // every platform; CFBooleanGetTypeID is unavailable off Darwin.
+            let objCType = (raw as? NSNumber).map { String(cString: $0.objCType) }
             guard let number = raw as? NSNumber,
-                  CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  objCType != "c", objCType != "B",
                   let version = Int(exactly: number), version >= 0
             else { throw DomainWorkspaceDocumentError.invalidSchemaVersion }
             schemaVersion = version

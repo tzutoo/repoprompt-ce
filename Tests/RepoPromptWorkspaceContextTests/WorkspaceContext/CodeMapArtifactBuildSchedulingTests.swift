@@ -1,5 +1,8 @@
 import Foundation
-import os
+import RepoPromptPlatform
+#if canImport(os)
+    import os
+#endif
 import RepoPromptCodeMapCore
 import RepoPromptFileSystem
 import RepoPromptPersistence

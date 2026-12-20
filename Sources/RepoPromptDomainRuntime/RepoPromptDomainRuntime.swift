@@ -1,5 +1,8 @@
 import Foundation
+import RepoPromptPlatform
+#if canImport(os)
 import os
+#endif
 import RepoPromptShared
 
 package enum DomainRuntimeMode: String, CaseIterable, Sendable {

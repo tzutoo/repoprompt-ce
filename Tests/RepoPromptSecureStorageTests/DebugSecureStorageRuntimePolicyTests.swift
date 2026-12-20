@@ -1,6 +1,8 @@
 @testable import RepoPromptSecureStorage
 import XCTest
 
+#if os(macOS)
+
 final class RuntimeCodeSigningPolicyTests: XCTestCase {
     func testVerifiedPersistentDomainsRouteToIsolatedServices() {
         let official = RuntimeCodeSigningInfo.synthetic(
@@ -360,3 +362,4 @@ final class RuntimeCodeSigningPolicyTests: XCTestCase {
         )
     }
 }
+#endif

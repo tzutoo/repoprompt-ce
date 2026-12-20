@@ -1,5 +1,8 @@
 import Foundation
+import RepoPromptPlatform
+#if canImport(os)
 import os
+#endif
 import RepoPromptSettingsCore
 
 /// ISO8601DateFormatter is non-Sendable. Each instance is created here, never escapes

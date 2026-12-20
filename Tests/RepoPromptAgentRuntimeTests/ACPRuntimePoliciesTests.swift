@@ -6,6 +6,7 @@ import XCTest
 
 final class ACPRuntimePoliciesTests: XCTestCase {
     func testDisplayTextFormatsProviderAndNSErrors() {
+        MainActor.assumeIsolated {
         XCTAssertEqual(ACPExecutionPolicy.displayText(for: AIProviderError.missingAPIKey), "Missing API key.")
         XCTAssertEqual(
             ACPExecutionPolicy.displayText(for: AIProviderError.invalidConfiguration(detail: "Bad ACP config")),
@@ -21,9 +22,12 @@ final class ACPRuntimePoliciesTests: XCTestCase {
             userInfo: [NSLocalizedDescriptionKey: "Transport disconnected"]
         )
         XCTAssertEqual(ACPExecutionPolicy.displayText(for: customNSError), "Transport disconnected")
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testExecuteTransientOperationClassifiesAllDispositions() async {
         let completed = await ACPExecutionPolicy.executeTransientOperation { .completed }
         XCTAssertFalse(completed.retainsController)
@@ -56,7 +60,9 @@ final class ACPRuntimePoliciesTests: XCTestCase {
         }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testPerformConfigurationSequenceStopsOnStaleOrInterrupt() async throws {
         var current = true
         var executed: [Int] = []
@@ -88,6 +94,7 @@ final class ACPRuntimePoliciesTests: XCTestCase {
     }
 
     func testControlCommandUnreusableOutcomeAndFailureText() {
+        MainActor.assumeIsolated {
         XCTAssertEqual(
             ACPExecutionPolicy.controlCommandUnreusableOutcome(isRetired: true, agentDisplayName: "Antigravity"),
             .failed(errorText: "Antigravity ACP session is no longer reusable, so the requested command was not run.")
@@ -110,10 +117,14 @@ final class ACPRuntimePoliciesTests: XCTestCase {
             ),
             "Explicit provider failure"
         )
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testToolCorrelationStatePairingAliasesPlaceholdersAndReset() {
+        MainActor.assumeIsolated {
         let state = ACPToolCorrelationState()
         let tabID = UUID()
         let trackerID = UUID()
@@ -151,9 +162,11 @@ final class ACPRuntimePoliciesTests: XCTestCase {
         XCTAssertNil(state.providerInvocation(forTrackerInvocationID: trackerID, tabID: tabID))
         XCTAssertTrue(state.qualifiedAntigravitySelfNoopIDs(for: tabID).isEmpty)
         XCTAssertTrue(state.claimAccountedAntigravitySelfNoopRow(rowID, tabID: tabID))
+        }
     }
 
     func testToolCorrelationPredicatesAndContextUsageSnapshot() throws {
+        try MainActor.assumeIsolated {
         XCTAssertTrue(ACPToolCorrelationState.isPlaceholderToolArgs(nil))
         XCTAssertTrue(ACPToolCorrelationState.isPlaceholderToolArgs("  {}  "))
         XCTAssertFalse(ACPToolCorrelationState.isPlaceholderToolArgs(#"{"path":"a.swift"}"#))
@@ -186,5 +199,6 @@ final class ACPRuntimePoliciesTests: XCTestCase {
         XCTAssertEqual(snapshot.window, 200_000)
         XCTAssertEqual(snapshot.confidence, .exact)
         XCTAssertEqual(snapshot.source, .codexNativeUsage)
+        }
     }
 }

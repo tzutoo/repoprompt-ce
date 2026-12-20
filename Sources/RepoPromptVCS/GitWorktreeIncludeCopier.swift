@@ -1,4 +1,6 @@
+#if canImport(Darwin)
 import Darwin
+#endif
 import Foundation
 import RepoPromptDomainRuntime
 import RepoPromptFileSystem
@@ -55,7 +57,11 @@ package enum GitWorktreeIncludeCopier {
                 let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
                 var status = stat()
                 guard fstat(descriptor, &status) == 0, status.st_mode & S_IFMT == S_IFREG else {
-                    throw GitWorktreeFileClonerError(operation: "stat-worktreeinclude", code: EFTYPE)
+                    #if canImport(Darwin)
+                        throw GitWorktreeFileClonerError(operation: "stat-worktreeinclude", code: EFTYPE)
+                    #else
+                        throw GitWorktreeFileClonerError(operation: "stat-worktreeinclude", code: EINVAL)
+                    #endif
                 }
                 let data = try handle.readToEnd() ?? Data()
                 guard let decoded = String(data: data, encoding: .utf8) else {

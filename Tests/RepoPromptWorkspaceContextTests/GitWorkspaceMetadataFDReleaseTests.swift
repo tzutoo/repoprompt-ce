@@ -1,6 +1,13 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import os
+import RepoPromptPlatform
+#if canImport(os)
+    import os
+#endif
 import RepoPromptDomainRuntime
 import RepoPromptFileSystem
 import RepoPromptTestSupport
@@ -9,7 +16,13 @@ import RepoPromptVCS
 @testable import RepoPromptWorkspaceContextTestSupport
 import XCTest
 
-#if DEBUG
+#if canImport(Darwin)
+    private let rlimitNoFile: Int32 = RLIMIT_NOFILE
+#else
+    private let rlimitNoFile: Int32 = Int32(RLIMIT_NOFILE.rawValue)
+#endif
+
+#if DEBUG && canImport(Darwin)
     final class GitWorkspaceMetadataFDReleaseTests: XCTestCase {
         func testFinalViewportCloseReleasesGitDirectoryFDsWhilePreservingImmutableSnapshotAndSharedOwners() async throws {
             let fixture = try ReviewGitRepositoryFixture(name: #function)
@@ -964,7 +977,7 @@ import XCTest
             ]
             var result = Set<DirectoryIdentity>()
             for url in urls {
-                var info = Darwin.stat()
+                var info = stat()
                 if stat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR {
                     result.insert(DirectoryIdentity(device: info.st_dev, inode: info.st_ino))
                 }
@@ -974,14 +987,14 @@ import XCTest
 
         private static func openDirectoryFDCount(matching targetIdentities: Set<DirectoryIdentity>) -> Int {
             var limits = rlimit()
-            let upperBound: Int32 = if getrlimit(RLIMIT_NOFILE, &limits) == 0 {
+            let upperBound: Int32 = if getrlimit(rlimitNoFile, &limits) == 0 {
                 Int32(min(limits.rlim_cur, 16384))
             } else {
                 4096
             }
             var count = 0
             for fd: Int32 in 0 ..< upperBound {
-                var info = Darwin.stat()
+                var info = stat()
                 guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { continue }
                 if targetIdentities.contains(DirectoryIdentity(device: info.st_dev, inode: info.st_ino)) {
                     count += 1

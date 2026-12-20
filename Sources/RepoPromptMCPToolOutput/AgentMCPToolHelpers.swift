@@ -1,6 +1,9 @@
 import Foundation
+import RepoPromptPlatform
 import MCP
+#if canImport(os)
 import os
+#endif
 
 // MARK: - Shared MCP Tool Helpers
 

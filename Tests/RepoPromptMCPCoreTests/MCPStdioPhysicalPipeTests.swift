@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 @testable import RepoPromptMCPCore
 import XCTest
@@ -24,15 +28,34 @@ final class MCPStdioPhysicalPipeTests: XCTestCase {
             if encounteredEAGAIN { break }
         }
         XCTAssertTrue(encounteredEAGAIN, "The real nonblocking descriptor must reach EAGAIN")
-        guard encounteredEAGAIN, filled >= 8 else { throw POSIXError(.ENOBUFS) }
-        XCTAssertEqual(try readExactly(8, from: descriptors[0]), Data(repeating: 0x58, count: 8))
+        // Linux pipes free space a page at a time; reading 8 bytes leaves no
+        // writable page for the transport's prefix, so prime a full page.
+        let primeRead: Int = {
+            #if os(Linux)
+                4096
+            #else
+                8
+            #endif
+        }()
+        guard encounteredEAGAIN, filled >= primeRead else { throw POSIXError(.ENOBUFS) }
+        XCTAssertEqual(try readExactly(primeRead, from: descriptors[0]), Data(repeating: 0x58, count: primeRead))
 
         let barrier = PhysicalStdioBarrier()
         let sink = PhysicalPrefixStdioSink(physical: physical, barrier: barrier)
         let transport = MCPStdioServerTransport(outputSink: sink, writeGateObserver: { event in
             if case .enqueued = event { Task { await barrier.recordQueued() } }
         })
-        let first = Data(#"{"jsonrpc":"2.0","id":7,"result":{}}"#.utf8)
+        // On Linux the freed page absorbs a small frame whole, so A would
+        // never park mid-frame; pad it past one page so the second write
+        // fills the page and reaches EAGAIN exactly as on Darwin.
+        let first: Data = {
+            #if os(Linux)
+                let pad = String(repeating: "x", count: 6000)
+                return Data("{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"pad\":\"\(pad)\"}}".utf8)
+            #else
+                return Data(#"{"jsonrpc":"2.0","id":7,"result":{}}"#.utf8)
+            #endif
+        }()
         let second = Data(#"{"jsonrpc":"2.0","id":"7","result":{}}"#.utf8)
         let sendA = Task { try await transport.send(first) }
         await barrier.waitUntilBlocked()
@@ -40,8 +63,8 @@ final class MCPStdioPhysicalPipeTests: XCTestCase {
         await barrier.waitUntilQueued()
 
         // The pipe is physically full again: all remaining filler and exactly A's prefix.
-        let parkedBytes = try readExactly(filled, from: descriptors[0])
-        XCTAssertEqual(parkedBytes.prefix(filled - 8), Data(repeating: 0x58, count: filled - 8))
+        let parkedBytes = try readExactly(filled - primeRead + 8, from: descriptors[0])
+        XCTAssertEqual(parkedBytes.prefix(filled - primeRead), Data(repeating: 0x58, count: filled - primeRead))
         XCTAssertEqual(parkedBytes.suffix(8), first.prefix(8))
         await barrier.release()
         try await sendA.value
@@ -62,7 +85,7 @@ final class MCPStdioPhysicalPipeTests: XCTestCase {
         var offset = 0
         try bytes.withUnsafeMutableBytes { buffer in
             while offset < count {
-                let result = Darwin.read(descriptor, buffer.baseAddress!.advanced(by: offset), count - offset)
+                let result = read(descriptor, buffer.baseAddress!.advanced(by: offset), count - offset)
                 guard result > 0 else { throw POSIXError(.EIO) }
                 offset += result
             }

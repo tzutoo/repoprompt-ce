@@ -2,9 +2,12 @@ import Foundation
 @testable import RepoPromptSettingsCore
 import XCTest
 
+#if canImport(Darwin)
 @MainActor
+#endif
 final class OracleGuidancePersistenceTests: XCTestCase {
     func testCustomGuidanceSurvivesBothTypedCodecsVerbatim() throws {
+        try MainActor.assumeIsolated {
         let guidance = "  Check each claim.\nKeep disagreements explicit.  \n"
         let input = try JSONSerialization.data(withJSONObject: ["oracleReconciliationGuidance": guidance])
         let profile = try JSONDecoder().decode(AgentModelsSettingsProfile.self, from: input)
@@ -13,9 +16,11 @@ final class OracleGuidancePersistenceTests: XCTestCase {
         let scalarJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(scalar)) as? [String: Any])
         XCTAssertEqual(profileJSON["oracleReconciliationGuidance"] as? String, guidance)
         XCTAssertEqual(scalarJSON["oracleReconciliationGuidance"] as? String, guidance)
+        }
     }
 
     func testMissingNullAndBlankUseNoOverrideButWrongTypesAreRejected() throws {
+        try MainActor.assumeIsolated {
         for value in [nil, NSNull(), "", " \t\r\n"] as [Any?] {
             let object: [String: Any] = value.map { ["oracleReconciliationGuidance": $0] } ?? [:]
             let data = try JSONSerialization.data(withJSONObject: object)
@@ -27,9 +32,11 @@ final class OracleGuidancePersistenceTests: XCTestCase {
         let malformed = Data(#"{"oracleReconciliationGuidance":42}"#.utf8)
         XCTAssertThrowsError(try JSONDecoder().decode(AgentModelsSettingsProfile.self, from: malformed))
         XCTAssertThrowsError(try JSONDecoder().decode(GlobalScalarPreferences.ModelSelectionSettings.self, from: malformed))
+        }
     }
 
     func testGlobalWorkspaceInheritanceCopyAndReloadPreserveGuidanceAndOtherChoices() throws {
+        try MainActor.assumeIsolated {
         try withStore { store, fileURL, defaults in
             let workspaceID = UUID()
             let globalText = "  Global evidence rule.\n"
@@ -71,9 +78,11 @@ final class OracleGuidancePersistenceTests: XCTestCase {
             XCTAssertNil(fresh.effectiveAgentModelsProfile(workspaceID: workspaceID).oracleReconciliationGuidance)
             XCTAssertEqual(fresh.globalAgentModelsProfile(), expected)
         }
+        }
     }
 
     func testResetDeletesBothKnownFieldsWithoutResurrectingThemOrLosingUnknownFields() throws {
+        try MainActor.assumeIsolated {
         try withStore { store, fileURL, defaults in
             let workspaceID = UUID()
             let profile = AgentModelsSettingsProfile(oracleReconciliationGuidance: "custom rule")
@@ -110,9 +119,11 @@ final class OracleGuidancePersistenceTests: XCTestCase {
             XCTAssertNil(fresh.globalAgentModelsProfile().oracleReconciliationGuidance)
             XCTAssertNil(fresh.effectiveAgentModelsProfile(workspaceID: workspaceID).oracleReconciliationGuidance)
         }
+        }
     }
 
     func testFailedSaveKeepsOriginalBytesAndRetryPersistsPendingGuidance() throws {
+        try MainActor.assumeIsolated {
         try withStore { store, fileURL, defaults in
             setGuidance("original", in: store)
             var root = try json(fileURL)
@@ -135,9 +146,11 @@ final class OracleGuidancePersistenceTests: XCTestCase {
             XCTAssertEqual(fresh.globalAgentModelsProfile().oracleReconciliationGuidance, "  pending\n")
             XCTAssertEqual(try json(fileURL)["futureRoot"] as? String, "keep")
         }
+        }
     }
 
     func testCustomGuidanceFencesGlobalAndInactiveWorkspaceProfilesButDefaultDoesNot() throws {
+        try MainActor.assumeIsolated {
         let featureVersion = GlobalSettingsDocument.oracleReconciliationGuidanceSchemaVersion
         for text in [nil, "", " \t\n", "custom"] {
             let global = GlobalSettingsDocument(scalarPreferences: GlobalScalarPreferences(
@@ -165,9 +178,11 @@ final class OracleGuidancePersistenceTests: XCTestCase {
             XCTAssertNil(store.effectiveAgentModelsProfile(workspaceID: workspaceID).oracleReconciliationGuidance)
             XCTAssertEqual(try json(fileURL)["schemaVersion"] as? Int, featureVersion)
         }
+        }
     }
 
     func testMalformedGuidanceFileIsPreservedAndCannotBeOverwritten() throws {
+        try MainActor.assumeIsolated {
         try withStore { _, fileURL, _ in
             var root = try json(fileURL)
             root["scalarPreferences"] = ["modelSelection": ["oracleReconciliationGuidance": 42]]
@@ -179,8 +194,10 @@ final class OracleGuidancePersistenceTests: XCTestCase {
             XCTAssertThrowsError(try fileStore.save(GlobalSettingsDocument()))
             XCTAssertEqual(try Data(contentsOf: fileURL), malformed)
         }
+        }
     }
 
+    @MainActor
     private func setGuidance(_ text: String?, in store: GlobalSettingsStore, workspaceID: UUID? = nil) {
         var profile = store.effectiveAgentModelsProfile(workspaceID: workspaceID)
         profile.oracleReconciliationGuidance = text
@@ -191,10 +208,12 @@ final class OracleGuidancePersistenceTests: XCTestCase {
         }
     }
 
+    @MainActor
     private func json(_ url: URL) throws -> [String: Any] {
         try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
     }
 
+    @MainActor
     private func withStore(_ body: (GlobalSettingsStore, URL, UserDefaults) throws -> Void) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("OracleGuidancePersistenceTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import Logging
 import MCP
@@ -6,6 +10,13 @@ import RepoPromptDomainRuntime
 @testable import RepoPromptMCPServer
 import RepoPromptShared
 import XCTest
+
+#if canImport(Darwin)
+    private let socketStreamType: Int32 = SOCK_STREAM
+#else
+    private let socketStreamType: Int32 = Int32(SOCK_STREAM.rawValue)
+#endif
+
 
 final class BootstrapSocketOwnershipTests: XCTestCase {
     private var temporaryDirectory: URL!
@@ -68,13 +79,13 @@ final class BootstrapSocketOwnershipTests: XCTestCase {
         let owner = try BootstrapSocketOwnership.acquire(socketURL: socket)
         defer { owner.release() }
         let fd = try bindSocket(at: socket, listening: true)
-        defer { Darwin.close(fd) }
+        defer { close(fd) }
         try owner.captureBoundSocketIdentity()
         let moved = temporaryDirectory.appendingPathComponent("moved", isDirectory: true)
         try FileManager.default.moveItem(at: parent, to: moved)
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let replacementFD = try bindSocket(at: socket, listening: true)
-        defer { Darwin.close(replacementFD) }
+        defer { close(replacementFD) }
         XCTAssertEqual(owner.pathStatus(), .lockLost)
         XCTAssertThrowsError(try owner.validateDirectoryForBinding())
         XCTAssertFalse(owner.removeOwnedSocketIfCurrent())
@@ -88,7 +99,7 @@ final class BootstrapSocketOwnershipTests: XCTestCase {
         XCTAssertNotEqual(fcntl(directory.descriptor, F_GETFD) & FD_CLOEXEC, 0)
         let socket = parent.appendingPathComponent("client.sock")
         let fd = try bindSocket(at: socket, listening: true)
-        defer { Darwin.close(fd) }
+        defer { close(fd) }
         XCTAssertEqual(chmod(socket.path, 0o666), 0)
         XCTAssertThrowsError(try directory.validateSocket(at: socket))
         XCTAssertEqual(chmod(socket.path, 0o600), 0)
@@ -170,7 +181,7 @@ final class BootstrapSocketOwnershipTests: XCTestCase {
 
         let fd = try bindSocket(at: socketURL, listening: true)
         defer {
-            Darwin.close(fd)
+            close(fd)
             unlink(socketURL.path)
         }
         try owner.captureBoundSocketIdentity()
@@ -180,7 +191,7 @@ final class BootstrapSocketOwnershipTests: XCTestCase {
     func testPrepareRemovesConfirmedStaleSocket() throws {
         let socketURL = temporaryDirectory.appendingPathComponent("stale.sock")
         let fd = try bindSocket(at: socketURL, listening: false)
-        Darwin.close(fd)
+        close(fd)
         XCTAssertNotNil(BootstrapSocketOwnership.identity(atPath: socketURL.path))
 
         let owner = try BootstrapSocketOwnership.acquire(socketURL: socketURL)
@@ -194,7 +205,7 @@ final class BootstrapSocketOwnershipTests: XCTestCase {
         let liveURL = temporaryDirectory.appendingPathComponent("live.sock")
         let liveFD = try bindSocket(at: liveURL, listening: true)
         defer {
-            Darwin.close(liveFD)
+            close(liveFD)
             unlink(liveURL.path)
         }
         let liveOwner = try BootstrapSocketOwnership.acquire(socketURL: liveURL)
@@ -223,7 +234,7 @@ final class BootstrapSocketOwnershipTests: XCTestCase {
         defer { owner.release() }
         try owner.preparePathForBinding()
         let originalFD = try bindSocket(at: socketURL, listening: true)
-        defer { Darwin.close(originalFD) }
+        defer { close(originalFD) }
         try owner.captureBoundSocketIdentity()
         XCTAssertEqual(owner.pathStatus(), .owned)
         let originalIdentity = try XCTUnwrap(BootstrapSocketOwnership.identity(atPath: socketURL.path))
@@ -236,7 +247,7 @@ final class BootstrapSocketOwnershipTests: XCTestCase {
         XCTAssertEqual(unlink(socketURL.path), 0)
         let replacementFD = try bindSocket(at: socketURL, listening: true)
         defer {
-            Darwin.close(replacementFD)
+            close(replacementFD)
             unlink(socketURL.path)
         }
 
@@ -366,7 +377,7 @@ final class BootstrapSocketOwnershipTests: XCTestCase {
                 await fulfillment(of: [admissionEntered], timeout: 10)
                 await server.stop()
                 var byte: UInt8 = 0
-                XCTAssertEqual(Darwin.recv(peer, &byte, 1, Int32(MSG_DONTWAIT)), 0)
+                XCTAssertEqual(recv(peer, &byte, 1, Int32(MSG_DONTWAIT)), 0)
                 await admissionGate.release()
                 await fulfillment(of: [aborted, settled], timeout: 10)
                 let snapshot = receipt.snapshot()
@@ -380,11 +391,11 @@ final class BootstrapSocketOwnershipTests: XCTestCase {
                 await admissionGate.release()
                 await server.stop()
                 if peer >= 0 {
-                    Darwin.close(peer)
+                    close(peer)
                 }
                 throw error
             }
-            Darwin.close(peer)
+            close(peer)
         }
 
         func testHandshakeLeaseCannotRecycleDescriptorBeforeInitiatingShutdown() throws {
@@ -403,7 +414,7 @@ final class BootstrapSocketOwnershipTests: XCTestCase {
             )
             var payload = try JSONEncoder().encode(request)
             payload.append(UInt8(ascii: "\n"))
-            let sent = payload.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+            let sent = payload.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
             XCTAssertEqual(sent, payload.count)
         }
 
@@ -420,7 +431,7 @@ final class BootstrapSocketOwnershipTests: XCTestCase {
                 guard poll(&event, 1, Int32((remaining * 1000).rounded(.up))) > 0 else {
                     throw POSIXError(.ETIMEDOUT)
                 }
-                let count = Darwin.read(fd, &bytes, bytes.count)
+                let count = read(fd, &bytes, bytes.count)
                 guard count > 0 else { throw POSIXError(.EIO) }
                 buffer.append(contentsOf: bytes.prefix(count))
                 guard buffer.count <= 8192 else { throw POSIXError(.EOVERFLOW) }
@@ -436,25 +447,25 @@ final class BootstrapSocketOwnershipTests: XCTestCase {
             peers: [Int32]
         ) async {
             for fd in peers where fd >= 0 {
-                _ = Darwin.shutdown(fd, SHUT_RDWR)
+                _ = shutdown(fd, Int32(SHUT_RDWR))
             }
             // Release the test hook BEFORE stop: the physical FD lease must be able to exit.
             fixture.releaseFirstPoll()
             await server.stop()
             fixture.closeTransferredDescriptors()
             for fd in peers where fd >= 0 {
-                Darwin.close(fd)
+                close(fd)
             }
         }
 
         private static func connectBootstrapPeer(to url: URL) throws -> Int32 {
-            let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+            let fd = socket(AF_UNIX, socketStreamType, 0)
             guard fd >= 0 else { throw POSIXError(.ENFILE) }
             var address = sockaddr_un()
             address.sun_family = sa_family_t(AF_UNIX)
             let pathBytes = url.path.utf8CString
             guard pathBytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
-                Darwin.close(fd)
+                close(fd)
                 throw POSIXError(.ENAMETOOLONG)
             }
             withUnsafeMutablePointer(to: &address.sun_path) { pointer in
@@ -466,12 +477,12 @@ final class BootstrapSocketOwnershipTests: XCTestCase {
             }
             let result = withUnsafePointer(to: &address) { pointer in
                 pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                    connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
                 }
             }
             guard result == 0 else {
                 let code = errno
-                Darwin.close(fd)
+                close(fd)
                 throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
             }
             return fd
@@ -479,13 +490,13 @@ final class BootstrapSocketOwnershipTests: XCTestCase {
     #endif
 
     private func bindSocket(at url: URL, listening: Bool) throws -> Int32 {
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        let fd = socket(AF_UNIX, socketStreamType, 0)
         guard fd >= 0 else { throw POSIXError(.ENFILE) }
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         let pathBytes = url.path.utf8CString
         guard pathBytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
-            Darwin.close(fd)
+            close(fd)
             throw POSIXError(.ENAMETOOLONG)
         }
         withUnsafeMutablePointer(to: &address.sun_path) { pointer in
@@ -497,18 +508,22 @@ final class BootstrapSocketOwnershipTests: XCTestCase {
         }
         let result = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { socketAddress in
-                Darwin.bind(fd, socketAddress, socklen_t(MemoryLayout<sockaddr_un>.size))
+                #if canImport(Darwin)
+                    Darwin.bind(fd, socketAddress, socklen_t(MemoryLayout<sockaddr_un>.size))
+                #else
+                    Glibc.bind(fd, socketAddress, socklen_t(MemoryLayout<sockaddr_un>.size))
+                #endif
             }
         }
         guard result == 0 else {
             let code = errno
-            Darwin.close(fd)
+            close(fd)
             throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
         if listening {
-            guard Darwin.listen(fd, 8) == 0 else {
+            guard listen(fd, 8) == 0 else {
                 let code = errno
-                Darwin.close(fd)
+                close(fd)
                 throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
             }
         }
@@ -615,8 +630,8 @@ final class BootstrapSocketOwnershipTests: XCTestCase {
             transferredDescriptors.removeAll()
             lock.unlock()
             for fd in descriptors {
-                _ = Darwin.shutdown(fd, SHUT_RDWR)
-                Darwin.close(fd)
+                _ = shutdown(fd, Int32(SHUT_RDWR))
+                close(fd)
             }
         }
     }

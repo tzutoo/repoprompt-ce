@@ -46,6 +46,13 @@ package enum GitWorktreeFileCloner {
         }
     }
 
+    #if canImport(Darwin)
+        private static let cloneNoOwnerCopyFlag: UInt32 = UInt32(CLONE_NOOWNERCOPY)
+    #else
+        // Linux FICLONE / Windows stub take no owner-copy flag.
+        private static let cloneNoOwnerCopyFlag: UInt32 = 0
+    #endif
+
     package enum Outcome: Equatable {
         case cloned
         case copied
@@ -101,7 +108,7 @@ package enum GitWorktreeFileCloner {
         guard status.st_mode & S_IFMT == S_IFREG else { return .sourceTypeMismatch }
         sourceSize?(Int64(status.st_size))
 
-        let cloneResult = clone(source, destinationDirectory, name, UInt32(CLONE_NOOWNERCOPY))
+        let cloneResult = clone(source, destinationDirectory, name, cloneNoOwnerCopyFlag)
         let outcome: Outcome
         switch cloneResult {
         case 0:
@@ -272,26 +279,6 @@ package enum GitWorktreeFileCloner {
                 guard index > start else { continue }
                 let attributeName = Array(buffer[start ... index])
                 if fremovexattr(descriptor, attributeName, 0) != 0, errno != ENOATTR {
-                    return .failed(operation: "remove-xattr", errno: errno)
-                }
-            }
-            return nil
-        #elseif canImport(Glibc)
-            let size = flistxattr(descriptor, nil, 0)
-            if size < 0 {
-                if errno == EOPNOTSUPP || errno == ENOTSUP { return nil }
-                return .failed(operation: "list-xattr", errno: errno)
-            }
-            guard size > 0 else { return nil }
-            var buffer = [CChar](repeating: 0, count: size)
-            let length = flistxattr(descriptor, &buffer, size)
-            guard length >= 0 else { return .failed(operation: "list-xattr", errno: errno) }
-            var start = 0
-            for index in 0 ..< length where buffer[index] == 0 {
-                defer { start = index + 1 }
-                guard index > start else { continue }
-                let attributeName = Array(buffer[start ... index])
-                if fremovexattr(descriptor, attributeName) != 0, errno != ENODATA {
                     return .failed(operation: "remove-xattr", errno: errno)
                 }
             }

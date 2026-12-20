@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 @testable import RepoPromptPersistence
 import XCTest
@@ -303,7 +307,9 @@ final class SessionCatalogStoreTests: XCTestCase {
 
     private enum OwnerTestError: Error { case revoked, incoherentSnapshot }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testOwnerCommitRevalidatesEvenForReplayAndDenialChangesNothing() async throws {
         let (root, _, catalog) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -317,10 +323,10 @@ final class SessionCatalogStoreTests: XCTestCase {
             checks += 1
             guard live else { throw OwnerTestError.revoked }
         }
-        let first = try catalog.commitFromOwner(operationID: operationID, mutations: mutations, revalidate: revalidate)
+        let first = try await catalog.commitFromOwner(operationID: operationID, mutations: mutations, revalidate: revalidate)
         live = false
         do {
-            _ = try catalog.commitFromOwner(operationID: operationID, mutations: mutations, revalidate: revalidate)
+            _ = try await catalog.commitFromOwner(operationID: operationID, mutations: mutations, revalidate: revalidate)
             XCTFail("A persisted replay receipt cannot replace live owner authorization")
         } catch {
             guard case OwnerTestError.revoked = error else { return XCTFail("Unexpected error: \(error)") }
@@ -332,7 +338,9 @@ final class SessionCatalogStoreTests: XCTestCase {
         XCTAssertEqual(generation, first.generation)
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testOwnerPointWritesStayConstantAndReaderSnapshotsRemainCoherent() async throws {
         let (root, _, catalog) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -355,7 +363,7 @@ final class SessionCatalogStoreTests: XCTestCase {
         var checks = 0
         for index in 0 ..< 100 {
             target.name = "Renamed-\(index)"
-            _ = try catalog.commitFromOwner(
+            _ = try await catalog.commitFromOwner(
                 operationID: UUID(), mutations: [.session(target, expected: .revision(Int64(index + 1)))],
                 revalidate: { checks += 1 }
             )

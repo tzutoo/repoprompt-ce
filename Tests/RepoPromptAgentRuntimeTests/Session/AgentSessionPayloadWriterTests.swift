@@ -3,9 +3,16 @@ import Foundation
 import RepoPromptDomainRuntime
 import XCTest
 
+#if canImport(Darwin)
 @MainActor
+#endif
 final class AgentSessionPayloadWriterTests: XCTestCase {
+
     func testPayloadPersistsWithoutPresentationAndDoesNotInventAcknowledgment() async throws {
+        try await performtestPayloadPersistsWithoutPresentationAndDoesNotInventAcknowledgment()
+    }
+
+    @MainActor private func performtestPayloadPersistsWithoutPresentationAndDoesNotInventAcknowledgment() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanUp() }
         let service = AgentSessionDataService()
@@ -23,6 +30,10 @@ final class AgentSessionPayloadWriterTests: XCTestCase {
     }
 
     func testMismatchedPayloadAndStaleCapabilitiesNeverReachSaver() async throws {
+        try await performtestMismatchedPayloadAndStaleCapabilitiesNeverReachSaver()
+    }
+
+    @MainActor private func performtestMismatchedPayloadAndStaleCapabilitiesNeverReachSaver() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanUp() }
         var calls = 0
@@ -47,6 +58,10 @@ final class AgentSessionPayloadWriterTests: XCTestCase {
     }
 
     func testSuspendedWritePreservesEffectEvidenceAcrossOwnershipAndPlacementChanges() async throws {
+        try await performtestSuspendedWritePreservesEffectEvidenceAcrossOwnershipAndPlacementChanges()
+    }
+
+    @MainActor private func performtestSuspendedWritePreservesEffectEvidenceAcrossOwnershipAndPlacementChanges() async throws {
         enum Change: CaseIterable { case rebind, mutation, storageMove, competingWriter }
         for change in Change.allCases {
             let fixture = try Fixture()
@@ -65,7 +80,11 @@ final class AgentSessionPayloadWriterTests: XCTestCase {
                     return url
                 }
             }
+            #if os(Linux)
+            await waitForFulfillment(of: [entered], timeout: 5)
+            #else
             await fulfillment(of: [entered], timeout: 5)
+            #endif
             var competingScope: AgentSessionRuntimeStore.Scope?
             switch change {
             case .rebind:
@@ -96,6 +115,10 @@ final class AgentSessionPayloadWriterTests: XCTestCase {
     }
 
     func testAsyncStorageCheckCannotAdoptReacquiredWriterBeforeOrAfterIO() async throws {
+        try await performtestAsyncStorageCheckCannotAdoptReacquiredWriterBeforeOrAfterIO()
+    }
+
+    @MainActor private func performtestAsyncStorageCheckCannotAdoptReacquiredWriterBeforeOrAfterIO() async throws {
         for heldCheck in 1 ... 2 {
             let fixture = try Fixture()
             defer { fixture.cleanUp() }
@@ -120,7 +143,11 @@ final class AgentSessionPayloadWriterTests: XCTestCase {
                     )
                 }
             }
+            #if os(Linux)
+            await waitForFulfillment(of: [entered], timeout: 5)
+            #else
             await fulfillment(of: [entered], timeout: 5)
+            #endif
             fixture.scope.replaceSessions([:])
             fixture.scope.replaceSessions([fixture.session.tabID: fixture.session])
             release?.resume()
@@ -141,6 +168,10 @@ final class AgentSessionPayloadWriterTests: XCTestCase {
     }
 
     func testSaverFailureAfterDurableEffectDoesNotClaimNoWrite() async throws {
+        try await performtestSaverFailureAfterDurableEffectDoesNotClaimNoWrite()
+    }
+
+    @MainActor private func performtestSaverFailureAfterDurableEffectDoesNotClaimNoWrite() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanUp() }
         let service = AgentSessionDataService()
@@ -211,3 +242,30 @@ final class AgentSessionPayloadWriterTests: XCTestCase {
         private struct XCTUnwrapError: Error {}
     }
 }
+
+#if os(Linux)
+    /// corelibs XCTest's `fulfillment(of:timeout:)` is nonisolated, so it
+    /// cannot be called from @MainActor test contexts without sending `self`.
+    /// Wait on a global dispatch queue instead (a synchronous context where
+    /// `XCTWaiter.wait` is available); the fulfilling work runs on the
+    /// main-actor executor and is not blocked by this wait.
+    private final class FulfillmentWaiterResultBox: @unchecked Sendable {
+        var result: XCTWaiter.Result = .incorrectOrder
+    }
+
+    private func waitForFulfillment(of expectations: [XCTestExpectation], timeout: TimeInterval) async {
+        let box = FulfillmentWaiterResultBox()
+        let semaphore = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            box.result = XCTWaiter().wait(for: expectations, timeout: timeout)
+            semaphore.signal()
+        }
+        let result = await withCheckedContinuation { (continuation: CheckedContinuation<XCTWaiter.Result, Never>) in
+            DispatchQueue.global().async {
+                semaphore.wait()
+                continuation.resume(returning: box.result)
+            }
+        }
+        XCTAssertEqual(result, .completed, "Expectations not fulfilled within \(timeout)s")
+    }
+#endif

@@ -106,6 +106,7 @@ final class AttachmentPlannerTests: XCTestCase {
         }
     }
 
+#if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
     func testImageIsRefusedOnGrokBuildAndNativeElsewhere() throws {
         let png = try AttachmentTestFixtures.requireEncodedImage(.png)
         let attachment = AttachmentTestFixtures.attachment(.image(.png, png), fileName: "shot.png")
@@ -118,7 +119,9 @@ final class AttachmentPlannerTests: XCTestCase {
             XCTAssertEqual(try plan([attachment], route: route).get().map(\.delivery), [.nativeImage(.png, png)], "\(route)")
         }
     }
+#endif
 
+#if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
     func testPlanPreservesRequestOrder() throws {
         let png = try AttachmentTestFixtures.requireEncodedImage(.png)
         let planned = try plan([
@@ -129,6 +132,7 @@ final class AttachmentPlannerTests: XCTestCase {
 
         XCTAssertEqual(planned.map(\.attachment.fileName), ["1.txt", "2.png", "3.pdf"])
     }
+#endif
 
     func testAnthropicRefusesRequestsOverItsEncodedSizeLimit() throws {
         let pdf = AttachmentTestFixtures.pdfBytes(extra: 14_000_000)

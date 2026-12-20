@@ -1,5 +1,11 @@
-import CryptoKit
+#if canImport(CryptoKit)
+    import CryptoKit
+#else
+    import Crypto
+#endif
+#if canImport(Darwin)
 import Darwin
+#endif
 import Foundation
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
@@ -527,7 +533,7 @@ package extension GitService {
                 }
 
                 let stdoutSource = GitProcessPipeDrain.monitor(spawned.stdout) {
-                    let finished = outDrain.consumeAvailableData()
+                    let finished = outDrain.drainAvailableData()
                     if outDrain.terminalError != nil {
                         timeoutController.cancel()
                         lifecycleController.requestInternalTermination(terminationGrace: terminationGrace)
@@ -535,7 +541,7 @@ package extension GitService {
                     return finished
                 }
                 let stderrSource = GitProcessPipeDrain.monitor(spawned.stderr) {
-                    let finished = errDrain.consumeAvailableData()
+                    let finished = errDrain.drainAvailableData()
                     if !finished { activityHandler() }
                     if errDrain.didExceedByteLimit {
                         timeoutController.cancel()
@@ -1018,7 +1024,7 @@ package extension GitService {
                 }
 
                 let stdoutSource = GitProcessPipeDrain.monitor(spawned.stdout) {
-                    let finished = outDrain.consumeAvailableData()
+                    let finished = outDrain.drainAvailableData()
                     if outDrain.didExceedByteLimit {
                         timeoutController.cancel()
                         lifecycleController.requestInternalTermination(terminationGrace: terminationGrace)
@@ -1026,7 +1032,7 @@ package extension GitService {
                     return finished
                 }
                 let stderrSource = GitProcessPipeDrain.monitor(spawned.stderr) {
-                    let finished = errDrain.consumeAvailableData()
+                    let finished = errDrain.drainAvailableData()
                     if errDrain.didExceedByteLimit {
                         timeoutController.cancel()
                         lifecycleController.requestInternalTermination(terminationGrace: terminationGrace)

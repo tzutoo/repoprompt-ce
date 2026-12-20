@@ -2,6 +2,7 @@
     import CoreFoundation
 #endif
 import Foundation
+import RepoPromptPlatform
 
 /// Lossless typed JSON at the Codex transport boundary. Shared with the app adapter so
 /// quota actors never exchange non-Sendable `[String: Any]` responses.
@@ -30,7 +31,7 @@ package enum CodexJSONValue: Equatable {
             return .string(string)
         #if canImport(CoreFoundation)
             case let number as NSNumber:
-                if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                if PlatformJSON.isBoolean(number) {
                     return .bool(number.boolValue)
                 }
                 return .number(number.doubleValue)

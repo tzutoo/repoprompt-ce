@@ -365,11 +365,23 @@ package final class SpillBackedSortedArtifactStore: @unchecked Sendable {
         _ policy: SpillBackedSortedArtifactResourcePolicy,
         format: some SpillBackedSortedArtifactFormat
     ) throws {
-        var information = statfs()
-        guard statfs(directoryURL.path, &information) == 0 else {
-            throw format.error(.io(operation: "statfs", code: errno))
-        }
-        let available = UInt64(information.f_bavail) * UInt64(information.f_bsize)
+        let available: UInt64
+        #if canImport(Darwin)
+            var information = statfs()
+            guard statfs(directoryURL.path, &information) == 0 else {
+                throw format.error(.io(operation: "statfs", code: errno))
+            }
+            available = UInt64(information.f_bavail) * UInt64(information.f_bsize)
+        #elseif os(Linux)
+            var information = statvfs()
+            guard statvfs(directoryURL.path, &information) == 0 else {
+                throw format.error(.io(operation: "statvfs", code: errno))
+            }
+            available = UInt64(information.f_bavail) * UInt64(information.f_frsize)
+        #else
+            // Windows free-space admission is not wired yet; do not block spills.
+            available = UInt64.max
+        #endif
         guard available >= policy.minimumFreeDiskBytes else {
             throw format.error(.resourceAdmission)
         }
@@ -610,14 +622,25 @@ package final class SpillBackedSortedArtifactStore: @unchecked Sendable {
         guard status.st_size >= 0 else {
             throw format.error(.corrupt("negative artifact size"))
         }
+        #if canImport(Darwin)
+            let modificationSeconds = Int64(status.st_mtimespec.tv_sec)
+            let modificationNanoseconds = Int64(status.st_mtimespec.tv_nsec)
+            let statusChangeSeconds = Int64(status.st_ctimespec.tv_sec)
+            let statusChangeNanoseconds = Int64(status.st_ctimespec.tv_nsec)
+        #else
+            let modificationSeconds = Int64(status.st_mtim.tv_sec)
+            let modificationNanoseconds = Int64(status.st_mtim.tv_nsec)
+            let statusChangeSeconds = Int64(status.st_ctim.tv_sec)
+            let statusChangeNanoseconds = Int64(status.st_ctim.tv_nsec)
+        #endif
         return SpillBackedSortedArtifactDescriptorIdentity(
             device: safeDeviceID(status.st_dev),
             inode: UInt64(status.st_ino),
             byteCount: UInt64(status.st_size),
-            modificationSeconds: Int64(status.st_mtimespec.tv_sec),
-            modificationNanoseconds: Int64(status.st_mtimespec.tv_nsec),
-            statusChangeSeconds: Int64(status.st_ctimespec.tv_sec),
-            statusChangeNanoseconds: Int64(status.st_ctimespec.tv_nsec)
+            modificationSeconds: modificationSeconds,
+            modificationNanoseconds: modificationNanoseconds,
+            statusChangeSeconds: statusChangeSeconds,
+            statusChangeNanoseconds: statusChangeNanoseconds
         )
     }
 
@@ -630,14 +653,25 @@ package final class SpillBackedSortedArtifactStore: @unchecked Sendable {
               status.st_nlink == 1,
               status.st_size >= 0
         else { return nil }
+        #if canImport(Darwin)
+            let modificationSeconds = Int64(status.st_mtimespec.tv_sec)
+            let modificationNanoseconds = Int64(status.st_mtimespec.tv_nsec)
+            let statusChangeSeconds = Int64(status.st_ctimespec.tv_sec)
+            let statusChangeNanoseconds = Int64(status.st_ctimespec.tv_nsec)
+        #else
+            let modificationSeconds = Int64(status.st_mtim.tv_sec)
+            let modificationNanoseconds = Int64(status.st_mtim.tv_nsec)
+            let statusChangeSeconds = Int64(status.st_ctim.tv_sec)
+            let statusChangeNanoseconds = Int64(status.st_ctim.tv_nsec)
+        #endif
         return SpillBackedSortedArtifactDescriptorIdentity(
             device: safeDeviceID(status.st_dev),
             inode: UInt64(status.st_ino),
             byteCount: UInt64(status.st_size),
-            modificationSeconds: Int64(status.st_mtimespec.tv_sec),
-            modificationNanoseconds: Int64(status.st_mtimespec.tv_nsec),
-            statusChangeSeconds: Int64(status.st_ctimespec.tv_sec),
-            statusChangeNanoseconds: Int64(status.st_ctimespec.tv_nsec)
+            modificationSeconds: modificationSeconds,
+            modificationNanoseconds: modificationNanoseconds,
+            statusChangeSeconds: statusChangeSeconds,
+            statusChangeNanoseconds: statusChangeNanoseconds
         )
     }
 

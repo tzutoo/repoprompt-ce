@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptProcess
 import XCTest
@@ -8,7 +12,7 @@ final class FileHandleChunkChannelTests: XCTestCase {
         let pipe = Pipe()
         let reader = pipe.fileHandleForReading
         let fd = reader.fileDescriptor
-        var original = Darwin.stat()
+        var original = stat()
         XCTAssertEqual(fstat(fd, &original), 0)
         let channel = FileHandleChunkChannel(adopting: reader, label: #function)
         let finished = expectation(description: "EOF closed the pipe")
@@ -29,7 +33,7 @@ final class FileHandleChunkChannelTests: XCTestCase {
         try pipe.fileHandleForWriting.close()
         await fulfillment(of: [finished], timeout: 3)
         withExtendedLifetime(reader) {
-            var current = Darwin.stat()
+            var current = stat()
             XCTAssertFalse(fstat(fd, &current) == 0 && current.st_dev == original.st_dev && current.st_ino == original.st_ino)
         }
     }
@@ -38,7 +42,7 @@ final class FileHandleChunkChannelTests: XCTestCase {
         let pipe = Pipe()
         let reader = pipe.fileHandleForReading
         let fd = reader.fileDescriptor
-        var original = Darwin.stat()
+        var original = stat()
         XCTAssertEqual(fstat(fd, &original), 0)
         let channel = FileHandleChunkChannel(adopting: reader, label: #function)
         let delivered = expectation(description: "small message delivered before EOF")
@@ -60,7 +64,7 @@ final class FileHandleChunkChannelTests: XCTestCase {
         channel.close()
         await fulfillment(of: [finished], timeout: 3)
         withExtendedLifetime(reader) {
-            var current = Darwin.stat()
+            var current = stat()
             XCTAssertFalse(fstat(fd, &current) == 0 && current.st_dev == original.st_dev && current.st_ino == original.st_ino)
         }
         XCTAssertGreaterThanOrEqual(fcntl(pipe.fileHandleForWriting.fileDescriptor, F_GETFD), 0)

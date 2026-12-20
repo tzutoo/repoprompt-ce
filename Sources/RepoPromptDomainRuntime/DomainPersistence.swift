@@ -4,7 +4,9 @@
     import Glibc
 #endif
 import Foundation
+#if canImport(os)
 import os
+#endif
 import RepoPromptPlatform
 
 struct DomainPendingSave: Codable {
@@ -1165,13 +1167,26 @@ package struct DomainPersistenceCoordinator {
         return device
     }
 
+    private var temporaryProofRoots: [String] {
+        #if os(macOS)
+            ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]
+        #else
+            ["/tmp"]
+        #endif
+    }
+
     private func verifiedTemporaryRoot(_ root: String, device: dev_t) -> String? {
         guard let resolved = realpath(root, nil) else { return nil }
         defer { free(resolved) }
         let ancestor = String(cString: resolved)
         var info = stat()
-        guard ancestor == (root.hasPrefix("/private/") ? root : "/private" + root),
-              lstat(ancestor, &info) == 0, info.st_dev == device, info.st_mode & S_IFMT == S_IFDIR else { return nil }
+        #if os(macOS)
+            guard ancestor == (root.hasPrefix("/private/") ? root : "/private" + root),
+                  lstat(ancestor, &info) == 0, info.st_dev == device, info.st_mode & S_IFMT == S_IFDIR else { return nil }
+        #else
+            guard ancestor == root,
+                  lstat(ancestor, &info) == 0, info.st_dev == device, info.st_mode & S_IFMT == S_IFDIR else { return nil }
+        #endif
         return ancestor
     }
 
@@ -1185,7 +1200,7 @@ package struct DomainPersistenceCoordinator {
         let path = url.path
         guard url.isFileURL, url.baseURL == nil, path.hasPrefix("/"), !path.utf8.contains(0),
               url == URL(fileURLWithPath: path, isDirectory: false), path.hasSuffix("/workspace.json"),
-              let root = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"].first(where: { path.hasPrefix($0 + "/") })
+              let root = temporaryProofRoots.first(where: { path.hasPrefix($0 + "/") })
         else { return false }
         let components = path.dropFirst(root.count + 1).split(separator: "/", omittingEmptySubsequences: false)
         guard components.count >= 2, !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return false }
@@ -2725,12 +2740,25 @@ package struct DomainPersistenceCoordinator {
     }
 
     private func fileMetadata(at url: URL) -> DomainFileMetadata {
-        var st = Darwin.stat()
-        guard stat(url.path, &st) == 0 else {
+        #if canImport(Darwin)
+            var st = Darwin.stat()
+            guard stat(url.path, &st) == 0 else {
+                return .missing
+            }
+            let mtimeSeconds = Int64(st.st_mtimespec.tv_sec)
+            let mtimeNanoseconds = Int64(st.st_mtimespec.tv_nsec)
+        #elseif canImport(Glibc)
+            var st = Glibc.stat()
+            guard stat(url.path, &st) == 0 else {
+                return .missing
+            }
+            let mtimeSeconds = Int64(st.st_mtim.tv_sec)
+            let mtimeNanoseconds = Int64(st.st_mtim.tv_nsec)
+        #else
             return .missing
-        }
-        let modificationNanoseconds = Int64(st.st_mtimespec.tv_sec) &* 1_000_000_000
-            &+ Int64(st.st_mtimespec.tv_nsec)
+        #endif
+        let modificationNanoseconds = mtimeSeconds &* 1_000_000_000
+            &+ mtimeNanoseconds
         return DomainFileMetadata(
             exists: true,
             byteCount: UInt64(max(0, st.st_size)),

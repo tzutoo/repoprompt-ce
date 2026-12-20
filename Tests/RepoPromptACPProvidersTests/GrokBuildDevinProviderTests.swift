@@ -1,6 +1,13 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import os
+import RepoPromptPlatform
+#if canImport(os)
+    import os
+#endif
 @testable import RepoPromptACPProviders
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime

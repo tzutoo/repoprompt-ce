@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 @testable import RepoPromptProcess
 import XCTest
@@ -149,6 +153,7 @@ final class ExecutableFileIdentityTests: XCTestCase {
         XCTAssertEqual(try posixPermissions(of: directory), 0o775)
     }
 
+    #if canImport(Darwin) // chmod +a extended ACLs are macOS-only
     func testDirectoryHasNoExtendedACLRejectsExtendedEntriesWhilePreservingPOSIXMode() throws {
         let entries = [
             "user:nobody allow add_file,delete_child",
@@ -167,6 +172,7 @@ final class ExecutableFileIdentityTests: XCTestCase {
             )
         }
     }
+    #endif
 
     func testDirectoryHasNoExtendedACLFailsClosedForMissingNonDirectoryAndSymlinkPaths() throws {
         let root = try makeTestDirectory(name: "ExecutableFileIdentityInvalidACLPaths")

@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptTestSupport
 import RepoPromptVCS
@@ -121,15 +125,26 @@ final class GitBlobIdentityServiceTests: XCTestCase {
     private static func fingerprint(at url: URL) -> GitBlobLStatFingerprint? {
         var value = stat()
         guard lstat(url.path, &value) == 0 else { return nil }
+        #if canImport(Darwin)
+            let modificationSeconds = Int64(value.st_mtimespec.tv_sec)
+            let modificationNanoseconds = Int64(value.st_mtimespec.tv_nsec)
+            let changeSeconds = Int64(value.st_ctimespec.tv_sec)
+            let changeNanoseconds = Int64(value.st_ctimespec.tv_nsec)
+        #else
+            let modificationSeconds = Int64(value.st_mtim.tv_sec)
+            let modificationNanoseconds = Int64(value.st_mtim.tv_nsec)
+            let changeSeconds = Int64(value.st_ctim.tv_sec)
+            let changeNanoseconds = Int64(value.st_ctim.tv_nsec)
+        #endif
         return GitBlobLStatFingerprint(
             device: UInt64(value.st_dev),
             inode: UInt64(value.st_ino),
             mode: UInt16(value.st_mode),
             size: Int64(value.st_size),
-            modificationSeconds: Int64(value.st_mtimespec.tv_sec),
-            modificationNanoseconds: Int64(value.st_mtimespec.tv_nsec),
-            changeSeconds: Int64(value.st_ctimespec.tv_sec),
-            changeNanoseconds: Int64(value.st_ctimespec.tv_nsec)
+            modificationSeconds: modificationSeconds,
+            modificationNanoseconds: modificationNanoseconds,
+            changeSeconds: changeSeconds,
+            changeNanoseconds: changeNanoseconds
         )
     }
 }

@@ -193,6 +193,20 @@ package enum GitWorktreeTrackedCheckoutClone {
         sourceRoot: URL,
         destination: URL
     ) -> Result<VolumeProbe, GitWorktreeTrackedCloneIneligibility> {
+        #if canImport(Darwin)
+            return probeVolumesDarwin(sourceRoot: sourceRoot, destination: destination)
+        #else
+            // APFS clonefile probing is macOS-only; tracked checkout falls
+            // back to ordinary file copies elsewhere.
+            return .failure(.volumeCloningUnsupported)
+        #endif
+    }
+
+    #if canImport(Darwin)
+        private static func probeVolumesDarwin(
+            sourceRoot: URL,
+            destination: URL
+        ) -> Result<VolumeProbe, GitWorktreeTrackedCloneIneligibility> {
         var sourceStatus = statfs()
         guard statfs(sourceRoot.path, &sourceStatus) == 0,
               let anchor = nearestExistingAncestor(of: destination)
@@ -219,6 +233,7 @@ package enum GitWorktreeTrackedCheckoutClone {
             String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
         }
     }
+    #endif
 
     private static func nearestExistingAncestor(of url: URL) -> URL? {
         var candidate = url.standardizedFileURL

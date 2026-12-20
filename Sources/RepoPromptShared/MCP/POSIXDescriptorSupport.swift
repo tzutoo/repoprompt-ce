@@ -37,7 +37,7 @@ public enum POSIXDescriptorSupport {
                 throw POSIXDescriptorConfigurationError.getDescriptorFlagsFailed(fd: fd, errno: errno)
             }
 
-            guard fcntl(fd, F_SETFD, flags | FD_CLOEXEC) != -1 else {
+            guard fcntl(fd, F_SETFD, Int32(flags) | Int32(FD_CLOEXEC)) != -1 else {
                 throw POSIXDescriptorConfigurationError.setDescriptorFlagsFailed(fd: fd, errno: errno)
             }
         #endif
@@ -46,7 +46,7 @@ public enum POSIXDescriptorSupport {
     public static func shutdownSocketReadWrite(_ fd: Int32) {
         guard fd >= 0 else { return }
         #if canImport(Darwin) || canImport(Glibc)
-            _ = PlatformPOSIX.shutdown(fd, SHUT_RDWR)
+            _ = PlatformPOSIX.shutdown(fd, Int32(SHUT_RDWR))
         #endif
     }
 }

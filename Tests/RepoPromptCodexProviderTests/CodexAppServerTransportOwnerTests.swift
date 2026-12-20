@@ -1,6 +1,13 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import os
+import RepoPromptPlatform
+#if canImport(os)
+    import os
+#endif
 import RepoPromptCodexProvider
 import RepoPromptDomainRuntime
 import RepoPromptShared
@@ -202,14 +209,14 @@ final class CodexAppServerTransportOwnerTests: XCTestCase {
             let handles = retainedOutputs.withLock { $0 }
             XCTAssertEqual(handles.count, 2)
             let endpoints = handles.map { handle in
-                var info = Darwin.stat()
+                var info = stat()
                 XCTAssertEqual(fstat(handle.fileDescriptor, &info), 0)
                 return (fd: handle.fileDescriptor, inode: info.st_ino)
             }
             await client.stop()
             let deadline = ContinuousClock.now + .seconds(2)
             for endpoint in endpoints {
-                var info = Darwin.stat()
+                var info = stat()
                 while fstat(endpoint.fd, &info) == 0, info.st_ino == endpoint.inode, ContinuousClock.now < deadline {
                     await Task.yield()
                 }

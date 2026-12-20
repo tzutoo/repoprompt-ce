@@ -1,13 +1,19 @@
 import Foundation
+import RepoPromptPlatform
 import Observation
-import os
+#if canImport(os)
+    import os
+#endif
 @testable import RepoPromptAgentRuntime
 import RepoPromptDomainRuntime
 import XCTest
 
+#if canImport(Darwin)
 @MainActor
+#endif
 final class BatchConfirmationCoordinatorTests: XCTestCase {
     func testRequestApproveApplyAndConsumeLifecycle() throws {
+        try MainActor.assumeIsolated {
         let coordinator = BatchConfirmationCoordinator()
         let granteeID = UUID()
         let targetA = UUID()
@@ -76,9 +82,11 @@ final class BatchConfirmationCoordinatorTests: XCTestCase {
         XCTAssertFalse(coordinator.beginApplying(confirmationID: card.id))
         coordinator.finishApplying(confirmationID: card.id, succeeded: true)
         XCTAssertEqual(coordinator.confirmations[card.id]?.state, .consumed)
+        }
     }
 
     func testPendingCardsObserveFirstRequestAndDenial() {
+        MainActor.assumeIsolated {
         let coordinator = BatchConfirmationCoordinator()
         let tabID = UUID()
         let sessionID = UUID()
@@ -124,5 +132,6 @@ final class BatchConfirmationCoordinatorTests: XCTestCase {
         coordinator.deny(confirmationID: card.id, reason: "Declined")
         XCTAssertEqual(notifications.withLock { $0 }, 2)
         XCTAssertTrue(coordinator.pendingConfirmations(forTab: tabID, sessionID: sessionID).isEmpty)
+        }
     }
 }

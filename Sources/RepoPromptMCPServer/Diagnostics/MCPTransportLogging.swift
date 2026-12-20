@@ -26,7 +26,9 @@ package func mcpTransportLog(_ message: @autoclosure () -> String) {
     #if DEBUG
         if MCPDebugLogging.enabled, MCPDebugLogging.transportVerbose {
             print("[MCPTransport] \(message())")
-            fflush(stdout)
+            #if canImport(Darwin)
+                fflush(stdout)
+            #endif
         }
     #endif
 }
@@ -37,7 +39,9 @@ package func mcpConnectionLog(_ message: @autoclosure () -> String) {
     #if DEBUG
         if MCPDebugLogging.enabled, MCPDebugLogging.connectionLifecycle {
             print("[MCPConnection] \(message())")
-            fflush(stdout)
+            #if canImport(Darwin)
+                fflush(stdout)
+            #endif
         }
     #endif
 }

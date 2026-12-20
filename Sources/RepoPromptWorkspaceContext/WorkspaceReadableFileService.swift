@@ -5,6 +5,8 @@ import RepoPromptWorkspaceCore
 #if os(macOS)
     import Darwin
     import RepoPromptC
+#elseif os(Linux)
+    import Glibc
 #endif
 
 package protocol WorkspaceExternalReadWorkRecording: Sendable {
@@ -420,6 +422,18 @@ package struct WorkspaceReadableFileService {
             guard result == 0 else {
                 throw FileSystemError.failedToReadFile
             }
+            return String(cString: buffer)
+        #elseif os(Linux)
+            var buffer = [CChar](repeating: 0, count: 4096)
+            let linkPath = "/proc/self/fd/\(fileDescriptor)"
+            let result = buffer.withUnsafeMutableBufferPointer { buffer -> Int in
+                guard let base = buffer.baseAddress else { return -1 }
+                return readlink(linkPath, base, buffer.count - 1)
+            }
+            guard result > 0 else {
+                throw FileSystemError.failedToReadFile
+            }
+            buffer[result] = 0
             return String(cString: buffer)
         #else
             throw FileSystemError.failedToReadFile

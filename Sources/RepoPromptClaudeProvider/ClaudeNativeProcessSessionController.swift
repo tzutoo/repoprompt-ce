@@ -1581,10 +1581,8 @@ package final actor ClaudeNativeProcessSessionController: NativeAgentRuntimeCont
     }
 
     private static func strictBool(_ value: Any?) -> Bool? {
-        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
-            return nil
-        }
-        return number.boolValue
+        guard let value else { return nil }
+        return PlatformJSON.boolValue(value)
     }
 
     /// Maximum line size (in bytes) for which we attempt concatenated-segment recovery.

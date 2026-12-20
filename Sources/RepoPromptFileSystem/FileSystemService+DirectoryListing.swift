@@ -5,13 +5,20 @@ import Foundation
     import Glibc
 #endif
 
+#if os(Linux)
+    /// Glibc exposes `DIR` only as an opaque pointer, with no named Swift type.
+    typealias DirectoryStreamPointer = OpaquePointer
+#else
+    typealias DirectoryStreamPointer = UnsafeMutablePointer<DIR>
+#endif
+
 /// Safely converts a `stat.st_dev` value (which is `Int32` on macOS and can be
 /// negative for virtual/network filesystems) to `UInt64` without trapping.
 /// Using `UInt64(bitPattern: Int64(dev))` preserves the bit pattern instead of
 /// triggering a Swift overflow trap when `dev` is negative.
 @inline(__always)
-package func safeDeviceID(_ dev: Int32) -> UInt64 {
-    UInt64(bitPattern: Int64(dev))
+package func safeDeviceID<T: BinaryInteger>(_ dev: T) -> UInt64 {
+    UInt64(bitPattern: Int64(truncatingIfNeeded: dev))
 }
 
 package enum DirectoryListingError: Error, Equatable, LocalizedError {
@@ -203,13 +210,22 @@ package extension FileSystemService {
         let nameCapacity: Int
         let minimumRecordLength: Int
         let fullStructSize: Int
+        /// BSD dirent carries a declared `d_namlen`; glibc dirent does not,
+        /// so Linux records use the NUL-scan path in `decodeDirentRecord`.
+        let hasDeclaredNameLength: Bool
 
         static let current: Self = {
             let recordLengthOffset = MemoryLayout<dirent>.offset(of: \dirent.d_reclen)!
-            let nameLengthOffset = MemoryLayout<dirent>.offset(of: \dirent.d_namlen)!
             let typeOffset = MemoryLayout<dirent>.offset(of: \dirent.d_type)!
             let nameOffset = MemoryLayout<dirent>.offset(of: \dirent.d_name)!
             let nameCapacity = MemoryLayout.size(ofValue: dirent().d_name)
+            #if canImport(Darwin)
+                let nameLengthOffset = MemoryLayout<dirent>.offset(of: \dirent.d_namlen)!
+                let hasDeclaredNameLength = true
+            #else
+                let nameLengthOffset = 0
+                let hasDeclaredNameLength = false
+            #endif
             let scalarFieldsEnd = max(
                 recordLengthOffset + MemoryLayout<UInt16>.size,
                 nameLengthOffset + MemoryLayout<UInt16>.size,
@@ -222,7 +238,8 @@ package extension FileSystemService {
                 nameOffset: nameOffset,
                 nameCapacity: nameCapacity,
                 minimumRecordLength: max(scalarFieldsEnd, nameOffset + 1),
-                fullStructSize: MemoryLayout<dirent>.size
+                fullStructSize: MemoryLayout<dirent>.size,
+                hasDeclaredNameLength: hasDeclaredNameLength
             )
         }()
     }
@@ -303,10 +320,12 @@ package extension FileSystemService {
         }
 
         let availableNameBytes = min(record.count - layout.nameOffset, layout.nameCapacity)
-        let declaredNameLength = Int(record.loadUnaligned(
-            fromByteOffset: layout.nameLengthOffset,
-            as: UInt16.self
-        ))
+        let declaredNameLength = layout.hasDeclaredNameLength
+            ? Int(record.loadUnaligned(
+                fromByteOffset: layout.nameLengthOffset,
+                as: UInt16.self
+            ))
+            : 0
         let length: Int
         if declaredNameLength > 0 {
             guard declaredNameLength < availableNameBytes,
@@ -339,7 +358,7 @@ package extension FileSystemService {
     }
 
     private static func descriptorRelativeMode(
-        dir: UnsafeMutablePointer<DIR>,
+        dir: DirectoryStreamPointer,
         name: [CChar]
     ) -> UInt16 {
         let fd = dirfd(dir)
@@ -353,7 +372,7 @@ package extension FileSystemService {
     }
 
     private static func fileTypeFallback(
-        dir: UnsafeMutablePointer<DIR>,
+        dir: DirectoryStreamPointer,
         name: [CChar]
     ) -> (isDir: Bool, isSym: Bool, statError: Int32?) {
         let fd = dirfd(dir)
@@ -392,7 +411,7 @@ package extension FileSystemService {
 
     @inline(__always)
     private static func nextDirectoryEntry(
-        _ dir: UnsafeMutablePointer<DIR>,
+        _ dir: DirectoryStreamPointer,
         path: String,
         callIndex: Int
     ) -> UnsafeMutablePointer<dirent>? {
@@ -490,10 +509,10 @@ package extension FileSystemService {
             var isSym = false
             var fileTypeStatError: Int32?
 
-            switch Int32(dType) {
-            case DT_DIR:
+            switch Int(dType) {
+            case Int(DT_DIR):
                 isDir = true
-            case DT_LNK:
+            case Int(DT_LNK):
                 let fallback = fileTypeFallback(
                     dir: dir,
                     name: decoded.nullTerminatedName
@@ -501,7 +520,7 @@ package extension FileSystemService {
                 isDir = fallback.isDir
                 isSym = true
                 fileTypeStatError = fallback.statError
-            case DT_UNKNOWN:
+            case Int(DT_UNKNOWN):
                 let fallback = fileTypeFallback(
                     dir: dir,
                     name: decoded.nullTerminatedName
@@ -581,10 +600,10 @@ package extension FileSystemService {
             var isDir = false
             var isSym = false
 
-            switch Int32(dType) {
-            case DT_DIR:
+            switch Int(dType) {
+            case Int(DT_DIR):
                 isDir = true
-            case DT_LNK:
+            case Int(DT_LNK):
                 isSym = true
                 let fullPath = (path as NSString).appendingPathComponent(rawName)
                 var st = stat()
@@ -593,7 +612,7 @@ package extension FileSystemService {
                 {
                     isDir = true
                 }
-            case DT_UNKNOWN:
+            case Int(DT_UNKNOWN):
                 // If d_type is unknown, do a stat() fallback
                 let fullPath = (path as NSString).appendingPathComponent(rawName)
                 var st = stat()

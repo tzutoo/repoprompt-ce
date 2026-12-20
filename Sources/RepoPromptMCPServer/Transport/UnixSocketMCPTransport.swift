@@ -20,6 +20,7 @@ import RepoPromptDomainRuntime
 import RepoPromptPlatform
 import RepoPromptShared
 
+
 #if DEBUG
     private let unixSocketMCPTransportDebugLoggingEnabled = ProcessInfo.processInfo.environment["REPOPROMPT_MCP_DEBUG"] == "1"
     private func unixSocketMCPTransportDebugLog(_ message: @autoclosure () -> String) {
@@ -191,6 +192,13 @@ private final class MCPTransportIngressGate: @unchecked Sendable {
         )
     }
 }
+
+#if !canImport(os)
+    // DispatchSerialQueue (Apple `os` module) is a serial DispatchQueue;
+    // Linux/Windows Dispatch has no such type, and a default DispatchQueue
+    // is already serial.
+    typealias DispatchSerialQueue = DispatchQueue
+#endif
 
 package typealias MCPTransportResponseDeliveryGate = MCPDomainResponseDeliveryTracker
 

@@ -1,15 +1,19 @@
-import CoreGraphics
 import Foundation
-import ImageIO
 import RepoPromptDomainRuntime
-import UniformTypeIdentifiers
 import XCTest
+
+#if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+    import CoreGraphics
+    import ImageIO
+    import UniformTypeIdentifiers
+#endif
 
 enum AttachmentTestFixtures {
     static let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47]
     static let jpegSignature: [UInt8] = [0xFF, 0xD8, 0xFF]
 
     /// A small opaque gradient encoded by ImageIO in `type`, or nil if this machine cannot encode it.
+#if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
     static func encodedImage(_ type: UTType, width: Int = 24, height: Int = 16) -> Data? {
         guard let context = CGContext(
             data: nil,
@@ -33,7 +37,9 @@ enum AttachmentTestFixtures {
         guard CGImageDestinationFinalize(destination) else { return nil }
         return output as Data
     }
+#endif
 
+#if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
     static func requireEncodedImage(
         _ type: UTType,
         width: Int = 24,
@@ -43,6 +49,7 @@ enum AttachmentTestFixtures {
     ) throws -> Data {
         try XCTUnwrap(encodedImage(type, width: width, height: height), "ImageIO could not encode \(type.identifier)", file: file, line: line)
     }
+#endif
 
     static func pdfBytes(extra: Int = 0) -> Data {
         var data = Data("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n".utf8)

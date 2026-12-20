@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(OSLog)
+#if canImport(OSLog)
 import OSLog
+#endif
+#endif
 import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime

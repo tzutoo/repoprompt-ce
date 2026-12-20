@@ -2,9 +2,12 @@ import Foundation
 import RepoPromptSettingsCore
 import XCTest
 
+#if canImport(Darwin)
 @MainActor
+#endif
 final class AutoWorkflowPersistenceTests: XCTestCase {
     func testDurableIntentSurvivesNewStoreConstructionInBothDirections() throws {
+        try MainActor.assumeIsolated {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let file = GlobalSettingsFileStore(fileURL: root.appendingPathComponent("globalSettings.json"))
@@ -31,5 +34,6 @@ final class AutoWorkflowPersistenceTests: XCTestCase {
         let afterSecondRelaunch = GlobalSettingsStore(defaults: defaults, fileStore: GlobalSettingsFileStore(fileURL: file.fileURL))
         XCTAssertFalse(afterSecondRelaunch.autoWorkflowEnabled())
         XCTAssertFalse(afterSecondRelaunch.routingSettingsSnapshot().autoWorkflowEnabled)
+        }
     }
 }

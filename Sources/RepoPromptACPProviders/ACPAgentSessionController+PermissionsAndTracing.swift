@@ -4,7 +4,9 @@
     import Glibc
 #endif
 import Foundation
+#if canImport(os)
 import os
+#endif
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
@@ -36,7 +38,7 @@ extension ACPAgentSessionController {
             // zero/invalid current-state claims must not resurrect that stale prompt.
             let contextCount = meta?["totalTokens"] ?? meta?["inputTokens"]
             if let number = contextCount as? NSNumber,
-               CFGetTypeID(number) != CFBooleanGetTypeID(),
+               !PlatformJSON.isBoolean(number),
                let count = number as? Int, count > 0
             {
                 contextUsedTokens = count
@@ -111,7 +113,7 @@ extension ACPAgentSessionController {
         case let value as Int:
             return .int(value)
         case let value as NSNumber:
-            if CFGetTypeID(value) == CFBooleanGetTypeID() {
+            if PlatformJSON.isBoolean(value) {
                 return nil
             }
             let doubleValue = value.doubleValue

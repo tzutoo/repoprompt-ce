@@ -11,6 +11,7 @@ import Dispatch
 import Foundation
 
 #if canImport(Darwin)
+
     import Darwin
 
     private func systemRead(_ fd: Int32, _ buffer: UnsafeMutableRawPointer?, _ count: Int) -> Int {
@@ -23,6 +24,13 @@ import Foundation
     private func systemRead(_ fd: Int32, _ buffer: UnsafeMutableRawPointer?, _ count: Int) -> Int {
         Glibc.read(fd, buffer, count)
     }
+#endif
+
+#if !canImport(os)
+    // DispatchSerialQueue (Apple `os` module) is a serial DispatchQueue;
+    // Linux/Windows Dispatch has no such type, and a default DispatchQueue
+    // is already serial.
+    public typealias DispatchSerialQueue = DispatchQueue
 #endif
 
 public enum ReadSourceFDPreflightError: Error, Equatable, CustomStringConvertible, LocalizedError, Sendable {

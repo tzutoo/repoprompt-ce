@@ -1,8 +1,20 @@
-import Combine
-import CoreServices
-import Darwin
+#if canImport(Combine)
+    import Combine
+#else
+    import RepoPromptPlatform
+#endif
+#if canImport(CoreServices)
+    import CoreServices
+#endif
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import os
+#if canImport(os)
+    import os
+#endif
 @testable import RepoPromptFileSystem
 import XCTest
 

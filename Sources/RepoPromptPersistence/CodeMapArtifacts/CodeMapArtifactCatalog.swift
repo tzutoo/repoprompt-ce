@@ -9,6 +9,13 @@ import RepoPromptCodeMapCore
 import RepoPromptFileSystem
 import RepoPromptPlatform
 
+#if os(Linux)
+    /// Glibc exposes `DIR` only as an opaque pointer, with no named Swift type.
+    private typealias CatalogDirectoryStream = OpaquePointer
+#else
+    private typealias CatalogDirectoryStream = UnsafeMutablePointer<DIR>
+#endif
+
 package enum CodeMapArtifactCatalogError: Error, Equatable {
     case invalidLayout
     case insecureEntry
@@ -174,7 +181,7 @@ package final class CodeMapArtifactCatalogScanSession {
     fileprivate final class Level {
         let directory: CatalogDirectory
         let components: [String]
-        let stream: UnsafeMutablePointer<DIR>
+        let stream: CatalogDirectoryStream
         let parent: CatalogDirectory?
         let componentName: String?
 

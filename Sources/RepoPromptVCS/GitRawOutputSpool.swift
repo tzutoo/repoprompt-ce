@@ -283,15 +283,32 @@ package final class GitRawOutputSpool: @unchecked Sendable {
         at directoryURL: URL,
         policy: GitRawOutputSpoolResourcePolicy
     ) throws {
-        var value = statfs()
-        guard statfs(directoryURL.path, &value) == 0 else {
-            throw GitRawOutputSpoolError.io(operation: "spool-statfs", code: errno)
-        }
-        guard value.f_bsize > 0, value.f_bavail >= 0 else {
-            throw GitRawOutputSpoolError.resourceAdmission
-        }
-        let blockSize = UInt64(value.f_bsize)
-        let availableBlocks = UInt64(value.f_bavail)
+        let blockSize: UInt64
+        let availableBlocks: UInt64
+        #if canImport(Darwin)
+            var value = statfs()
+            guard statfs(directoryURL.path, &value) == 0 else {
+                throw GitRawOutputSpoolError.io(operation: "spool-statfs", code: errno)
+            }
+            guard value.f_bsize > 0, value.f_bavail >= 0 else {
+                throw GitRawOutputSpoolError.resourceAdmission
+            }
+            blockSize = UInt64(value.f_bsize)
+            availableBlocks = UInt64(value.f_bavail)
+        #elseif os(Linux)
+            var value = statvfs()
+            guard statvfs(directoryURL.path, &value) == 0 else {
+                throw GitRawOutputSpoolError.io(operation: "spool-statvfs", code: errno)
+            }
+            guard value.f_frsize > 0 else {
+                throw GitRawOutputSpoolError.resourceAdmission
+            }
+            blockSize = UInt64(value.f_frsize)
+            availableBlocks = UInt64(value.f_bavail)
+        #else
+            // Windows free-space admission is not wired yet; do not block spooling.
+            return
+        #endif
         let (availableBytes, overflowed) = blockSize.multipliedReportingOverflow(by: availableBlocks)
         guard !overflowed, availableBytes >= policy.minimumFreeDiskBytes else {
             throw GitRawOutputSpoolError.resourceAdmission
@@ -502,34 +519,57 @@ package final class GitProcessPipeSpoolDrain: @unchecked Sendable {
     package func consumeAvailableData() -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard !isFinished, let descriptor = ownedDescriptor else { return true }
+        return consumeOnceLocked() == .finished
+    }
+
+    /// Drains every currently available chunk, stopping at EAGAIN or EOF.
+    /// Linux read sources are edge-triggered, so one event must consume all
+    /// pending data or the EOF transition is never delivered again.
+    /// Returns true only when terminal.
+    @discardableResult
+    package func drainAvailableData() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        var result = consumeOnceLocked()
+        while result == .progress {
+            result = consumeOnceLocked()
+        }
+        return result == .finished
+    }
+
+    private enum ConsumeOnceResult {
+        case progress, unavailable, finished
+    }
+
+    private func consumeOnceLocked() -> ConsumeOnceResult {
+        guard !isFinished, let descriptor = ownedDescriptor else { return .finished }
         switch readChunk(from: descriptor) {
         case let .data(data):
             if storedError != nil {
                 // Keep draining after a spool failure until the subprocess exits;
                 // otherwise a child flushing while handling SIGTERM can fill the
                 // pipe and prevent its own termination.
-                return false
+                return .progress
             }
             do {
                 try spool.append(data)
                 activityHandler()
-                return false
+                return .progress
             } catch let error as GitRawOutputSpoolError {
                 failLocked(error)
-                return false
+                return .progress
             } catch {
                 failLocked(.io(operation: "spool-pipe-append", code: EIO))
-                return false
+                return .progress
             }
         case .unavailable:
-            return false
+            return .unavailable
         case .terminal:
             finishLocked()
-            return true
+            return .finished
         case let .failed(error):
             failLocked(error)
-            return true
+            return .finished
         }
     }
 

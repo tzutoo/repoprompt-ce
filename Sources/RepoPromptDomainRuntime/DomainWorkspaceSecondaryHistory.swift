@@ -1,4 +1,6 @@
+#if canImport(Darwin)
 import Darwin
+#endif
 import Foundation
 
 package extension DomainWorkspaceStoragePath {
@@ -91,11 +93,35 @@ package extension DomainWorkspaceStoragePath {
                 guard parts.allSatisfy(Self.validComponent) else {
                     throw CocoaError(.fileReadUnknown)
                 }
-                let relative = parts.count > 1 ? parts.joined(separator: "/") : name
-                let other = openat(root, relative, flags | O_NOFOLLOW_ANY)
-                if other < 0, errno == ENOENT { continue }
-                guard other >= 0 else { throw CocoaError(.fileReadUnknown) }
-                defer { close(other) }
+                // O_NOFOLLOW_ANY (all components) is macOS-only; elsewhere
+                // O_NOFOLLOW covers the final component, so walk intermediates
+                // explicitly to reject a linked ancestor the same way.
+                #if canImport(Darwin)
+                    let relative = parts.count > 1 ? parts.joined(separator: "/") : name
+                    let other = openat(root, relative, flags | O_NOFOLLOW_ANY)
+                    if other < 0, errno == ENOENT { continue }
+                    guard other >= 0 else { throw CocoaError(.fileReadUnknown) }
+                    defer { close(other) }
+                #else
+                    var walked = root
+                    var missing = false
+                    for part in parts {
+                        let next = openat(walked, part, flags | O_NOFOLLOW)
+                        if next < 0 {
+                            if errno == ENOENT { missing = true; break }
+                            if walked != root { close(walked) }
+                            throw CocoaError(.fileReadUnknown)
+                        }
+                        if walked != root { close(walked) }
+                        walked = next
+                    }
+                    if missing {
+                        if walked != root { close(walked) }
+                        continue
+                    }
+                    let other = walked
+                    defer { close(other) }
+                #endif
                 var identity = stat()
                 guard fstat(other, &identity) == 0 else { throw CocoaError(.fileReadUnknown) }
                 if exists, primary.st_dev == identity.st_dev, primary.st_ino == identity.st_ino { continue }
@@ -123,7 +149,7 @@ package extension DomainWorkspaceStoragePath {
                     guard errno == 0 else { throw CocoaError(.fileReadUnknown) }
                     return false
                 }
-                let length = Int(entry.pointee.d_namlen) + 1
+                let length = MemoryLayout.size(ofValue: entry.pointee.d_name)
                 let name = withUnsafePointer(to: &entry.pointee.d_name) {
                     $0.withMemoryRebound(to: CChar.self, capacity: length) { String(cString: $0) }
                 }

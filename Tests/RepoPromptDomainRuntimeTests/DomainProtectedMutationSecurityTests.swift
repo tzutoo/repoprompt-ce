@@ -1,6 +1,9 @@
 import Foundation
+import RepoPromptPlatform
 import MCP
-import os
+#if canImport(os)
+    import os
+#endif
 @testable import RepoPromptDomainRuntime
 import XCTest
 

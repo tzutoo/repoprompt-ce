@@ -1,6 +1,12 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 @testable import RepoPromptDomainRuntime
 import XCTest
+
+#if os(macOS)
 
 final class HostDescriptorSamplerTests: XCTestCase {
     private let stride = MemoryLayout<proc_fdinfo>.stride
@@ -96,3 +102,4 @@ final class HostDescriptorSamplerTests: XCTestCase {
         }, 64)
     }
 }
+#endif

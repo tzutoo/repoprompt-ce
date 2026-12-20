@@ -1,5 +1,7 @@
 #if DEBUG
-    import Darwin
+    #if canImport(Darwin)
+        import Darwin
+    #endif
     import Foundation
 
     package struct IgnoreDebugMetrics: Equatable, Codable {

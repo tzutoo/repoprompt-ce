@@ -1,3 +1,8 @@
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 @testable import RepoPromptDomainRuntime
 import XCTest
@@ -86,6 +91,7 @@ final class DomainRecoveryBackupTests: XCTestCase {
     }
 
     func testUnreadableSavedOriginalIsNeverRenamedOver() async throws {
+        try XCTSkipIf(geteuid() == 0, "Root ignores mode-000 files")
         let fixture = try Fixture()
         defer { fixture.remove() }
         fixture.probe.setFailing(false)

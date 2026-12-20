@@ -1,5 +1,13 @@
-import CryptoKit
-import Darwin
+#if canImport(CryptoKit)
+    import CryptoKit
+#else
+    import Crypto
+#endif
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptCodeMapCore
 import RepoPromptFoundation
@@ -784,9 +792,9 @@ private extension NSLock {
         func testManifestStoreDoesNotContendOnSharedParentDirectoryLock() async throws {
             let fixture = try await makeFixture(recordCount: 1)
             let sharedParent = fixture.root.deletingLastPathComponent()
-            let parentFD = Darwin.open(sharedParent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            let parentFD = open(sharedParent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard parentFD >= 0 else { return XCTFail("Could not open the shared parent") }
-            defer { Darwin.close(parentFD) }
+            defer { close(parentFD) }
             // Probe from inside the critical section. Taking the parent first would hang
             // this test indefinitely if publication ever started locking it again.
             let probed = expectation(description: "Checked shared parent during publication")

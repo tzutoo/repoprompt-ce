@@ -35,7 +35,9 @@ final class AgentACPModelRegistryInjectionTests: XCTestCase {
         XCTAssertNil(registry.resolvedSnapshotIncludingStandardStore(for: .openCode))
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testSharedWarmKeepsLiveSnapshotAndInvalidatesOnlyOnce() async {
         let store = ACPRegistryMemoryStore()
         store.seed(snapshot("stored"), provider: .openCode)
@@ -135,7 +137,9 @@ final class AgentACPModelRegistryInjectionTests: XCTestCase {
         XCTAssertEqual(first.resolvedSnapshot(for: .openCode)?.currentModelRaw, "first")
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testResetGenerationRejectsParkedWarmCompletion() async {
         let store = ACPRegistryMemoryStore()
         store.seed(snapshot("old"), provider: .openCode)

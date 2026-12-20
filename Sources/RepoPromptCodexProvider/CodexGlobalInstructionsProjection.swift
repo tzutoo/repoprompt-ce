@@ -1,5 +1,11 @@
-import CryptoKit
+#if canImport(CryptoKit)
+    import CryptoKit
+#else
+    import Crypto
+#endif
+#if canImport(Darwin)
 import Darwin
+#endif
 import Foundation
 
 package enum CodexGlobalInstructionsProjection {
@@ -127,7 +133,7 @@ package enum CodexGlobalInstructionsProjection {
     }
 
     private static func sourceSnapshot(at url: URL) throws -> SourceSnapshot? {
-        var metadata = Darwin.stat()
+        var metadata = stat()
         let code = url.withUnsafeFileSystemRepresentation { path in
             guard let path else { return EINVAL }
             return stat(path, &metadata) == 0 ? 0 : errno
@@ -147,7 +153,7 @@ package enum CodexGlobalInstructionsProjection {
     }
 
     private static func destinationSnapshot(at url: URL) throws -> DestinationSnapshot {
-        var metadata = Darwin.stat()
+        var metadata = stat()
         guard lstat(url.path, &metadata) == 0 else {
             let code = errno
             if code == ENOENT || code == ENOTDIR { return .missing }

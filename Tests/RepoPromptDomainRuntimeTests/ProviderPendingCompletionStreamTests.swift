@@ -3,7 +3,9 @@ import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import XCTest
 
+#if canImport(Darwin)
 @MainActor
+#endif
 final class ProviderPendingCompletionStreamTests: XCTestCase {
     func testPendingCompletionReportsLivenessUntilSettledThenDeliversAnswer() async throws {
         let ticker = LivenessTicker()

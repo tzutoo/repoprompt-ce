@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import Logging
 import MCP
@@ -6,6 +10,13 @@ import RepoPromptDomainRuntime
 @testable import RepoPromptMCPServer
 import RepoPromptShared
 import XCTest
+
+#if canImport(Darwin)
+    private let socketStreamType: Int32 = SOCK_STREAM
+#else
+    private let socketStreamType: Int32 = Int32(SOCK_STREAM.rawValue)
+#endif
+
 
 final class UnixSocketMCPTransportCancellationTests: XCTestCase {
     func testPinnedSDKNormalReturnAfterCancellationDoesNotReachWire() async throws {
@@ -18,11 +29,11 @@ final class UnixSocketMCPTransportCancellationTests: XCTestCase {
 
     private func assertPinnedSDKCancellation(customError: Bool) async throws {
         var descriptors = [Int32](repeating: -1, count: 2)
-        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else {
+        guard socketpair(AF_UNIX, socketStreamType, 0, &descriptors) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENFILE)
         }
         let peer = descriptors[1]
-        defer { Darwin.close(peer) }
+        defer { close(peer) }
         let transport = try UnixSocketMCPTransport(connectedFD: descriptors[0])
         let entered = expectation(description: "cancelled handler entered")
         let unrelatedEntered = expectation(description: "unrelated string ID remains active")
@@ -116,7 +127,13 @@ final class UnixSocketMCPTransportCancellationTests: XCTestCase {
     }
 
     private func write(_ data: Data, to fd: Int32) throws {
-        let count = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        let count = data.withUnsafeBytes { rawBuffer -> Int in
+            #if canImport(Darwin)
+                return Darwin.write(fd, rawBuffer.baseAddress, rawBuffer.count)
+            #else
+                return Glibc.write(fd, rawBuffer.baseAddress, rawBuffer.count)
+            #endif
+        }
         guard count == data.count else { throw POSIXError(.EIO) }
     }
 
@@ -127,7 +144,7 @@ final class UnixSocketMCPTransportCancellationTests: XCTestCase {
         while true {
             var event = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             guard poll(&event, 1, 5000) > 0 else { throw POSIXError(.ETIMEDOUT) }
-            let count = Darwin.read(fd, &bytes, bytes.count)
+            let count = read(fd, &bytes, bytes.count)
             guard count > 0 else { throw POSIXError(.EIO) }
             buffer.append(contentsOf: bytes.prefix(count))
             while let newline = buffer.firstIndex(of: 10) {

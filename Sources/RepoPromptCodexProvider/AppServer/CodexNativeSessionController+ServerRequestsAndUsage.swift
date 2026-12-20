@@ -1,5 +1,10 @@
 import Foundation
+import RepoPromptPlatform
+#if canImport(OSLog)
+#if canImport(OSLog)
 import OSLog
+#endif
+#endif
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
@@ -1454,7 +1459,7 @@ package extension CodexNativeSessionController {
     static func parseResponseUsage(from params: [String: Any]) -> ResponseUsage? {
         func count(_ value: Any?) -> Int? {
             guard let number = value as? NSNumber,
-                  CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  !PlatformJSON.isBoolean(number),
                   // CodexJSONValue uses Double; beyond its safe integer range the wire count
                   // may already have rounded before normalization. Do not claim exact usage.
                   number.doubleValue < 9_007_199_254_740_992,

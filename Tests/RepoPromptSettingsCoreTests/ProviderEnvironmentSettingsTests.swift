@@ -2,26 +2,33 @@ import Foundation
 @testable import RepoPromptSettingsCore
 import XCTest
 
+#if canImport(Darwin)
 @MainActor
+#endif
 final class ProviderEnvironmentSettingsTests: XCTestCase {
     func testNamesAreExactValidatedAndNeverInterpretValuesOrWildcards() {
+        MainActor.assumeIsolated {
         XCTAssertEqual(ProviderEnvironmentNames.parsed("TOKEN, token TOKEN\nSSH_AUTH_SOCK"), ["SSH_AUTH_SOCK", "TOKEN", "token"])
         for invalid in ["TOKEN=value", "AWS_*", "1TOKEN", "A-B", "秘密"] {
             XCTAssertNil(ProviderEnvironmentNames.parsed(invalid), invalid)
         }
         XCTAssertEqual(ProviderEnvironmentNames.parsed(" \n,"), [])
+        }
     }
 
     func testOldDefaultsEmitNoFilteringFields() throws {
+        try MainActor.assumeIsolated {
         let old = Data("{\"codexGoalSupportEnabled\":true}".utf8)
         let settings = try JSONDecoder().decode(GlobalScalarPreferences.AgentModeSettings.self, from: old)
         XCTAssertNil(settings.providerEnvironmentWithheldNames)
         XCTAssertNil(settings.providerEnvironmentPassthroughNames)
         let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(settings)) as? [String: Any])
         XCTAssertEqual(Set(encoded.keys), ["codexGoalSupportEnabled"])
+        }
     }
 
     func testOptInRoundTripRemovalAndUnknownSettingsPreservation() throws {
+        try MainActor.assumeIsolated {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -59,5 +66,6 @@ final class ProviderEnvironmentSettingsTests: XCTestCase {
         XCTAssertEqual(savedAgentMode["providerEnvironmentPassthroughNames"] as? [String: [String]], ["futureProvider": ["FUTURE_TOKEN"]])
         XCTAssertNil(savedAgentMode["providerEnvironmentWithheldNames"])
         XCTAssertEqual(savedAgentMode["codexGoalSupportEnabled"] as? Bool, true)
+        }
     }
 }

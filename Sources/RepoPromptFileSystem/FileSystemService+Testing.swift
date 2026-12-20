@@ -12,7 +12,7 @@ import RepoPromptPlatform
         // MARK: - Testing Support
 
         nonisolated static func deepCopiedEventPathForTesting(_ source: NSString) -> String? {
-            #if canImport(CoreFoundation)
+            #if canImport(Darwin)
                 return deepCopyEventPath(source as CFString)
             #else
                 return deepCopySwiftString(source as String)
@@ -36,7 +36,7 @@ import RepoPromptPlatform
             copiedIDs.reserveCapacity(safeCount)
 
             for index in 0 ..< safeCount {
-                #if canImport(CoreFoundation)
+                #if canImport(Darwin)
                     let copiedPath: String? = switch pathObjects[index] {
                     case let string as NSString:
                         deepCopyEventPath(string as CFString)
@@ -66,7 +66,7 @@ import RepoPromptPlatform
             return (copiedPaths, copiedFlags, copiedIDs)
         }
 
-        #if canImport(CoreFoundation)
+        #if canImport(Darwin)
             nonisolated static func fseventCallbackEntryCountForTesting(
                 pathObjects: [AnyObject],
                 flags: [FSEventStreamEventFlags],
@@ -286,7 +286,7 @@ import RepoPromptPlatform
         }
 
         func isWatchingForChangesForTesting() -> Bool {
-            fseventStreamRef != nil
+            watcherIsActive
         }
 
         func watcherStateForTesting() -> (

@@ -1,9 +1,11 @@
-import CoreGraphics
 import Foundation
-import ImageIO
 import RepoPromptDomainRuntime
-import UniformTypeIdentifiers
 import XCTest
+
+#if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+    import CoreGraphics
+    import ImageIO
+    import UniformTypeIdentifiers
 
 final class AttachmentPreviewRendererTests: XCTestCase {
     private func twoPagePDF(width: CGFloat = 612, height: CGFloat = 792) throws -> Data {
@@ -69,3 +71,4 @@ final class AttachmentPreviewRendererTests: XCTestCase {
         XCTAssertNil(try AttachmentPreviewRenderer.jpegData(from: attachment))
     }
 }
+#endif

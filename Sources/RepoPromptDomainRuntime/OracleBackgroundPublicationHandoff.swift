@@ -1,5 +1,8 @@
 import Foundation
+import RepoPromptPlatform
+#if canImport(os)
 import os
+#endif
 
 /// One invocation can reserve work that may only start once its result passes publication checks.
 package final class OracleBackgroundPublicationHandoff: Sendable {

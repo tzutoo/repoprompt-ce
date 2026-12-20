@@ -105,7 +105,23 @@ package final class DomainMutationPhysicalCapability: @unchecked Sendable {
         }
         var pinned = stat()
         guard fstat(parent.fd, &pinned) == 0 else { throw DomainMutationPhysicalCapabilityError.scopeUnavailable }
-        let directory = URL(fileURLWithPath: "/.vol/\(pinned.st_dev)/\(pinned.st_ino)", isDirectory: true)
+        let directory: URL
+        #if canImport(Darwin)
+            directory = URL(fileURLWithPath: "/.vol/\(pinned.st_dev)/\(pinned.st_ino)", isDirectory: true)
+        #elseif os(Linux)
+            // The pinned descriptor's true path survives ancestor replacement,
+            // which is exactly the redirection /.vol addressing prevents.
+            var buffer = [CChar](repeating: 0, count: 4096)
+            let result = buffer.withUnsafeMutableBufferPointer { buffer -> Int in
+                guard let base = buffer.baseAddress else { return -1 }
+                return readlink("/proc/self/fd/\(parent.fd)", base, buffer.count - 1)
+            }
+            guard result > 0 else { throw DomainMutationPhysicalCapabilityError.scopeUnavailable }
+            buffer[result] = 0
+            directory = URL(fileURLWithPath: String(cString: buffer))
+        #else
+            throw DomainMutationPhysicalCapabilityError.scopeUnavailable
+        #endif
         var addressed = stat()
         guard stat(directory.path, &addressed) == 0, addressed.st_dev == pinned.st_dev, addressed.st_ino == pinned.st_ino else {
             throw DomainMutationPhysicalCapabilityError.scopeUnavailable

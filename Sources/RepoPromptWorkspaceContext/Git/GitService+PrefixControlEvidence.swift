@@ -1,5 +1,11 @@
-import CryptoKit
+#if canImport(CryptoKit)
+    import CryptoKit
+#else
+    import Crypto
+#endif
+#if canImport(Darwin)
 import Darwin
+#endif
 import Foundation
 import RepoPromptFileSystem
 import RepoPromptVCS
@@ -219,21 +225,39 @@ package extension GitService {
             device = value.st_dev
             inode = value.st_ino
             size = value.st_size
-            modifiedSeconds = value.st_mtimespec.tv_sec
-            modifiedNanoseconds = value.st_mtimespec.tv_nsec
-            changedSeconds = value.st_ctimespec.tv_sec
-            changedNanoseconds = value.st_ctimespec.tv_nsec
+            #if canImport(Darwin)
+                modifiedSeconds = value.st_mtimespec.tv_sec
+                modifiedNanoseconds = value.st_mtimespec.tv_nsec
+                changedSeconds = value.st_ctimespec.tv_sec
+                changedNanoseconds = value.st_ctimespec.tv_nsec
+            #else
+                modifiedSeconds = value.st_mtim.tv_sec
+                modifiedNanoseconds = value.st_mtim.tv_nsec
+                changedSeconds = value.st_ctim.tv_sec
+                changedNanoseconds = value.st_ctim.tv_nsec
+            #endif
         }
 
         func matches(_ value: stat) -> Bool {
-            value.st_mode & S_IFMT == S_IFDIR
+            #if canImport(Darwin)
+                let mSec = value.st_mtimespec.tv_sec
+                let mNsec = value.st_mtimespec.tv_nsec
+                let cSec = value.st_ctimespec.tv_sec
+                let cNsec = value.st_ctimespec.tv_nsec
+            #else
+                let mSec = value.st_mtim.tv_sec
+                let mNsec = value.st_mtim.tv_nsec
+                let cSec = value.st_ctim.tv_sec
+                let cNsec = value.st_ctim.tv_nsec
+            #endif
+            return value.st_mode & S_IFMT == S_IFDIR
                 && device == value.st_dev
                 && inode == value.st_ino
                 && size == value.st_size
-                && modifiedSeconds == value.st_mtimespec.tv_sec
-                && modifiedNanoseconds == value.st_mtimespec.tv_nsec
-                && changedSeconds == value.st_ctimespec.tv_sec
-                && changedNanoseconds == value.st_ctimespec.tv_nsec
+                && modifiedSeconds == mSec
+                && modifiedNanoseconds == mNsec
+                && changedSeconds == cSec
+                && changedNanoseconds == cNsec
         }
     }
 
@@ -947,11 +971,11 @@ package extension GitService {
         at url: URL,
         maximumBytes: Int = 4 * 1024 * 1024
     ) throws -> PrefixControlStableRead {
-        let descriptor = Darwin.open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        let descriptor = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         guard descriptor >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        defer { Darwin.close(descriptor) }
+        defer { close(descriptor) }
         var before = stat()
         guard fstat(descriptor, &before) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -965,7 +989,7 @@ package extension GitService {
         var buffer = Data(count: 64 * 1024)
         while true {
             try Task.checkCancellation()
-            let amount = buffer.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
+            let amount = buffer.withUnsafeMutableBytes { read(descriptor, $0.baseAddress, $0.count) }
             if amount == 0 { break }
             if amount < 0 {
                 if errno == EINTR { continue }
@@ -981,14 +1005,23 @@ package extension GitService {
             content.append(chunk)
         }
         var after = stat()
+        #if canImport(Darwin)
+            let mtimeStable = before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec
+                && before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec
+            let ctimeStable = before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec
+                && before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec
+        #else
+            let mtimeStable = before.st_mtim.tv_sec == after.st_mtim.tv_sec
+                && before.st_mtim.tv_nsec == after.st_mtim.tv_nsec
+            let ctimeStable = before.st_ctim.tv_sec == after.st_ctim.tv_sec
+                && before.st_ctim.tv_nsec == after.st_ctim.tv_nsec
+        #endif
         guard fstat(descriptor, &after) == 0,
               before.st_dev == after.st_dev,
               before.st_ino == after.st_ino,
               before.st_size == after.st_size,
-              before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
-              before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
-              before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec,
-              before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec
+              mtimeStable,
+              ctimeStable
         else { throw GitPrefixControlEvidenceManifestError.corrupt("control identity changed during hashing") }
         var rebound = stat()
         guard lstat(url.path, &rebound) == 0,

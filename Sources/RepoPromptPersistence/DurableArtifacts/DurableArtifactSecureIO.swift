@@ -728,7 +728,10 @@ package enum DurableArtifactSecureIO {
         else { throw DurableArtifactStoreError.insecureEntry }
 
         return try withDirectoryMutationAuthority(destinationParent) {
-            if fclonefileat(sourceDescriptor, destinationParent.descriptor.rawValue, destinationName, 0) != 0 {
+            let cloneResult = destinationName.withCString {
+                rpce_clone_file_fd_at(sourceDescriptor, destinationParent.descriptor.rawValue, $0, 0)
+            }
+            if cloneResult != 0 {
                 if errno == EEXIST {
                     return nil
                 }
@@ -1005,7 +1008,7 @@ package enum DurableArtifactSecureIO {
         errno = 0
         while let entry = readdir(stream) {
             let name = withUnsafePointer(to: &entry.pointee.d_name) {
-                $0.withMemoryRebound(to: CChar.self, capacity: Int(entry.pointee.d_namlen) + 1) {
+                $0.withMemoryRebound(to: CChar.self, capacity: MemoryLayout.size(ofValue: entry.pointee.d_name)) {
                     String(cString: $0)
                 }
             }
@@ -1019,11 +1022,24 @@ package enum DurableArtifactSecureIO {
     }
 
     package static func availableBytes(_ directory: DurableArtifactDirectory) throws -> UInt64 {
-        var status = statfs()
-        guard fstatfs(directory.descriptor.rawValue, &status) == 0 else { throw ioError("fstatfs") }
-        guard status.f_bavail >= 0, status.f_bsize > 0 else { return 0 }
-        let blocks = UInt64(status.f_bavail)
-        let size = UInt64(status.f_bsize)
+        let blocks: UInt64
+        let size: UInt64
+        #if canImport(Darwin)
+            var status = statfs()
+            guard fstatfs(directory.descriptor.rawValue, &status) == 0 else { throw ioError("fstatfs") }
+            guard status.f_bavail >= 0, status.f_bsize > 0 else { return 0 }
+            blocks = UInt64(status.f_bavail)
+            size = UInt64(status.f_bsize)
+        #elseif os(Linux)
+            var status = statvfs()
+            guard fstatvfs(directory.descriptor.rawValue, &status) == 0 else { throw ioError("fstatvfs") }
+            guard status.f_frsize > 0 else { return 0 }
+            blocks = UInt64(status.f_bavail)
+            size = UInt64(status.f_frsize)
+        #else
+            // Windows free-space query is not wired yet; never block on it.
+            return UInt64.max
+        #endif
         let (value, overflow) = blocks.multipliedReportingOverflow(by: size)
         return overflow ? UInt64.max : value
     }

@@ -47,7 +47,7 @@ if case let .daemon(arguments) = mode {
         try await RepoPromptDaemonRunner.run(options: options, logger: log)
         exit(MCPCLIExitCode.ok.rawValue)
     } catch {
-        fputs("RepoPrompt MCP daemon: \(error)\n", stderr)
+        FileHandle.standardError.write(Data("RepoPrompt MCP daemon: \(error)\n".utf8))
         exit(MCPCLIExitCode.unknownError.rawValue)
     }
 }
@@ -57,7 +57,7 @@ if DirectHeadlessChildBridge.isRequested() {
         try await DirectHeadlessChildBridge.run()
         exit(MCPCLIExitCode.ok.rawValue)
     } catch {
-        fputs("RepoPrompt MCP private child bridge: \(error)\n", stderr)
+        FileHandle.standardError.write(Data("RepoPrompt MCP private child bridge: \(error)\n".utf8))
         exit(MCPCLIExitCode.connectionFailed.rawValue)
     }
 }
@@ -83,7 +83,7 @@ if case .proxy = mode {
           __RPCE_CLI__ --help                # Full help
 
         """.replacingOccurrences(of: "__RPCE_CLI__", with: cliDisplayCommand())
-        fputs(usage, stderr)
+        FileHandle.standardError.write(Data(usage.utf8))
         exit(0)
     }
 }

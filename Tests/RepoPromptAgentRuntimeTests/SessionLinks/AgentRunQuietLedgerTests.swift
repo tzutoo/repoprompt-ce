@@ -34,6 +34,7 @@ private struct AgentQuietCheckInFixture {
         return seal(rows)
     }
 
+    @MainActor
     func rows(_ texts: [String], kind: AgentChatItemKind = .assistant) -> [AgentChatItem] {
         texts.enumerated().map { offset, text in
             AgentChatItem(kind: kind, text: text, sequenceIndex: startKey + offset)
@@ -61,8 +62,11 @@ private struct AgentQuietCheckInFixture {
 }
 
 final class AgentRunQuietLedgerTests: XCTestCase {
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testAntigravityRequiresExactTokenAndZeroToolActivity() {
+        MainActor.assumeIsolated {
         let accepted = [["[rp:noop]"], [" \t[rp:", "noop]\r\n"]]
         let rejected = [[], [""], ["[rp:noop]."], ["`[rp:noop]`"], ["[RP:NOOP]"], ["\u{00A0}[rp:noop]"], ["[rp:noop]\u{200B}"], ["[rp: noop]"], ["[rp:noop][rp:noop]"], ["Done. [rp:noop]"], ["[rp:noop] Done"], ["［rp:noop］"]]
         for (index, chunks) in (accepted + rejected).enumerated() {
@@ -89,10 +93,14 @@ final class AgentRunQuietLedgerTests: XCTestCase {
             fixture.ledger.noteAcceptedStream(stop, owner: fixture.owner)
             XCTAssertEqual(fixture.seal(fixture.rows(["[rp:noop]"]))?.isQuiet, false, type)
         }
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testAntigravityTokenRangeRejectsCorruptionAndHandlesLargeSuffix() {
+        MainActor.assumeIsolated {
         for variant in ["large", "first-input", "streaming", "gap", "duplicate", "unregistered-marker", "tool-row", "host", "body", "no-idle", "repeat"] {
             var fixture = AgentQuietCheckInFixture()
             fixture.begin(provider: .antigravity)
@@ -125,10 +133,14 @@ final class AgentRunQuietLedgerTests: XCTestCase {
             }
             XCTAssertEqual(fixture.seal(rows)?.isQuiet, variant == "large" || variant == "first-input", variant)
         }
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testQuietAndOrdinaryClosuresAdvanceCheckedAggregateFactsOnce() throws {
+        try MainActor.assumeIsolated {
         var fixture = AgentQuietCheckInFixture()
         fixture.begin()
         let rows = try fixture.declarationRows()
@@ -152,10 +164,14 @@ final class AgentRunQuietLedgerTests: XCTestCase {
             endKey: 29, rangeIsComplete: true, rows: [AgentChatItem]()
         )
         XCTAssertEqual(fixture.ledger.facts, AgentRunQuietFacts(settledThrough: 3, ordinaryThrough: 3), "An undeclared silent third close remains ordinary")
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testDeclarationRangeRequiresCompleteOrderedUniqueAllocatedRows() throws {
+        try MainActor.assumeIsolated {
         for corruption in ["none", "lost-prefix", "lost-tail", "reordered", "duplicate-identity", "streaming"] {
             var fixture = AgentQuietCheckInFixture()
             fixture.begin()
@@ -172,10 +188,14 @@ final class AgentRunQuietLedgerTests: XCTestCase {
             let seal = fixture.ledger.settle(owner: fixture.owner, terminalState: .completed, classifiesQuietCheckIn: true, endKey: 11, rangeIsComplete: true, rows: rows)
             XCTAssertEqual(seal?.isQuiet, corruption == "none", corruption)
         }
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testDeclarationMarkerRequiresPositiveRegistrationAndCanonicalSource() throws {
+        try MainActor.assumeIsolated {
         for variant in ["valid", "unregistered", "changed-text", "changed-kind", "forged-identity"] {
             var fixture = AgentQuietCheckInFixture()
             fixture.begin()
@@ -190,10 +210,14 @@ final class AgentRunQuietLedgerTests: XCTestCase {
             }
             XCTAssertEqual(fixture.seal(declared + [marker])?.isQuiet, variant == "valid", variant)
         }
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testMissingBeginNeedsAuthoritativeEndAndCannotProveQuiet() {
+        MainActor.assumeIsolated {
         var fixture = AgentQuietCheckInFixture()
         XCTAssertNil(fixture.seal())
         fixture.ledger.markRoutineWake(owner: fixture.owner, wakeID: fixture.wakeID)
@@ -203,10 +227,14 @@ final class AgentRunQuietLedgerTests: XCTestCase {
         XCTAssertEqual(fixture.ledger.facts, AgentRunQuietFacts(settledThrough: 1, ordinaryThrough: 1))
         XCTAssertFalse(fixture.ledger.end(owner: fixture.owner, authoritativeOwner: fixture.owner))
         XCTAssertTrue(fixture.ledger.hiddenSourceIDs.isEmpty)
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testStaleOwnerAndBindingMarksEndsAndSealsCannotMutateSuccessor() throws {
+        try MainActor.assumeIsolated {
         var fixture = AgentQuietCheckInFixture()
         fixture.begin()
         let stale = AgentRunOwnership(
@@ -235,10 +263,14 @@ final class AgentRunQuietLedgerTests: XCTestCase {
         )
         XCTAssertEqual(result?.isQuiet, true)
         XCTAssertEqual(result?.facts, AgentRunQuietFacts(settledThrough: 2, ordinaryThrough: 0))
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testAbandonedPredecessorIsOrdinaryButSealedPredecessorIsNotRecounted() throws {
+        try MainActor.assumeIsolated {
         for sealed in [false, true] {
             var fixture = AgentQuietCheckInFixture()
             fixture.begin()
@@ -249,10 +281,14 @@ final class AgentRunQuietLedgerTests: XCTestCase {
             XCTAssertTrue(fixture.ledger.end(owner: successor, authoritativeOwner: successor))
             XCTAssertEqual(fixture.ledger.facts, AgentRunQuietFacts(settledThrough: 2, ordinaryThrough: 2))
         }
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testAcceptedOccurrenceIsInsertOnlyAcrossRepeatedBeginAndPhysicalMarks() throws {
+        try MainActor.assumeIsolated {
         var fixture = AgentQuietCheckInFixture()
         fixture.begin(routine: false)
         fixture.ledger.noteOccurrence(owner: fixture.owner)
@@ -260,10 +296,14 @@ final class AgentRunQuietLedgerTests: XCTestCase {
         fixture.ledger.markRoutineWake(owner: fixture.owner, wakeID: fixture.wakeID)
         XCTAssertEqual(try fixture.sealDeclaration()?.isQuiet, false)
         XCTAssertTrue(fixture.ledger.hiddenSourceIDs.isEmpty)
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testPhysicalMarkAbsentConflictingAndSameWakeReentry() throws {
+        try MainActor.assumeIsolated {
         for variant in 0 ..< 3 {
             var fixture = AgentQuietCheckInFixture()
             fixture.begin(routine: variant != 0)
@@ -271,10 +311,14 @@ final class AgentRunQuietLedgerTests: XCTestCase {
             if variant == 2 { fixture.ledger.markRoutineWake(owner: fixture.owner, wakeID: fixture.wakeID) }
             XCTAssertEqual(try fixture.sealDeclaration()?.isQuiet, variant == 2)
         }
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testDefaultFalseNormalProofTerminalStateSuccessorAndRangeVetoes() throws {
+        try MainActor.assumeIsolated {
         for state in [AgentSessionRunState.cancelled, .failed, .running, .waitingForUser, .idle] {
             var fixture = AgentQuietCheckInFixture()
             fixture.begin()
@@ -296,10 +340,14 @@ final class AgentRunQuietLedgerTests: XCTestCase {
             rangeIsComplete: true, rows: declared
         )
         XCTAssertEqual(defaulted?.isQuiet, false)
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testSealIsImmutableAgainstLateInputMarksRangeLossAndDuplicateBarrier() throws {
+        try MainActor.assumeIsolated {
         var fixture = AgentQuietCheckInFixture()
         fixture.begin()
         let rows = try fixture.declarationRows()
@@ -311,10 +359,14 @@ final class AgentRunQuietLedgerTests: XCTestCase {
         fixture.ledger.markRoutineWake(owner: fixture.owner, wakeID: UUID())
         XCTAssertEqual(fixture.seal(state: .failed, normal: false, successor: true, complete: false), original)
         XCTAssertEqual(fixture.ledger.hiddenSourceIDs, hidden)
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testCapturedActiveStatusUsesOpeningFactsAndTerminalStatusUsesSealBeforeEnd() throws {
+        try MainActor.assumeIsolated {
         var fixture = AgentQuietCheckInFixture()
         fixture.begin()
         let opening = fixture.ledger.facts
@@ -329,10 +381,14 @@ final class AgentRunQuietLedgerTests: XCTestCase {
         let successor = AgentRunOwnership(binding: fixture.owner.binding)
         fixture.ledger.begin(owner: successor, startKey: 10, provider: .codexExec)
         XCTAssertEqual(fixture.ledger.sourceFacts(owner: successor, capturedState: .running), sealed?.facts)
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testExhaustionStaysUnknownWithoutWrappingResetOrQuietProjection() throws {
+        try MainActor.assumeIsolated {
         XCTAssertNil(AgentRunQuietFacts(settledThrough: 2, ordinaryThrough: 3))
         var fixture = AgentQuietCheckInFixture()
         fixture.ledger = try AgentRunQuietLedger(initialFacts: XCTUnwrap(AgentRunQuietFacts(settledThrough: UInt64.max - 1, ordinaryThrough: 7)))
@@ -355,10 +411,14 @@ final class AgentRunQuietLedgerTests: XCTestCase {
         XCTAssertTrue(fixture.ledger.end(owner: untracked, authoritativeOwner: untracked))
         fixture.ledger.discardSourceProof(isMaterialized: { _ in false })
         XCTAssertNil(fixture.ledger.facts)
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testPendingMarkerSurvivesEndAndUnrelatedRetirementUntilProducerNoCallOrMaterialization() throws {
+        try MainActor.assumeIsolated {
         var fixture = AgentQuietCheckInFixture()
         fixture.begin()
         let rows = try fixture.declarationRows()
@@ -381,10 +441,14 @@ final class AgentRunQuietLedgerTests: XCTestCase {
         _ = neverAccepted.seal()
         neverAccepted.ledger.retireUnmaterializedWake(neverAccepted.wakeID)
         XCTAssertTrue(neverAccepted.ledger.hiddenSourceIDs.isEmpty)
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testDiscardingMaterializedLiveProofKeepsFactsAndInvalidatesOpenRange() throws {
+        try MainActor.assumeIsolated {
         var fixture = AgentQuietCheckInFixture()
         fixture.begin()
         let rows = try fixture.declarationRows()
@@ -406,12 +470,16 @@ final class AgentRunQuietLedgerTests: XCTestCase {
         )
         XCTAssertEqual(result?.facts, AgentRunQuietFacts(settledThrough: 2, ordinaryThrough: 2))
         XCTAssertEqual(result?.isQuiet, false)
+        }
     }
 }
 
 extension AgentRunQuietLedgerTests {
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testProducerCompletionBeforeAndAfterSealRetiresOnlyUnmaterializedMarker() throws {
+        try MainActor.assumeIsolated {
         for beforeSeal in [false, true] {
             var fixture = AgentQuietCheckInFixture()
             fixture.begin()
@@ -429,16 +497,21 @@ extension AgentRunQuietLedgerTests {
         XCTAssertTrue(materialized.seal([marker] + declared)?.isQuiet == true)
         materialized.ledger.retireUnmaterializedWake(materialized.wakeID)
         XCTAssertTrue(materialized.ledger.hiddenSourceIDs.contains(marker.id))
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testPriorOrdinaryPhysicalDispatchAndDistinctWakeCannotGainRoutineOrigin() throws {
+        try MainActor.assumeIsolated {
         for ordinary in [true, false] {
             var fixture = AgentQuietCheckInFixture()
             fixture.begin(routine: false)
             fixture.ledger.recordPhysicalDispatch(owner: fixture.owner, wakeID: UUID(), routineQuietMode: ordinary ? nil : .selfNoopTool, alreadyAcquired: false)
             fixture.ledger.recordPhysicalDispatch(owner: fixture.owner, wakeID: fixture.wakeID, routineQuietMode: .selfNoopTool, alreadyAcquired: false)
             XCTAssertFalse(try fixture.sealDeclaration()?.isQuiet == true)
+        }
         }
     }
 }

@@ -2,8 +2,14 @@ import RepoPromptAgentRuntime
 import XCTest
 
 final class AgentSessionMessageDeliveryTests: XCTestCase {
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testPublicationTransfersInputBeforeObservation() async {
+        await performtestPublicationTransfersInputBeforeObservation()
+    }
+
+    @MainActor private func performtestPublicationTransfersInputBeforeObservation() async {
         let delivery = AgentSessionMessageDelivery()
         let session = NSObject()
         let identity = ObjectIdentifier(session)
@@ -37,8 +43,11 @@ final class AgentSessionMessageDeliveryTests: XCTestCase {
         XCTAssertFalse(delivery.hasPending())
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testUncertainDeliveryNeverRestoresDraftAndSettlesOnlyOnce() {
+        MainActor.assumeIsolated {
         let delivery = AgentSessionMessageDelivery()
         var receipt: AgentSessionMessageDelivery.Receipt?
         var diagnostics: [String] = []
@@ -61,10 +70,14 @@ final class AgentSessionMessageDeliveryTests: XCTestCase {
         receipt?.settle(.deliveryUncertain("connection closed"))
         receipt?.settle(.notDispatched("late callback"))
         XCTAssertEqual(diagnostics, ["deliveryUncertain: connection closed"])
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testTransferRefusalRestoresFirstAndPublishesNoAcceptance() {
+        MainActor.assumeIsolated {
         let delivery = AgentSessionMessageDelivery()
         var restored: [String] = []
 
@@ -81,5 +94,6 @@ final class AgentSessionMessageDeliveryTests: XCTestCase {
 
         XCTAssertEqual(result, .refused("writer was withdrawn"))
         XCTAssertEqual(restored, ["original draft"])
+        }
     }
 }

@@ -6,7 +6,11 @@ import RepoPromptInstrumentation
 import RepoPromptSettingsCore
 import RepoPromptWorkspaceCore
 #if DEBUG
-    import CryptoKit
+    #if canImport(CryptoKit)
+        import CryptoKit
+    #else
+        import Crypto
+    #endif
 #endif
 
 package enum FilePathDisplay: String, CaseIterable {

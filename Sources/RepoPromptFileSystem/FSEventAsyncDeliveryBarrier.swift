@@ -13,6 +13,10 @@ import RepoPromptPlatform
 /// payload. A missed deadline is deliberately fail-closed: the optimization
 /// that requested the cut must fall back rather than treating unobserved
 /// filesystem state as current.
+#if !canImport(Darwin)
+    private let NSEC_PER_SEC: UInt64 = 1_000_000_000
+#endif
+
 package final class FSEventAsyncDeliveryBarrier: @unchecked Sendable {
     package struct Generation: Equatable {
         fileprivate let rawValue: UInt64

@@ -1,6 +1,9 @@
-import CoreServices
+#if canImport(CoreServices)
+    import CoreServices
+#endif
 import Dispatch
 import Foundation
+import RepoPromptPlatform
 import RepoPromptCodeMapCore
 import RepoPromptDomainRuntime
 import RepoPromptFileSystem
@@ -11,7 +14,11 @@ import RepoPromptShared
 import RepoPromptVCS
 import RepoPromptWorkspaceCore
 #if DEBUG
-    import CryptoKit
+    #if canImport(CryptoKit)
+        import CryptoKit
+    #else
+        import Crypto
+    #endif
 #endif
 
 package extension WorkspaceFileContextStore {

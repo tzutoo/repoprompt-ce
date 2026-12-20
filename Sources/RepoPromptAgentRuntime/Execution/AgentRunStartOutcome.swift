@@ -1,5 +1,8 @@
 import Foundation
+import RepoPromptPlatform
+#if canImport(os)
 import os
+#endif
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 

@@ -2025,7 +2025,7 @@ extension BootstrapSocketProxy {
                 throw SocketProxyError.cancelled
             }
             if Date() > deadline {
-                shutdown(socketFD, SHUT_RDWR)
+                shutdown(socketFD, Int32(SHUT_RDWR))
                 throw SocketProxyError.connectionTimeout
             }
 
@@ -2045,7 +2045,7 @@ extension BootstrapSocketProxy {
                 if err == EAGAIN || err == EWOULDBLOCK {
                     let remainingMs = Int32(deadline.timeIntervalSinceNow * 1000)
                     if remainingMs <= 0 {
-                        shutdown(socketFD, SHUT_RDWR)
+                        shutdown(socketFD, Int32(SHUT_RDWR))
                         throw SocketProxyError.connectionTimeout
                     }
                     var pfd = pollfd(fd: socketFD, events: Int16(POLLOUT), revents: 0)
@@ -2106,7 +2106,13 @@ package actor MCPService: Service {
 
     // Kill signal watcher state
     private var killSignalFD: Int32 = -1
-    private var killSignalSource: DispatchSourceFileSystemObject?
+    #if canImport(Darwin)
+        private var killSignalSource: DispatchSourceFileSystemObject?
+    #else
+        // No vnode dispatch source off Darwin; the watcher stays unset and
+        // waitForKillSignal polls the signal file instead.
+        private var killSignalSource: DispatchSourceRead?
+    #endif
     private var killSignalContinuation: CheckedContinuation<CLIKillSignal.SignalContent?, Never>?
 
     package init() {
@@ -2129,6 +2135,7 @@ package actor MCPService: Service {
         // Ensure directory exists
         try? fm.createDirectory(at: signalsDir, withIntermediateDirectories: true)
 
+        #if canImport(Darwin)
         let fd = open(signalsDir.path, O_EVTONLY)
         guard fd >= 0 else {
             log.warning("Failed to open kill signals directory for watching")
@@ -2165,6 +2172,7 @@ package actor MCPService: Service {
         killSignalSource = source
         source.resume()
         log.debug("Kill signal watcher set up for session \(sessionToken.prefix(8))...")
+        #endif
     }
 
     /// Called when a kill signal is detected.
@@ -2193,16 +2201,28 @@ package actor MCPService: Service {
         // Check if already cancelled before waiting
         if Task.isCancelled { return nil }
 
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { cont in
-                killSignalContinuation = cont
+        #if canImport(Darwin)
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { cont in
+                    killSignalContinuation = cont
+                }
+            } onCancel: {
+                // Resume with nil on cancellation - must be done from actor context
+                Task { [weak self] in
+                    await self?.cancelKillSignalWait()
+                }
             }
-        } onCancel: {
-            // Resume with nil on cancellation - must be done from actor context
-            Task { [weak self] in
-                await self?.cancelKillSignalWait()
+        #else
+            // No vnode source off Darwin: poll the signal file until cancelled.
+            while !Task.isCancelled {
+                if let signal = CLIKillSignal.readKillSignal(forSessionToken: sessionToken) {
+                    CLIKillSignal.removeKillSignal(forSessionToken: sessionToken)
+                    return signal
+                }
+                try? await Task.sleep(for: .milliseconds(250))
             }
-        }
+            return nil
+        #endif
     }
 
     /// Resumes the kill signal continuation with nil when cancelled.

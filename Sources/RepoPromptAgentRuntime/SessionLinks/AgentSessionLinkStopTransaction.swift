@@ -1,5 +1,8 @@
 import Foundation
+import RepoPromptPlatform
+#if canImport(os)
 import os
+#endif
 import RepoPromptDomainRuntime
 
 /// Immutable identity and attribution captured from the authorized link before routing.

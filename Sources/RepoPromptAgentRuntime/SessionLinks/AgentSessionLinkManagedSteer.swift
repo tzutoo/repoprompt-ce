@@ -1,5 +1,8 @@
 import Foundation
+import RepoPromptPlatform
+#if canImport(os)
 import os
+#endif
 import RepoPromptDomainRuntime
 
 // Value model for one managed cross-session `steer`: the provider route it was classified onto

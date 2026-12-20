@@ -451,7 +451,7 @@ package actor DirectHeadlessMCPService {
               handshake.oracleGroupClaimID == accepted.oracleGroupClaimID
         else {
             logger.warning("Rejected private child launch token", metadata: ["result": "\(redemption)"])
-            PlatformPOSIX.shutdown(fd, SHUT_RDWR)
+            PlatformPOSIX.shutdown(fd, Int32(SHUT_RDWR))
             return
         }
 

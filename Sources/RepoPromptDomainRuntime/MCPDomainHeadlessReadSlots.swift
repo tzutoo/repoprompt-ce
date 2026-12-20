@@ -258,7 +258,7 @@ package enum MCPDomainHeadlessReadSlots {
         defer { closedir(scan) }
         var names: [String] = []
         while let entry = readdir(scan) {
-            let capacity = Int(entry.pointee.d_namlen) + 1
+            let capacity = MemoryLayout.size(ofValue: entry.pointee.d_name)
             let name = withUnsafePointer(to: &entry.pointee.d_name) {
                 $0.withMemoryRebound(to: CChar.self, capacity: capacity) { String(cString: $0) }
             }

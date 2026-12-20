@@ -1,9 +1,14 @@
+#if canImport(Darwin)
 import Darwin
+#endif
 import Foundation
+#if canImport(os)
 import os
+#endif
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
+import RepoPromptPlatform
 import RepoPromptProcess
 import RepoPromptShared
 
@@ -546,12 +551,12 @@ extension ACPAgentSessionController {
     private func isAntigravityUsageCost(_ value: Any?) -> Bool {
         guard let cost = value as? [String: Any], cost.count == 2,
               let currency = cost["currency"] as? String, !currency.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let amount = cost["amount"] as? NSNumber, CFGetTypeID(amount) != CFBooleanGetTypeID() else { return false }
+              let amount = cost["amount"] as? NSNumber, !PlatformJSON.isBoolean(amount) else { return false }
         return amount.doubleValue.isFinite && amount.doubleValue >= 0
     }
 
     private func isTokenCount(_ value: Any?) -> Bool {
-        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+        guard let number = value as? NSNumber, !PlatformJSON.isBoolean(number),
               let count = number as? Int, count >= 0 else { return false }
         return ["i", "q", "s", "l"].contains(String(cString: number.objCType))
     }

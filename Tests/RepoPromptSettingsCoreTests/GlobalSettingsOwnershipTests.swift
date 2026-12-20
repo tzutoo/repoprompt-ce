@@ -1,11 +1,18 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 @testable import RepoPromptSettingsCore
 import XCTest
 
+#if canImport(Darwin)
 @MainActor
+#endif
 final class GlobalSettingsOwnershipTests: XCTestCase {
     func testSelfWakeOptInPersistsIndependentlyOfPause() throws {
+        try MainActor.assumeIsolated {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("globalSettings.json")
@@ -20,9 +27,11 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
         let disabled = GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url))
         XCTAssertFalse(disabled.allowsSelfWakeConfiguration())
         XCTAssertTrue(disabled.automaticWakesPaused())
+        }
     }
 
     func testAutomaticWakePauseDefaultsOffAndPersistsAcrossStoreReopen() throws {
+        try MainActor.assumeIsolated {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("globalSettings.json")
@@ -37,9 +46,11 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
         XCTAssertTrue(reopened.automaticWakesPaused())
         reopened.setAutomaticWakesPaused(false)
         XCTAssertFalse(GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url)).automaticWakesPaused())
+        }
     }
 
     func testExperimentalCommandCenterDefaultsOffAndPersistsExplicitOptInOnly() throws {
+        try MainActor.assumeIsolated {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("globalSettings.json")
@@ -61,9 +72,11 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
         reloaded.setExperimentalCommandCenter(false)
         XCTAssertFalse(reloaded.experimentalCommandCenter())
         XCTAssertEqual(try GlobalSettingsFileStore(fileURL: url).load().scalarPreferences?.ui?.experimentalCommandCenter, false)
+        }
     }
 
     func testSubscriptionCatalogSurvivesUnrelatedWriteAndRejectsStaleWriter() throws {
+        try MainActor.assumeIsolated {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("globalSettings.json")
@@ -100,9 +113,11 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
         let reloaded = GlobalSettingsStore(defaults: defaults, fileStore: GlobalSettingsFileStore(fileURL: url))
         XCTAssertEqual(try reloaded.subscriptionProfileCatalog().defaultSelection(for: .codex), .profile(id))
         XCTAssertEqual(try reloaded.subscriptionProfileCatalog().profiles.map(\.id), [id])
+        }
     }
 
     func testInvalidSubscriptionCatalogBlocksStartupWithoutReplacingBytes() throws {
+        try MainActor.assumeIsolated {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("globalSettings.json")
@@ -119,9 +134,11 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
             try $0.add(backend: .codex, label: "Work")
         })
         XCTAssertEqual(try Data(contentsOf: url), bytes)
+        }
     }
 
     func testTwoStoresRejectStaleSaveAndMigrationThenReloadAllowsFreshEdit() throws {
+        try MainActor.assumeIsolated {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("globalSettings.json")
@@ -144,9 +161,11 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
         fresh.globalDefaults.discoverAgentRaw = "fresh-edit"
         try second.save(fresh)
         XCTAssertEqual(try first.load().globalDefaults.discoverAgentRaw, "fresh-edit")
+        }
     }
 
     func testFutureReplacementRejectsMigrationRecoveryAndImportWithoutBackup() throws {
+        try MainActor.assumeIsolated {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("globalSettings.json")
@@ -172,9 +191,11 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
             onDiskVersion: GlobalSettingsDocument.currentSchemaVersion + 1,
             supportedVersion: GlobalSettingsDocument.currentSchemaVersion
         ))
+        }
     }
 
     func testBusyInitialLoadCannotSaveProvisionalDefaultsAndReloadAdoptsWinner() throws {
+        try MainActor.assumeIsolated {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("globalSettings.json")
@@ -198,9 +219,11 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
         XCTAssertEqual(try fileStore.load().globalDefaults.discoverAgentRaw, "winner")
         settings.setAppearanceModeRaw("Light")
         XCTAssertEqual(try fileStore.load().scalarPreferences?.ui?.appearanceMode, "Light")
+        }
     }
 
     func testInitialReadFailureNeverBacksUpOrSavesDefaultsAndFailedReloadRetainsMemory() throws {
+        try MainActor.assumeIsolated {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("globalSettings.json")
@@ -223,9 +246,11 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
         try encoded(document("readable-now")).write(to: url, options: .atomic)
         XCTAssertTrue(settings.reloadFromDisk())
         XCTAssertEqual(try fileStore.load().globalDefaults.discoverAgentRaw, "readable-now")
+        }
     }
 
     func testBusyInitialCreationCanReloadIfOtherOwnerLeavesFileAbsent() throws {
+        try MainActor.assumeIsolated {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("globalSettings.json")
@@ -239,9 +264,11 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
         _ = try store.load()
         XCTAssertNil(store.blockReason)
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        }
     }
 
     func testNormalizationHoldsWriterLockAndAdvancesObservedContent() throws {
+        try MainActor.assumeIsolated {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("globalSettings.json")
@@ -266,9 +293,11 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
         XCTAssertNil(store.blockReason)
         let backups = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Backups").path)
         XCTAssertEqual(backups.count, 1)
+        }
     }
 
     func testMigrationHoldsLockThroughReplacementThenAllowsReloadedWriter() throws {
+        try MainActor.assumeIsolated {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("globalSettings.json")
@@ -302,9 +331,11 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
         XCTAssertEqual(fresh.scalarPreferences?.contextBuilder?.contextTokenBudget, 5678)
         try competitor.save(fresh)
         XCTAssertNil(competitor.blockReason)
+        }
     }
 
     func testFailedMigrationRetryRejectsNewGenerationAndReloadRetiresOldIntent() throws {
+        try MainActor.assumeIsolated {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("globalSettings.json")
@@ -329,9 +360,11 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
         XCTAssertFalse(store.hasPendingStartupMigration)
         XCTAssertEqual(fresh.globalDefaults.discoverAgentRaw, "winner")
         try store.save(fresh)
+        }
     }
 
     func testFailedRecoveryRetainsMissingGenerationAndRejectsAnotherWritersReplacement() throws {
+        try MainActor.assumeIsolated {
         for competingWriter in [false, true] {
             let root = try makeRoot()
             defer { try? FileManager.default.removeItem(at: root) }
@@ -364,9 +397,11 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
             let backups = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Backups").path)
             XCTAssertEqual(backups.count, 1)
         }
+        }
     }
 
     func testMissingFileOffersExplicitRecreationAndRejectsInterveningReplacement() throws {
+        try MainActor.assumeIsolated {
         for competingWriter in [false, true] {
             let root = try makeRoot()
             defer { try? FileManager.default.removeItem(at: root) }
@@ -396,9 +431,11 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
                 XCTAssertEqual(try fileStore.load().scalarPreferences?.ui?.appearanceMode, "Light")
             }
         }
+        }
     }
 
     func testFailedFirstCreationCanExplicitlyPersistRetainedValues() throws {
+        try MainActor.assumeIsolated {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("globalSettings.json")
@@ -416,9 +453,11 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
         shouldFail = false
         XCTAssertTrue(fileStore.performUserInitiatedRecovery(replacementDocument: document("retained")))
         XCTAssertEqual(try fileStore.load().globalDefaults.discoverAgentRaw, "retained")
+        }
     }
 
     func testFailedCompatibleImportPreservesPrimaryAndRetriesImportInsteadOfDefaults() throws {
+        try MainActor.assumeIsolated {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("globalSettings.json")
@@ -454,9 +493,11 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
         for backup in backupURLs {
             XCTAssertEqual(try Data(contentsOf: backup), original)
         }
+        }
     }
 
     func testProcessContentionReturnsBusyThenDetectsCommittedGeneration() throws {
+        try MainActor.assumeIsolated {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("globalSettings.json")
@@ -474,9 +515,11 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
         try child.finish(command: "w")
         assertChanged { try store.save(document("stale-parent-edit")) }
         XCTAssertEqual(try store.load().globalDefaults.discoverAgentRaw, "child-writer")
+        }
     }
 
     func testProcessCrashReleasesLockWithoutRemovingSidecar() throws {
+        try MainActor.assumeIsolated {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("globalSettings.json")
@@ -490,8 +533,10 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: GlobalSettingsTransactionLock.lockURL(for: url).path))
         try store.save(document("after-crash"))
         XCTAssertEqual(try store.load().globalDefaults.discoverAgentRaw, "after-crash")
+        }
     }
 
+    @MainActor
     private func assertChanged(_ operation: () throws -> Void, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertThrowsError(try operation(), file: file, line: line) { error in
             XCTAssertEqual(
@@ -501,12 +546,14 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
         }
     }
 
+    @MainActor
     private func makeRoot() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("SettingsOwnership-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root
     }
 
+    @MainActor
     private func document(_ marker: String) -> GlobalSettingsDocument {
         GlobalSettingsDocument(
             globalDefaults: GlobalDefaults(discoverAgentRaw: marker, discoverModelsByAgent: nil),
@@ -517,6 +564,7 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
         )
     }
 
+    @MainActor
     private func encoded(_ document: GlobalSettingsDocument) throws -> Data {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -568,12 +616,14 @@ private final class SettingsLockProcess {
         try process.run()
     }
 
+    @MainActor
     func waitUntilLocked() throws {
         guard ready.wait(timeout: .now() + 5) == .success else {
             throw FixtureError.timeout("child lock acquisition")
         }
     }
 
+    @MainActor
     func finish(command: String) throws {
         try input.fileHandleForWriting.write(contentsOf: Data(command.utf8))
         guard exited.wait(timeout: .now() + 5) == .success else {
@@ -581,12 +631,13 @@ private final class SettingsLockProcess {
         }
     }
 
+    @MainActor
     func stop() {
         output.fileHandleForReading.readabilityHandler = nil
         if process.isRunning {
             process.terminate()
             if exited.wait(timeout: .now() + 5) == .timedOut, process.isRunning {
-                Darwin.kill(process.processIdentifier, SIGKILL)
+                kill(process.processIdentifier, SIGKILL)
                 _ = exited.wait(timeout: .now() + 5)
             }
         }

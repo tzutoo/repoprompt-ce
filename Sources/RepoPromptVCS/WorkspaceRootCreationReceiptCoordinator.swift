@@ -1,7 +1,16 @@
-import CoreServices
+#if canImport(CoreServices)
+    import CoreServices
+#endif
+#if canImport(Darwin)
 import Darwin
+#endif
 import Foundation
 import RepoPromptFileSystem
+import RepoPromptPlatform
+
+#if !canImport(Darwin)
+    private let NSEC_PER_SEC: UInt64 = 1_000_000_000
+#endif
 
 package struct WorkspaceRootCreationFSEvent: Equatable {
     package let path: String
@@ -47,221 +56,240 @@ package protocol WorkspaceRootCreationWitnessFSEventsBackend: Sendable {
     ) -> (any WorkspaceRootCreationWitnessEventStream)?
 }
 
-package struct ProductionWorkspaceRootCreationWitnessFSEventsBackend:
-    WorkspaceRootCreationWitnessFSEventsBackend
-{
-    package init() {}
+#if canImport(CoreServices)
+    package struct ProductionWorkspaceRootCreationWitnessFSEventsBackend:
+        WorkspaceRootCreationWitnessFSEventsBackend
+    {
+        package init() {}
 
-    package func currentEventID() -> FSEventStreamEventId {
-        FSEventsGetCurrentEventId()
+        package func currentEventID() -> FSEventStreamEventId {
+            FSEventsGetCurrentEventId()
+        }
+
+        package func makeStream(
+            watchRootURL: URL,
+            sinceWhen: FSEventStreamEventId,
+            onEvents: @escaping @Sendable ([WorkspaceRootCreationFSEvent]) -> Void
+        ) -> (any WorkspaceRootCreationWitnessEventStream)? {
+            ProductionWorkspaceRootCreationWitnessEventStream(
+                watchRootURL: watchRootURL,
+                sinceWhen: sinceWhen,
+                onEvents: onEvents
+            )
+        }
     }
 
-    package func makeStream(
-        watchRootURL: URL,
-        sinceWhen: FSEventStreamEventId,
-        onEvents: @escaping @Sendable ([WorkspaceRootCreationFSEvent]) -> Void
-    ) -> (any WorkspaceRootCreationWitnessEventStream)? {
-        ProductionWorkspaceRootCreationWitnessEventStream(
-            watchRootURL: watchRootURL,
-            sinceWhen: sinceWhen,
-            onEvents: onEvents
-        )
-    }
-}
+    private final class ProductionWorkspaceRootCreationWitnessEventStream: @unchecked Sendable,
+        WorkspaceRootCreationWitnessEventStream
+    {
+        private final class CallbackBox: @unchecked Sendable {
+            let onEvents: @Sendable ([WorkspaceRootCreationFSEvent]) -> Void
+            let deliveryBarrier: FSEventAsyncDeliveryBarrier
+            let deliveryGeneration: FSEventAsyncDeliveryBarrier.Generation
 
-private final class ProductionWorkspaceRootCreationWitnessEventStream: @unchecked Sendable,
-    WorkspaceRootCreationWitnessEventStream
-{
-    private final class CallbackBox: @unchecked Sendable {
-        let onEvents: @Sendable ([WorkspaceRootCreationFSEvent]) -> Void
-        let deliveryBarrier: FSEventAsyncDeliveryBarrier
-        let deliveryGeneration: FSEventAsyncDeliveryBarrier.Generation
+            init(
+                onEvents: @escaping @Sendable ([WorkspaceRootCreationFSEvent]) -> Void,
+                deliveryBarrier: FSEventAsyncDeliveryBarrier,
+                deliveryGeneration: FSEventAsyncDeliveryBarrier.Generation
+            ) {
+                self.onEvents = onEvents
+                self.deliveryBarrier = deliveryBarrier
+                self.deliveryGeneration = deliveryGeneration
+            }
 
-        init(
-            onEvents: @escaping @Sendable ([WorkspaceRootCreationFSEvent]) -> Void,
-            deliveryBarrier: FSEventAsyncDeliveryBarrier,
-            deliveryGeneration: FSEventAsyncDeliveryBarrier.Generation
+            func accept(_ payload: FSEventCallbackPayload) {
+                guard deliveryBarrier.currentGeneration == deliveryGeneration else { return }
+                let events = payload.entries.map {
+                    WorkspaceRootCreationFSEvent(path: $0.path, flags: $0.flags, eventID: $0.id)
+                }
+                let hasWrappedJournal = payload.entries.contains {
+                    $0.flags & FSEventStreamEventFlags(kFSEventStreamEventFlagEventIdsWrapped) != 0
+                }
+                if hasWrappedJournal {
+                    // The callback still records the discontinuity for receipt
+                    // classification, but its numeric cut is invalidated before
+                    // any later flush can reuse the old high watermark.
+                    _ = deliveryBarrier.reset(ifCurrent: deliveryGeneration)
+                }
+                onEvents(events)
+                guard !hasWrappedJournal else { return }
+                deliveryBarrier.recordDelivered(
+                    eventIDs: payload.entries.map(\.id),
+                    generation: deliveryGeneration
+                )
+            }
+        }
+
+        private let lock = NSLock()
+        private let queue: DispatchQueue
+        private let callbackBox: CallbackBox
+        private let deliveryBarrier: FSEventAsyncDeliveryBarrier
+        private let deliveryGeneration: FSEventAsyncDeliveryBarrier.Generation
+        private var stream: FSEventStreamRef?
+
+        init?(
+            watchRootURL: URL,
+            sinceWhen: FSEventStreamEventId,
+            onEvents: @escaping @Sendable ([WorkspaceRootCreationFSEvent]) -> Void
         ) {
-            self.onEvents = onEvents
+            queue = DispatchQueue(
+                label: "com.repoprompt.worktree-creation-witness.\(UUID().uuidString)",
+                qos: .utility
+            )
+            let deliveryBarrier = FSEventAsyncDeliveryBarrier()
+            let deliveryGeneration = deliveryBarrier.currentGeneration
             self.deliveryBarrier = deliveryBarrier
             self.deliveryGeneration = deliveryGeneration
+            callbackBox = CallbackBox(
+                onEvents: onEvents,
+                deliveryBarrier: deliveryBarrier,
+                deliveryGeneration: deliveryGeneration
+            )
+            var context = FSEventStreamContext(
+                version: 0,
+                info: Unmanaged.passUnretained(callbackBox).toOpaque(),
+                retain: nil,
+                release: nil,
+                copyDescription: nil
+            )
+            let callback: FSEventStreamCallback = { _, info, count, paths, flags, ids in
+                guard let info,
+                      let payload = FileSystemService.buildOwnedFSEventPayload(
+                          numEvents: Int(count),
+                          eventPaths: paths,
+                          eventFlags: flags,
+                          eventIds: ids
+                      )
+                else { return }
+                let box = Unmanaged<CallbackBox>.fromOpaque(info).takeUnretainedValue()
+                box.accept(payload)
+            }
+            let createFlags = FSEventStreamCreateFlags(
+                kFSEventStreamCreateFlagUseCFTypes
+                    | kFSEventStreamCreateFlagFileEvents
+                    | kFSEventStreamCreateFlagWatchRoot
+                    | kFSEventStreamCreateFlagNoDefer
+            )
+            guard let stream = FSEventStreamCreate(
+                kCFAllocatorDefault,
+                callback,
+                &context,
+                [watchRootURL.path] as CFArray,
+                sinceWhen,
+                0.01,
+                createFlags
+            ) else {
+                return nil
+            }
+            self.stream = stream
+            FSEventStreamSetDispatchQueue(stream, queue)
         }
 
-        func accept(_ payload: FSEventCallbackPayload) {
-            guard deliveryBarrier.currentGeneration == deliveryGeneration else { return }
-            let events = payload.entries.map {
-                WorkspaceRootCreationFSEvent(path: $0.path, flags: $0.flags, eventID: $0.id)
+        func start() -> Bool {
+            lock.withLock {
+                guard let stream else { return false }
+                return FSEventStreamStart(stream)
             }
-            let hasWrappedJournal = payload.entries.contains {
-                $0.flags & FSEventStreamEventFlags(kFSEventStreamEventFlagEventIdsWrapped) != 0
-            }
-            if hasWrappedJournal {
-                // The callback still records the discontinuity for receipt
-                // classification, but its numeric cut is invalidated before
-                // any later flush can reuse the old high watermark.
-                _ = deliveryBarrier.reset(ifCurrent: deliveryGeneration)
-            }
-            onEvents(events)
-            guard !hasWrappedJournal else { return }
-            deliveryBarrier.recordDelivered(
-                eventIDs: payload.entries.map(\.id),
+        }
+
+        func flush(phase _: WorkspaceRootCreationWitnessFlushPhase) async -> Bool {
+            guard let flushTarget = lock.withLock({
+                stream.map(FSEventStreamFlushAsync)
+            }) else { return false }
+            let delivered = await deliveryBarrier.waitUntilDelivered(
+                flushTarget,
                 generation: deliveryGeneration
             )
+            return delivered && deliveryBarrier.currentGeneration == deliveryGeneration
         }
-    }
 
-    private let lock = NSLock()
-    private let queue: DispatchQueue
-    private let callbackBox: CallbackBox
-    private let deliveryBarrier: FSEventAsyncDeliveryBarrier
-    private let deliveryGeneration: FSEventAsyncDeliveryBarrier.Generation
-    private var stream: FSEventStreamRef?
-
-    init?(
-        watchRootURL: URL,
-        sinceWhen: FSEventStreamEventId,
-        onEvents: @escaping @Sendable ([WorkspaceRootCreationFSEvent]) -> Void
-    ) {
-        queue = DispatchQueue(
-            label: "com.repoprompt.worktree-creation-witness.\(UUID().uuidString)",
-            qos: .utility
-        )
-        let deliveryBarrier = FSEventAsyncDeliveryBarrier()
-        let deliveryGeneration = deliveryBarrier.currentGeneration
-        self.deliveryBarrier = deliveryBarrier
-        self.deliveryGeneration = deliveryGeneration
-        callbackBox = CallbackBox(
-            onEvents: onEvents,
-            deliveryBarrier: deliveryBarrier,
-            deliveryGeneration: deliveryGeneration
-        )
-        var context = FSEventStreamContext(
-            version: 0,
-            info: Unmanaged.passUnretained(callbackBox).toOpaque(),
-            retain: nil,
-            release: nil,
-            copyDescription: nil
-        )
-        let callback: FSEventStreamCallback = { _, info, count, paths, flags, ids in
-            guard let info,
-                  let payload = FileSystemService.buildOwnedFSEventPayload(
-                      numEvents: Int(count),
-                      eventPaths: paths,
-                      eventFlags: flags,
-                      eventIds: ids
-                  )
-            else { return }
-            let box = Unmanaged<CallbackBox>.fromOpaque(info).takeUnretainedValue()
-            box.accept(payload)
+        func synchronizeCallbacks(
+            phase _: WorkspaceRootCreationWitnessBarrierPhase,
+            _ body: @escaping @Sendable () -> Void
+        ) -> Bool {
+            queue.sync(execute: body)
+            return deliveryBarrier.currentGeneration == deliveryGeneration
         }
-        let createFlags = FSEventStreamCreateFlags(
-            kFSEventStreamCreateFlagUseCFTypes
-                | kFSEventStreamCreateFlagFileEvents
-                | kFSEventStreamCreateFlagWatchRoot
-                | kFSEventStreamCreateFlagNoDefer
-        )
-        guard let stream = FSEventStreamCreate(
-            kCFAllocatorDefault,
-            callback,
-            &context,
-            [watchRootURL.path] as CFArray,
-            sinceWhen,
-            0.01,
-            createFlags
-        ) else {
-            return nil
+
+        func stop() {
+            lock.withLock {
+                guard let stream else { return }
+                FSEventStreamStop(stream)
+            }
         }
-        self.stream = stream
-        FSEventStreamSetDispatchQueue(stream, queue)
-    }
 
-    func start() -> Bool {
-        lock.withLock {
-            guard let stream else { return false }
-            return FSEventStreamStart(stream)
+        func invalidate() {
+            lock.withLock {
+                guard let stream else { return }
+                FSEventStreamInvalidate(stream)
+            }
         }
-    }
 
-    func flush(phase _: WorkspaceRootCreationWitnessFlushPhase) async -> Bool {
-        guard let flushTarget = lock.withLock({
-            stream.map(FSEventStreamFlushAsync)
-        }) else { return false }
-        let delivered = await deliveryBarrier.waitUntilDelivered(
-            flushTarget,
-            generation: deliveryGeneration
-        )
-        return delivered && deliveryBarrier.currentGeneration == deliveryGeneration
-    }
-
-    func synchronizeCallbacks(
-        phase _: WorkspaceRootCreationWitnessBarrierPhase,
-        _ body: @escaping @Sendable () -> Void
-    ) -> Bool {
-        queue.sync(execute: body)
-        return deliveryBarrier.currentGeneration == deliveryGeneration
-    }
-
-    func stop() {
-        lock.withLock {
-            guard let stream else { return }
-            FSEventStreamStop(stream)
+        func release() {
+            lock.withLock {
+                guard let stream else { return }
+                FSEventStreamRelease(stream)
+                self.stream = nil
+            }
         }
-    }
 
-    func invalidate() {
-        lock.withLock {
-            guard let stream else { return }
-            FSEventStreamInvalidate(stream)
+        deinit {
+            lock.withLock {
+                guard let stream else { return }
+                FSEventStreamStop(stream)
+                FSEventStreamInvalidate(stream)
+                FSEventStreamRelease(stream)
+                self.stream = nil
+            }
         }
-    }
 
-    func release() {
-        lock.withLock {
-            guard let stream else { return }
-            FSEventStreamRelease(stream)
-            self.stream = nil
-        }
-    }
-
-    deinit {
-        lock.withLock {
-            guard let stream else { return }
-            FSEventStreamStop(stream)
-            FSEventStreamInvalidate(stream)
-            FSEventStreamRelease(stream)
-            self.stream = nil
-        }
-    }
-
-    #if DEBUG
-        package static func wrappedCallbackCutForTesting() async -> (
-            cutDelivered: Bool,
-            generationInvalidated: Bool
-        ) {
-            let barrier = FSEventAsyncDeliveryBarrier(
-                scheduleDeadline: { _, action in action() }
-            )
-            let generation = barrier.currentGeneration
-            let callbackBox = CallbackBox(
-                onEvents: { _ in },
-                deliveryBarrier: barrier,
-                deliveryGeneration: generation
-            )
-            barrier.recordDelivered(eventIDs: [100], generation: generation)
-            callbackBox.accept(FSEventCallbackPayload(entries: [
-                FSEventCallbackEntry(
-                    path: "/temporary-worktree/child",
-                    flags: FSEventStreamEventFlags(kFSEventStreamEventFlagEventIdsWrapped),
-                    id: 5
+        #if DEBUG
+            package static func wrappedCallbackCutForTesting() async -> (
+                cutDelivered: Bool,
+                generationInvalidated: Bool
+            ) {
+                let barrier = FSEventAsyncDeliveryBarrier(
+                    scheduleDeadline: { _, action in action() }
                 )
-            ]))
-            return await (
-                cutDelivered: barrier.waitUntilDelivered(5, generation: generation),
-                generationInvalidated: barrier.currentGeneration != generation
-            )
-        }
-    #endif
-}
+                let generation = barrier.currentGeneration
+                let callbackBox = CallbackBox(
+                    onEvents: { _ in },
+                    deliveryBarrier: barrier,
+                    deliveryGeneration: generation
+                )
+                barrier.recordDelivered(eventIDs: [100], generation: generation)
+                callbackBox.accept(FSEventCallbackPayload(entries: [
+                    FSEventCallbackEntry(
+                        path: "/temporary-worktree/child",
+                        flags: FSEventStreamEventFlags(kFSEventStreamEventFlagEventIdsWrapped),
+                        id: 5
+                    )
+                ]))
+                return await (
+                    cutDelivered: barrier.waitUntilDelivered(5, generation: generation),
+                    generationInvalidated: barrier.currentGeneration != generation
+                )
+            }
+        #endif
+    }
+#else
+    /// Off Darwin there is no FSEvents journal to witness against; the
+    /// production backend is unavailable and callers proceed without a
+    /// live witness stream.
+    package struct ProductionWorkspaceRootCreationWitnessFSEventsBackend:
+        WorkspaceRootCreationWitnessFSEventsBackend
+    {
+        package init() {}
+
+        package func currentEventID() -> FSEventStreamEventId { 0 }
+
+        package func makeStream(
+            watchRootURL: URL,
+            sinceWhen: FSEventStreamEventId,
+            onEvents: @escaping @Sendable ([WorkspaceRootCreationFSEvent]) -> Void
+        ) -> (any WorkspaceRootCreationWitnessEventStream)? { nil }
+    }
+#endif
 
 package final class WorkspaceRootCreationReceiptCoordinator: @unchecked Sendable {
     package final class Session: @unchecked Sendable {
@@ -525,7 +553,11 @@ package final class WorkspaceRootCreationReceiptCoordinator: @unchecked Sendable
             cutDelivered: Bool,
             generationInvalidated: Bool
         ) {
-            await ProductionWorkspaceRootCreationWitnessEventStream.wrappedCallbackCutForTesting()
+            #if canImport(CoreServices)
+                return await ProductionWorkspaceRootCreationWitnessEventStream.wrappedCallbackCutForTesting()
+            #else
+                return (cutDelivered: false, generationInvalidated: false)
+            #endif
         }
     #endif
 

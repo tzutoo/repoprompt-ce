@@ -221,7 +221,11 @@ package enum ProcessLauncher {
 
         _ = FDWriteSupport.configureNoSigPipe(fd: stdinPipe[1])
 
-        var fileActions: posix_spawn_file_actions_t? = nil
+        #if canImport(Darwin)
+            var fileActions: posix_spawn_file_actions_t? = nil
+        #else
+            var fileActions = posix_spawn_file_actions_t()
+        #endif
         let fileActionsInitResult: Int32 = if case let .fileActions(errno)? = initializationFailure {
             errno
         } else {
@@ -252,7 +256,7 @@ package enum ProcessLauncher {
 
         if let workingDirectory {
             let result = workingDirectory.withCString { pointer -> Int32 in
-                #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
+                #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(Linux)
                     return posix_spawn_file_actions_addchdir_np(&fileActions, pointer)
                 #else
                     return 0
@@ -266,7 +270,11 @@ package enum ProcessLauncher {
             }
         }
 
-        var attributes: posix_spawnattr_t? = nil
+        #if canImport(Darwin)
+            var attributes: posix_spawnattr_t? = nil
+        #else
+            var attributes = posix_spawnattr_t()
+        #endif
         let attributesInitResult: Int32 = if case let .attributes(errno)? = initializationFailure {
             errno
         } else {

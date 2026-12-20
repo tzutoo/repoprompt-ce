@@ -107,7 +107,9 @@ package enum DiffBatchGenerator {
                 outcomes.append(EditOutcome(
                     index: idx,
                     status: "failed",
-                    error: error.localizedDescription
+                    // corelibs bridges CustomNSError to NSError and drops
+                    // LocalizedError descriptions; ask the error directly.
+                    error: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 ))
             }
         }

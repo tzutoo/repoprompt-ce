@@ -1,6 +1,8 @@
 import Foundation
 import XCTest
 
+#if os(macOS)
+
 final class BundleIdentityDefaultsStartupTests: XCTestCase {
     func testMigrationPersistsBeforeStartupCanReadItAndSurvivesAbruptExit() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -135,3 +137,4 @@ final class BundleIdentityDefaultsStartupTests: XCTestCase {
     }
     """#
 }
+#endif

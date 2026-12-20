@@ -111,6 +111,7 @@ private final class FakeClaudeCoordinatorSession: ClaudeCoordinatorSession {
         self.tabID = tabID
     }
 
+    @MainActor
     func persistentBindingTransitionToken() -> AgentPersistentBindingTransitionToken {
         AgentPersistentBindingTransitionToken(
             tabID: tabID,
@@ -121,6 +122,7 @@ private final class FakeClaudeCoordinatorSession: ClaudeCoordinatorSession {
         )
     }
 
+    @MainActor
     func isCurrentRunAttemptForCurrentBinding(
         _ ownership: AgentRunOwnership,
         expectedRunID: UUID?
@@ -130,7 +132,9 @@ private final class FakeClaudeCoordinatorSession: ClaudeCoordinatorSession {
 }
 
 final class ClaudeCoordinatorRuntimeTests: XCTestCase {
+
     func testOverflowRecoveryPolicyBoundaries() {
+        MainActor.assumeIsolated {
         XCTAssertFalse(ClaudeOverflowRecoveryPolicy.historyIsNearLimit(used: nil, window: 1_000_000))
         XCTAssertFalse(ClaudeOverflowRecoveryPolicy.historyIsNearLimit(used: 0, window: 1_000_000))
         XCTAssertFalse(ClaudeOverflowRecoveryPolicy.historyIsNearLimit(used: 899_999, window: 1_000_000))
@@ -142,9 +146,11 @@ final class ClaudeCoordinatorRuntimeTests: XCTestCase {
         XCTAssertFalse(ClaudeOverflowRecoveryPolicy.hasHeadroom(postTokens: 800_001, window: 1_000_000))
         XCTAssertTrue(ClaudeOverflowRecoveryPolicy.hasHeadroom(postTokens: 800_000, window: 1_000_000))
         XCTAssertTrue(ClaudeOverflowRecoveryPolicy.hasHeadroom(postTokens: 12329, window: 1_000_000))
+        }
     }
 
     func testTurnSizeFailurePresentationMappingsAndMessages() {
+        MainActor.assumeIsolated {
         let inputReported = ClaudeTurnSizeFailure(
             kind: .inputContextRejected,
             source: .apiError,
@@ -191,9 +197,11 @@ final class ClaudeCoordinatorRuntimeTests: XCTestCase {
             ClaudeTurnSizeFailure(kind: .unknownSizeLimit, source: .apiError, conversationID: nil).failureReason,
             .requestTooLarge
         )
+        }
     }
 
     func testControllerLaunchPolicyResolution() {
+        MainActor.assumeIsolated {
         var evaluatedBash = false
         var evaluatedStrict = false
         let safe = ClaudeControllerLaunchPolicy.resolve(
@@ -233,9 +241,11 @@ final class ClaudeCoordinatorRuntimeTests: XCTestCase {
                 mcpStrictMode: false
             )
         )
+        }
     }
 
     func testCoordinatorPolicyRetryModelAndEffortRules() {
+        MainActor.assumeIsolated {
         XCTAssertTrue(
             ClaudeCoordinatorPolicy.shouldRetryFreshStartWithoutResume(
                 after: NativeAgentRuntimeControllerError.processNotRunning,
@@ -329,10 +339,17 @@ final class ClaudeCoordinatorRuntimeTests: XCTestCase {
             ),
             .low
         )
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testControllerEventListenerHandoffReserveCloseAndInputPause() async {
+        await performtestControllerEventListenerHandoffReserveCloseAndInputPause()
+    }
+
+    @MainActor private func performtestControllerEventListenerHandoffReserveCloseAndInputPause() async {
         let listener = ClaudeControllerEventListener(isCurrent: { true })
         let token = DummyRoutingCleanupToken(id: UUID())
         listener.routingCleanup = token
@@ -423,8 +440,14 @@ final class ClaudeCoordinatorRuntimeTests: XCTestCase {
         XCTAssertNil(listener.pendingProviderTurnID)
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testControllerEventListenerStreamInstallAndEnd() async {
+        await performtestControllerEventListenerStreamInstallAndEnd()
+    }
+
+    @MainActor private func performtestControllerEventListenerStreamInstallAndEnd() async {
         let controller = StubNativeController()
         let listener = ClaudeControllerEventListener(isCurrent: { true })
         let streamEnded = expectation(description: "onStreamEnd called")
@@ -444,12 +467,22 @@ final class ClaudeCoordinatorRuntimeTests: XCTestCase {
         XCTAssertEqual(listener.installationWitness, witness)
 
         await controller.finishStream()
+        #if os(Linux)
+        await waitForFulfillment(of: [streamEnded], timeout: 2.0)
+        #else
         await fulfillment(of: [streamEnded], timeout: 2.0)
+        #endif
         XCTAssertEqual(endedInstallation, witness)
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testNativeSessionIntentAndLifecycleStateEpochFencing() async {
+        await performtestNativeSessionIntentAndLifecycleStateEpochFencing()
+    }
+
+    @MainActor private func performtestNativeSessionIntentAndLifecycleStateEpochFencing() async {
         let session = FakeClaudeCoordinatorSession()
         let runID = UUID()
         let binding = AgentRunBindingIdentity(tabID: session.tabID, persistentSessionID: UUID())
@@ -519,3 +552,31 @@ final class ClaudeCoordinatorRuntimeTests: XCTestCase {
         XCTAssertFalse(lifecycle.completeControllerRetirement(gen, for: session.tabID))
     }
 }
+
+#if os(Linux)
+    /// corelibs XCTest's `fulfillment(of:timeout:)` is nonisolated, so it
+    /// cannot be called from @MainActor test contexts without sending `self`.
+    /// Wait on a global dispatch queue instead (a synchronous context where
+    /// `XCTWaiter.wait` is available); the fulfilling work runs on the
+    /// main-actor executor and is not blocked by this wait.
+    private final class FulfillmentWaiterResultBox: @unchecked Sendable {
+        var result: XCTWaiter.Result = .incorrectOrder
+    }
+
+    @MainActor
+    private func waitForFulfillment(of expectations: [XCTestExpectation], timeout: TimeInterval) async {
+        let box = FulfillmentWaiterResultBox()
+        let semaphore = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            box.result = XCTWaiter().wait(for: expectations, timeout: timeout)
+            semaphore.signal()
+        }
+        let result = await withCheckedContinuation { (continuation: CheckedContinuation<XCTWaiter.Result, Never>) in
+            DispatchQueue.global().async {
+                semaphore.wait()
+                continuation.resume(returning: box.result)
+            }
+        }
+        XCTAssertEqual(result, .completed, "Expectations not fulfilled within \(timeout)s")
+    }
+#endif

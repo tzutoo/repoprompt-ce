@@ -1,4 +1,6 @@
+#if canImport(Darwin)
 import Darwin
+#endif
 import Foundation
 import RepoPromptShared
 
@@ -1739,7 +1741,7 @@ package actor HistorySessionScanner: HistorySessionScanning {
         }
 
         var current = workspaceDir
-        var statResult = Darwin.stat()
+        var statResult = stat()
         for (offset, component) in ([""] + components).enumerated() {
             if offset > 0 { current = current.appendingPathComponent(component) }
             let isFinal = offset == components.count
@@ -1756,11 +1758,18 @@ package actor HistorySessionScanner: HistorySessionScanning {
                 return .rejected("history path component has an unexpected file type")
             }
         }
+        #if canImport(Darwin)
+            let mtimeSeconds = statResult.st_mtimespec.tv_sec
+            let mtimeNanoseconds = statResult.st_mtimespec.tv_nsec
+        #else
+            let mtimeSeconds = statResult.st_mtim.tv_sec
+            let mtimeNanoseconds = statResult.st_mtim.tv_nsec
+        #endif
         return .authorized(FileSignature(
             fileSize: Int64(statResult.st_size),
             modificationTime: Date(
-                timeIntervalSince1970: TimeInterval(statResult.st_mtimespec.tv_sec)
-                    + (TimeInterval(statResult.st_mtimespec.tv_nsec) / 1_000_000_000)
+                timeIntervalSince1970: TimeInterval(mtimeSeconds)
+                    + (TimeInterval(mtimeNanoseconds) / 1_000_000_000)
             ).timeIntervalSinceReferenceDate
         ))
     }
@@ -1774,7 +1783,7 @@ package actor HistorySessionScanner: HistorySessionScanning {
     }
 
     private func directoryExists(at url: URL) -> Bool {
-        var statResult = Darwin.stat()
+        var statResult = stat()
         return url.withUnsafeFileSystemRepresentation { path in
             guard let path, stat(path, &statResult) == 0 else { return false }
             return (statResult.st_mode & S_IFMT) == S_IFDIR

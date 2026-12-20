@@ -6,6 +6,7 @@ import XCTest
 
 final class AgentSessionLinkObservationProjectionTests: XCTestCase {
     func testSendBlockersSortDeterministicallyAndClearWhenReady() {
+        MainActor.assumeIsolated {
         let ready = AgentSessionLinkSendReadinessInputs(
             status: .idle,
             runStateIsActive: false,
@@ -38,9 +39,11 @@ final class AgentSessionLinkObservationProjectionTests: XCTestCase {
             AgentSessionLinkObservationProjection.sendBlockers(blocked),
             [.backgroundCompactionSettling, .providerSwitchUnconfirmed, .statusNotIdle]
         )
+        }
     }
 
     func testLaneFailureReasonMapsOnlyCancelledAndStampedFailedStates() {
+        MainActor.assumeIsolated {
         XCTAssertEqual(
             AgentSessionLinkObservationProjection.laneFailureReason(for: .cancelled, stamped: nil),
             .cancelled
@@ -51,9 +54,11 @@ final class AgentSessionLinkObservationProjectionTests: XCTestCase {
         )
         XCTAssertNil(AgentSessionLinkObservationProjection.laneFailureReason(for: .failed, stamped: nil))
         XCTAssertNil(AgentSessionLinkObservationProjection.laneFailureReason(for: .completed, stamped: .agentError))
+        }
     }
 
     func testUnavailableSnapshotFailsClosedWithSessionUnavailableBlocker() {
+        MainActor.assumeIsolated {
         let candidate = AgentSessionLinkEndpointCandidate(
             windowID: 1,
             workspaceID: UUID(),
@@ -76,9 +81,11 @@ final class AgentSessionLinkObservationProjectionTests: XCTestCase {
         XCTAssertEqual(snapshot.sessionID, candidate.sessionID)
         XCTAssertFalse(snapshot.idleForSend)
         XCTAssertEqual(snapshot.board.sendBlockers, [AgentSessionLinkSendBlocker.sessionUnavailable.rawValue])
+        }
     }
 
     func testToolPolicyMapsTaskLabelsToCanonicalRoles() {
+        MainActor.assumeIsolated {
         XCTAssertEqual(AgentSessionLinkToolPolicy.role(for: .explore), .explore)
         XCTAssertEqual(AgentSessionLinkToolPolicy.role(for: .engineer), .engineer)
         XCTAssertEqual(AgentSessionLinkToolPolicy.role(for: .pair), .engineer)
@@ -86,10 +93,14 @@ final class AgentSessionLinkObservationProjectionTests: XCTestCase {
         XCTAssertEqual(AgentSessionLinkToolPolicy.role(for: nil), .direct)
         XCTAssertTrue(AgentSessionLinkToolPolicy.allowsOutboundMonitoring(taskLabelKind: nil))
         XCTAssertFalse(AgentSessionLinkToolPolicy.allowsOutboundMonitoring(taskLabelKind: .explore))
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testOverseerMessageExclusionReflectsCodexComputerUseState() {
+        MainActor.assumeIsolated {
         let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
         XCTAssertFalse(session.isExcludedFromOverseerMessages)
 
@@ -108,10 +119,14 @@ final class AgentSessionLinkObservationProjectionTests: XCTestCase {
             memoriesEnabled: false
         )
         XCTAssertTrue(session.isExcludedFromOverseerMessages)
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testObservationSnapshotReflectsLoadedIdleAndClosingSessionState() {
+        MainActor.assumeIsolated {
         let tabID = UUID()
         let session = AgentTabSession(tabID: tabID, reconcileContextWindow: { _ in })
         session.hasLoadedPersistedState = true
@@ -175,10 +190,14 @@ final class AgentSessionLinkObservationProjectionTests: XCTestCase {
         XCTAssertFalse(closing.idleForSend)
         XCTAssertEqual(closing.board.sendBlockers, [AgentSessionLinkSendBlocker.candidateClosing.rawValue])
         XCTAssertFalse(closing.board.subagentCountsKnown)
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testRunFactsFailsClosedWhenSessionDoesNotPermitBoundOperations() {
+        MainActor.assumeIsolated {
         let tabID = UUID()
         let session = AgentTabSession(tabID: tabID, reconcileContextWindow: { _ in })
         let binding = AgentPersistentSessionBindingIdentity(
@@ -194,5 +213,6 @@ final class AgentSessionLinkObservationProjectionTests: XCTestCase {
         session.bindingRestoration.persistentSessionBindingIdentity = binding
         session.bindingRestoration.restorationReadiness = .pending(token)
         XCTAssertNil(AgentSessionLinkObservationProjection.runFacts(for: session, capturedStatus: .idle))
+        }
     }
 }

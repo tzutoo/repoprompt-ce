@@ -599,9 +599,9 @@ extension FileSystemService {
     /// Undelivered macOS FSEvents remain outside that contract, matching `awaitAppliedIngress`.
     package func canUseCachedSearchContent(afterAppliedWatcherWatermark appliedWatcherWatermark: UInt64) -> Bool {
         #if DEBUG
-            let watcherIsActive = cachedSearchContentWatcherActiveOverrideForTesting ?? (fseventStreamRef != nil)
+            let watcherIsActive = cachedSearchContentWatcherActiveOverrideForTesting ?? self.watcherIsActive
         #else
-            let watcherIsActive = fseventStreamRef != nil
+            let watcherIsActive = self.watcherIsActive
         #endif
         guard watcherIsActive,
               captureAcceptedWatcherWatermark().rawValue <= appliedWatcherWatermark,
@@ -1133,7 +1133,7 @@ extension FileSystemService {
         recoveryHandler?()
         guard fseventStreamGeneration == streamGeneration,
               watcherIngressGeneration == ingressGeneration,
-              fseventStreamRef != nil
+              watcherIsActive
         else { return }
         fseventRecoveryRequired = true
         // The callback already invalidated this delivery generation. Stop the
@@ -1460,8 +1460,8 @@ extension FileSystemService {
             let raw = UInt32(flags)
             var parts: [String] = []
 
-            func check(_ flag: Int, _ name: String) {
-                if (raw & UInt32(flag)) != 0 {
+            func check<T: BinaryInteger>(_ flag: T, _ name: String) {
+                if (raw & UInt32(truncatingIfNeeded: flag)) != 0 {
                     parts.append(name)
                 }
             }
@@ -1516,9 +1516,9 @@ extension FileSystemService {
     ) -> ParsedEvent {
         let raw = UInt32(flags)
 
-        /// FSEvents constants are Int on macOS, convert to UInt32 for bitwise comparison
-        func has(_ flag: Int) -> Bool {
-            (raw & UInt32(flag)) != 0
+        /// FSEvents constants are Int on macOS, UInt32 in the platform shim.
+        func has<T: BinaryInteger>(_ flag: T) -> Bool {
+            (raw & UInt32(truncatingIfNeeded: flag)) != 0
         }
 
         let isDirFlag = has(kFSEventStreamEventFlagItemIsDir)

@@ -1,3 +1,8 @@
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 @testable import RepoPromptDomainRuntime
 import XCTest
@@ -689,6 +694,7 @@ private struct Fixture {
         _ save: DomainWorkspaceCommandEnvelope,
         at fileURL: URL
     ) async throws {
+        try XCTSkipIf(geteuid() == 0, "Root ignores read-only directory modes")
         // Keep the canonical bytes readable for conflict checks. Only the document
         // directory is read-only, so the pending journal can land before the document write fails.
         let directory = fileURL.deletingLastPathComponent().path

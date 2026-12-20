@@ -3,7 +3,9 @@
 #endif
 import Foundation
 import Observation
+#if canImport(os)
 import os
+#endif
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptFoundation

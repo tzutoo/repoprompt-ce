@@ -513,6 +513,16 @@ package actor FileSystemService {
         /// Cross-platform recursive directory watcher (`inotify` on Linux, `ReadDirectoryChangesW` on Windows).
         package var platformWatcher: PlatformDirectoryWatcher?
     #endif
+    /// True while any platform watcher (FSEvents on Darwin, the
+    /// cross-platform watcher elsewhere) is running.
+    package var watcherIsActive: Bool {
+        #if canImport(CoreServices)
+            return fseventStreamRef != nil
+        #else
+            return platformWatcher != nil
+        #endif
+    }
+
     package var fseventStreamGeneration: UInt64 = 0
     /// The last durable FSEvents journal cut. Captured before the initial crawl so
     /// watcher startup can replay mutations that happen while the crawl is running.

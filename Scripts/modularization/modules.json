@@ -149,6 +149,7 @@
         "RepoPromptAgentProviderContracts",
         "RepoPromptAIContracts",
         "RepoPromptDomainRuntime",
+        "RepoPromptPlatform",
         "RepoPromptProcess"
       ]
     },
@@ -245,6 +246,7 @@
       "allowed_dependencies": [
         "RepoPromptCodexProvider",
         "RepoPromptAIContracts",
+        "RepoPromptPlatform",
         "RepoPromptShared",
         "RepoPromptDomainRuntime",
         "RepoPromptProcess"
@@ -336,6 +338,7 @@
         "RepoPromptDomainRuntime",
         "RepoPromptInstrumentation",
         "RepoPromptPersistence",
+        "RepoPromptPlatform",
         "RepoPromptSettingsCore",
         "RepoPromptShared",
         "RepoPromptVCS"
@@ -358,7 +361,8 @@
       "source_root": "Tests/RepoPromptDomainRuntimeTests",
       "allowed_dependencies": [
         "RepoPromptAIContracts",
-        "RepoPromptDomainRuntime"
+        "RepoPromptDomainRuntime",
+        "RepoPromptPlatform"
       ]
     },
     "RepoPromptFoundation": {
@@ -469,6 +473,7 @@
       "allowed_dependencies": [
         "RepoPromptDomainRuntime",
         "RepoPromptMCPCore",
+        "RepoPromptPlatform",
         "RepoPromptShared",
         "RepoPromptTestSandboxPreflight",
         "RepoPromptTestSupport",
@@ -683,16 +688,19 @@
     "RepoPromptFileSystemTests": {
       "source_root": "Tests/RepoPromptFileSystemTests",
       "allowed_dependencies": [
-        "RepoPromptFileSystem"
+        "RepoPromptFileSystem",
+        "RepoPromptPlatform"
       ]
     },
     "RepoPromptVCSTests": {
       "source_root": "Tests/RepoPromptVCSTests",
       "allowed_dependencies": [
+        "RepoPromptC",
         "RepoPromptVCS",
         "RepoPromptDomainRuntime",
         "RepoPromptFileSystem",
         "RepoPromptSettingsCore",
+        "RepoPromptPlatform",
         "RepoPromptShared",
         "RepoPromptTestSupport",
         "RepoPromptWorkspaceCore"
@@ -749,6 +757,7 @@
         "RepoPromptFileSystem",
         "RepoPromptFoundation",
         "RepoPromptPersistence",
+        "RepoPromptPlatform",
         "RepoPromptTestSupport",
         "RepoPromptVCS",
         "RepoPromptWorkspaceCore"
@@ -771,6 +780,7 @@
       "allowed_dependencies": [
         "RepoPromptMCPServer",
         "RepoPromptDomainRuntime",
+        "RepoPromptPlatform",
         "RepoPromptShared",
         "RepoPromptInstrumentation"
       ]
@@ -788,7 +798,7 @@
     },
     "RepoPromptDesignSystem": {
       "source_root": "Sources/RepoPromptDesignSystem",
-      "allowed_dependencies": ["RepoPromptC", "RepoPromptInstrumentation", "RepoPromptSettingsCore"],
+      "allowed_dependencies": ["RepoPromptC", "RepoPromptInstrumentation", "RepoPromptPlatform", "RepoPromptSettingsCore"],
       "test_target": "RepoPromptDesignSystemTests",
       "app_free_tests": true
     },
@@ -813,6 +823,7 @@
     "RepoPromptMCPToolOutput": {
       "source_root": "Sources/RepoPromptMCPToolOutput",
       "allowed_dependencies": [
+        "RepoPromptPlatform",
         "RepoPromptACPProviders",
         "RepoPromptAgentRuntime",
         "RepoPromptAIContracts",

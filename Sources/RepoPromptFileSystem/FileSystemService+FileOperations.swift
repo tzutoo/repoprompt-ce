@@ -748,9 +748,39 @@ extension FileSystemService {
     }
 
     private nonisolated static func moveURLToTrashOffActor(_ url: URL) throws -> URL? {
-        var resultingItemURL: NSURL?
-        try FileManager.default.trashItem(at: url, resultingItemURL: &resultingItemURL)
-        return resultingItemURL as URL?
+        try FileManager.default.moveItemToTrash(at: url)
+    }
+
+    /// Exclusive rename that refuses to overwrite the destination.
+    /// Returns 0 on success, otherwise the failure's errno-style code.
+    private nonisolated static func exclusiveRenamePOSIX(from: String, to: String) -> Int32 {
+        #if canImport(Darwin)
+            let result = renamex_np(from, to, UInt32(RENAME_EXCL))
+            return result == 0 ? 0 : errno
+        #elseif os(Linux)
+            // link(2) fails with EEXIST when the destination exists, which
+            // gives exclusive-rename semantics with plain POSIX calls.
+            guard link(from, to) == 0 else { return errno }
+            guard unlink(from) == 0 else {
+                let code = errno
+                unlink(to)
+                return code
+            }
+            return 0
+        #else
+            // Windows: FileManager.moveItem refuses to overwrite.
+            do {
+                try FileManager.default.moveItem(
+                    at: URL(fileURLWithPath: from),
+                    to: URL(fileURLWithPath: to)
+                )
+                return 0
+            } catch let error as NSError {
+                return error.code == NSFileWriteFileExistsError ? EEXIST : EINVAL
+            } catch {
+                return EINVAL
+            }
+        #endif
     }
 
     package func editFile(atRelativePath relativePath: String, newContent: String) async throws {
@@ -1014,11 +1044,7 @@ extension FileSystemService {
             }
             renameError = simulatedError
         } else {
-            let renameResult = renamex_np(
-                temporaryURL.path,
-                url.path,
-                UInt32(RENAME_EXCL)
-            )
+            let renameResult = exclusiveRenamePOSIX(from: temporaryURL.path, to: url.path)
             if renameResult == 0 {
                 temporaryExists = false
                 return
@@ -1159,7 +1185,7 @@ extension FileSystemService {
                 guard var base = ptr.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
                 var remaining = data.count
                 while remaining > 0 {
-                    let n = Darwin.write(fd, base, remaining)
+                    let n = write(fd, base, remaining)
                     if n < 0 {
                         writeError = errno
                         break

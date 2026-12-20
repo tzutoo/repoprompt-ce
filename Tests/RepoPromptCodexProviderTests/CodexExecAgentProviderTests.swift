@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptAIContracts
 @testable import RepoPromptCodexProvider
@@ -321,14 +325,14 @@ final class CodexExecAgentProviderTests: XCTestCase {
 
     private func releaseFixtureFIFO(_ fifo: URL) {
         // Failure/teardown cleanup must not block opening a FIFO whose child has already exited.
-        let descriptor = Darwin.open(fifo.path, O_RDWR | O_NONBLOCK)
+        let descriptor = open(fifo.path, O_RDWR | O_NONBLOCK)
         guard descriptor >= 0 else {
             XCTFail("Could not open owned fixture FIFO for cleanup")
             return
         }
-        defer { Darwin.close(descriptor) }
+        defer { close(descriptor) }
         var newline: UInt8 = 10
-        XCTAssertEqual(Darwin.write(descriptor, &newline, 1), 1)
+        XCTAssertEqual(write(descriptor, &newline, 1), 1)
     }
 
     private func temporaryDirectory() throws -> URL {

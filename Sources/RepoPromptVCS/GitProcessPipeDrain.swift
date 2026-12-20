@@ -1,4 +1,6 @@
+#if canImport(Darwin)
 import Darwin
+#endif
 import Foundation
 
 package enum GitProcessCaptureError: Error, Equatable {
@@ -60,7 +62,7 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
 
     deinit {
         if let ownedDescriptor {
-            _ = Darwin.close(ownedDescriptor)
+            _ = close(ownedDescriptor)
         }
     }
 
@@ -68,10 +70,32 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
     /// closes the original descriptor, once dispatch has stopped monitoring it.
     static func monitor(_ handle: FileHandle, read: @escaping @Sendable () -> Bool) -> DispatchSourceRead {
         let source = DispatchSource.makeReadSource(fileDescriptor: handle.fileDescriptor, queue: .global(qos: .userInitiated))
-        source.setEventHandler { [weak source] in
-            if read() { source?.cancel() }
-        }
-        source.setCancelHandler { try? handle.close() }
+        #if canImport(Darwin)
+            source.setEventHandler { [weak source] in
+                if read() { source?.cancel() }
+            }
+            source.setCancelHandler { try? handle.close() }
+        #else
+            // DispatchSourceRead is a value type off Darwin, so the handler
+            // cannot capture it weakly. A box holds the source and the
+            // cancel handler clears it to break the retain cycle.
+            final class ReadSourceBox: @unchecked Sendable {
+                var source: DispatchSourceRead?
+            }
+            let box = ReadSourceBox()
+            box.source = source
+            source.setEventHandler { [box] in
+                if read() {
+                    let current = box.source
+                    box.source = nil
+                    current?.cancel()
+                }
+            }
+            source.setCancelHandler { [box] in
+                box.source = nil
+                try? handle.close()
+            }
+        #endif
         source.resume()
         return source
     }
@@ -92,12 +116,12 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
         let statusFlags = fcntl(duplicateDescriptor, F_GETFL)
         guard statusFlags >= 0 else {
             let failureErrno = errno
-            _ = Darwin.close(duplicateDescriptor)
+            _ = close(duplicateDescriptor)
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(failureErrno))
         }
         guard fcntl(duplicateDescriptor, F_SETFL, statusFlags | O_NONBLOCK) >= 0 else {
             let failureErrno = errno
-            _ = Darwin.close(duplicateDescriptor)
+            _ = close(duplicateDescriptor)
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(failureErrno))
         }
 
@@ -124,17 +148,40 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
     package func consumeAvailableData() -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard !isFinished, let ownedDescriptor else { return true }
+        return consumeOnceLocked() == .finished
+    }
+
+    /// Drains every currently available chunk, stopping at EAGAIN or EOF.
+    /// Linux read sources are edge-triggered, so one event must consume all
+    /// pending data or the EOF transition is never delivered again.
+    /// Returns true only when terminal.
+    @discardableResult
+    package func drainAvailableData() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        var result = consumeOnceLocked()
+        while result == .progress {
+            result = consumeOnceLocked()
+        }
+        return result == .finished
+    }
+
+    private enum ConsumeOnceResult {
+        case progress, unavailable, finished
+    }
+
+    private func consumeOnceLocked() -> ConsumeOnceResult {
+        guard !isFinished, let ownedDescriptor else { return .finished }
 
         switch Self.readChunk(from: ownedDescriptor) {
         case let .data(data):
             yieldLocked(data)
-            return false
+            return .progress
         case .unavailable:
-            return false
+            return .unavailable
         case .terminal:
             finishLocked()
-            return true
+            return .finished
         }
     }
 
@@ -193,7 +240,7 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
         isFinished = true
         if let ownedDescriptor {
             self.ownedDescriptor = nil
-            _ = Darwin.close(ownedDescriptor)
+            _ = close(ownedDescriptor)
         }
         continuation.finish()
     }
@@ -220,7 +267,7 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
         var buffer = [UInt8](repeating: 0, count: readBufferSize)
         while true {
             let count = buffer.withUnsafeMutableBytes { bytes in
-                Darwin.read(descriptor, bytes.baseAddress, bytes.count)
+                read(descriptor, bytes.baseAddress, bytes.count)
             }
             if count > 0 {
                 return .data(Data(buffer.prefix(Int(count))))

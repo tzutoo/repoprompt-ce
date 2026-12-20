@@ -152,7 +152,7 @@ package extension FileSystemService {
         else {
             throw FileSystemSeedReplayError.recoveryRequired
         }
-        guard fseventStreamRef == nil else {
+        guard !watcherIsActive else {
             throw FileSystemSeedReplayError.watcherAlreadyActive
         }
         guard seedInitializationState == nil else {
@@ -210,7 +210,7 @@ package extension FileSystemService {
             seedInitializationState = nil
             throw FileSystemSeedReplayError.watcherNotActive
         } catch {
-            if fseventStreamRef != nil {
+            if watcherIsActive {
                 stopFSEventStream()
             } else {
                 watcherIngressMailbox.stopAcceptingAndDiscardPending()
@@ -356,7 +356,7 @@ package extension FileSystemService {
               state.initializationID == initializationID,
               state.watcherIngressGeneration == watcherIngressGeneration,
               state.phase == .readyForPublication,
-              fseventStreamRef != nil,
+              watcherIsActive,
               let deliveryGeneration = state.deliveryGeneration,
               fseventDeliveryBarrier.currentGeneration == deliveryGeneration,
               !fseventRecoveryRequired,
@@ -387,7 +387,7 @@ package extension FileSystemService {
               state.watcherIngressGeneration == proof.watcherIngressGeneration,
               state.phase == .activatedForPublication(proof),
               watcherIngressGeneration == proof.watcherIngressGeneration,
-              fseventStreamRef != nil,
+              watcherIsActive,
               let deliveryGeneration = state.deliveryGeneration,
               proof.deliveryGeneration == deliveryGeneration,
               fseventDeliveryBarrier.currentGeneration == deliveryGeneration,
@@ -681,7 +681,7 @@ package extension FileSystemService {
         else {
             throw FileSystemSeedReplayError.recoveryRequired
         }
-        guard fseventStreamRef != nil else {
+        guard watcherIsActive else {
             throw FileSystemSeedReplayError.watcherNotActive
         }
         if let cut, state.phase != .replaying(cut) {

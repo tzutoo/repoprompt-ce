@@ -1,8 +1,11 @@
 import Foundation
 import RepoPromptDomainRuntime
-import UniformTypeIdentifiers
+#if canImport(UniformTypeIdentifiers)
+    import UniformTypeIdentifiers
+#endif
 import XCTest
 
+#if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
 final class AgentAttachmentDropClassifierTests: XCTestCase {
     func testFileURLsAreAcceptedWithoutAnExtensionAllowlistOrHoverRead() {
         for identifier in [UTType.pdf.identifier, UTType.swiftSource.identifier, UTType.data.identifier] {
@@ -24,6 +27,7 @@ final class AgentAttachmentDropClassifierTests: XCTestCase {
         }
     }
 }
+#endif
 
 final class AgentAttachmentDropTrackerTests: XCTestCase {
     func testDropRoutesToTabCapturedAtDragStart() {

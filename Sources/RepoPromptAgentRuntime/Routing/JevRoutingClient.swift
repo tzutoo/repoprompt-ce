@@ -1,8 +1,11 @@
 import Foundation
+import RepoPromptPlatform
 #if canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
+#if canImport(os)
 import os
+#endif
 import RepoPromptFoundation
 
 package protocol JevHTTPTransport: Sendable {

@@ -1,4 +1,8 @@
-import Combine
+#if canImport(Combine)
+    import Combine
+#else
+    import RepoPromptPlatform
+#endif
 import Foundation
 import RepoPromptAgentRuntime
 import RepoPromptDomainRuntime
@@ -9,8 +13,11 @@ import XCTest
 /// Every input asserted here gates observed status or send-readiness. If one stops firing, a
 /// overseen session can look idle to a cross-window observer while it is still committing a terminal
 /// turn, draining a steering queue, mid-submission, rebinding, or not yet hydrated.
+#if canImport(Darwin)
 @MainActor
+#endif
 final class AgentSessionLinkObservationSignalTests: XCTestCase {
+    @MainActor
     private func makeSession() -> (AgentTabSession, () -> Int, AnyCancellable) {
         let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
         let counter = Counter()
@@ -22,6 +29,7 @@ final class AgentSessionLinkObservationSignalTests: XCTestCase {
         var value = 0
     }
 
+    @MainActor
     private func makeSubmitAttempt(for session: AgentTabSession) -> AgentComposerSubmitAttempt {
         AgentComposerSubmitAttempt(
             id: UUID(),
@@ -47,6 +55,7 @@ final class AgentSessionLinkObservationSignalTests: XCTestCase {
     // MARK: - Non-replaying contract
 
     func testSignalDoesNotReplayToNewSubscribers() {
+        MainActor.assumeIsolated {
         let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
         XCTAssertTrue(session.runLifecycle.beginTerminalCommit())
 
@@ -59,9 +68,11 @@ final class AgentSessionLinkObservationSignalTests: XCTestCase {
 
         session.runLifecycle.completeTerminalCommit()
         XCTAssertEqual(received, 1)
+        }
     }
 
     func testAcceptedTurnClearsWaitingOnAndPublishesExactlyOnce() throws {
+        try MainActor.assumeIsolated {
         let (session, count, cancellable) = makeSession()
         defer { cancellable.cancel() }
         session.oversight.waitingOn = try XCTUnwrap(DomainAgentSessionWaitingOn(
@@ -75,6 +86,7 @@ final class AgentSessionLinkObservationSignalTests: XCTestCase {
 
         session.clearAgentSessionLinkWaitingOnAfterAcceptedTurn()
         XCTAssertEqual(count(), 1)
+        }
     }
 
     // MARK: - Readiness inputs
@@ -82,6 +94,7 @@ final class AgentSessionLinkObservationSignalTests: XCTestCase {
     /// The terminal-commit phase is owned by `AgentRunAttemptLifecycle`, so this drives the phase
     /// through that owner rather than writing the (now read-only) `TabSession` projection.
     func testTerminalCommitTransitionsWake() {
+        MainActor.assumeIsolated {
         let (session, count, cancellable) = makeSession()
         defer { cancellable.cancel() }
         XCTAssertTrue(session.runLifecycle.beginTerminalCommit())
@@ -93,11 +106,13 @@ final class AgentSessionLinkObservationSignalTests: XCTestCase {
         session.runLifecycle.completeTerminalCommit()
         XCTAssertFalse(session.terminalCommitInProgress)
         XCTAssertEqual(count(), 2)
+        }
     }
 
     /// An aborted commit is the other way the phase clears, and it must wake observers too:
     /// an overseen session that aborts settlement is no longer committing.
     func testAbortedTerminalCommitWakes() {
+        MainActor.assumeIsolated {
         let (session, count, cancellable) = makeSession()
         defer { cancellable.cancel() }
         XCTAssertTrue(session.runLifecycle.beginTerminalCommit())
@@ -105,9 +120,11 @@ final class AgentSessionLinkObservationSignalTests: XCTestCase {
         session.runLifecycle.abortTerminalCommit()
         XCTAssertFalse(session.terminalCommitInProgress)
         XCTAssertEqual(count(), 2)
+        }
     }
 
     func testFollowUpAndInstructionQueuesWake() {
+        MainActor.assumeIsolated {
         let (session, count, cancellable) = makeSession()
         defer { cancellable.cancel() }
         session.mcpFollowUpRunPending = true
@@ -116,9 +133,11 @@ final class AgentSessionLinkObservationSignalTests: XCTestCase {
         XCTAssertEqual(count(), 2)
         session.pendingInstructions.removeAll()
         XCTAssertEqual(count(), 3)
+        }
     }
 
     func testClaudeSteeringQueueWakes() {
+        MainActor.assumeIsolated {
         let (session, count, cancellable) = makeSession()
         defer { cancellable.cancel() }
         session.pendingClaudeSteeringInstructions.append(
@@ -137,9 +156,11 @@ final class AgentSessionLinkObservationSignalTests: XCTestCase {
         XCTAssertEqual(count(), 1)
         session.pendingClaudeSteeringInstructions.removeAll()
         XCTAssertEqual(count(), 2)
+        }
     }
 
     func testComposerSubmissionInFlightTransitionsWake() {
+        MainActor.assumeIsolated {
         let (session, count, cancellable) = makeSession()
         defer { cancellable.cancel() }
         let attempt = makeSubmitAttempt(for: session)
@@ -154,9 +175,11 @@ final class AgentSessionLinkObservationSignalTests: XCTestCase {
         session.activeComposerSubmitAttempt = nil
         XCTAssertFalse(session.isComposerSubmissionInFlight)
         XCTAssertEqual(count(), 2)
+        }
     }
 
     func testBindingTransitionAndHydrationWake() throws {
+        try MainActor.assumeIsolated {
         let (session, count, cancellable) = makeSession()
         defer { cancellable.cancel() }
         session.hasLoadedPersistedState = true
@@ -191,5 +214,6 @@ final class AgentSessionLinkObservationSignalTests: XCTestCase {
         XCTAssertEqual(count(), 5)
         session.recordRestorationAuthoritative(.persistedPayloadApplied)
         XCTAssertEqual(count(), 5, "An unchanged restoration proof must not publish another wake")
+        }
     }
 }

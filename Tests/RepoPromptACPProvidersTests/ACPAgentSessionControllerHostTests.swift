@@ -1,6 +1,13 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import os
+import RepoPromptPlatform
+#if canImport(os)
+    import os
+#endif
 @testable import RepoPromptACPProviders
 import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
@@ -89,12 +96,16 @@ final class ACPAgentSessionControllerHostTests: XCTestCase {
         }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testAntigravityBootstrapRefusesYoloRevokedDuringEnvironmentResolution() async throws {
         try await assertAntigravityDoesNotSpawnAfterLaunchSuspension(shutdown: false)
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testAntigravityBootstrapCannotSpawnAfterShutdownDuringEnvironmentResolution() async throws {
         try await assertAntigravityDoesNotSpawnAfterLaunchSuspension(shutdown: true)
     }
@@ -1211,7 +1222,7 @@ final class ACPAgentSessionControllerHostTests: XCTestCase {
             let installed = await controller.process
             let process = try XCTUnwrap(installed)
             let descriptors = try [XCTUnwrap(process.stdin), process.stdout, process.stderr].map { handle in
-                var info = Darwin.stat()
+                var info = stat()
                 XCTAssertEqual(fstat(handle.fileDescriptor, &info), 0)
                 return (fd: handle.fileDescriptor, inode: info.st_ino)
             }
@@ -1231,7 +1242,7 @@ final class ACPAgentSessionControllerHostTests: XCTestCase {
             func remaining() -> Int {
                 // The numeric fd can already have been reused by another test.
                 descriptors.count(where: { endpoint in
-                    var info = Darwin.stat()
+                    var info = stat()
                     return fstat(endpoint.fd, &info) == 0 && info.st_ino == endpoint.inode
                 })
             }

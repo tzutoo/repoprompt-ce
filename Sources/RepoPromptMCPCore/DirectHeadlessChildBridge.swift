@@ -94,9 +94,9 @@ package enum DirectHeadlessChildBridge {
                     case .upstream:
                         // EOF from the nested client's stdin only closes the request half. Keep the
                         // response pump alive until the private endpoint reaches its terminal boundary.
-                        PlatformPOSIX.shutdown(fd, SHUT_WR)
+                        PlatformPOSIX.shutdown(fd, Int32(SHUT_WR))
                     case .downstream:
-                        PlatformPOSIX.shutdown(fd, SHUT_RDWR)
+                        PlatformPOSIX.shutdown(fd, Int32(SHUT_RDWR))
                         group.cancelAll()
                         return
                     }

@@ -10,6 +10,41 @@ import RepoPromptShared
 
 import Foundation
 
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
+
+/// Atomic-write stand-in: `Data.WritingOptions.atomicWrite` is Darwin-only.
+private func writeDataAtomically(_ data: Data, to url: URL) throws {
+    #if canImport(Darwin)
+        try writeDataAtomically(data, to: url)
+    #else
+        let directory = url.deletingLastPathComponent()
+        let temporaryURL = directory.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
+        try data.write(to: temporaryURL, options: [.withoutOverwriting])
+        let handle = try FileHandle(forUpdating: temporaryURL)
+        do {
+            try handle.synchronize()
+            try handle.close()
+        } catch {
+            try? handle.close()
+            try? FileManager.default.removeItem(at: temporaryURL)
+            throw error
+        }
+        guard rename(temporaryURL.path, url.path) == 0 else {
+            let code = errno
+            try? FileManager.default.removeItem(at: temporaryURL)
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
+        if let directoryHandle = try? FileHandle(forReadingFrom: directory) {
+            try? directoryHandle.synchronize()
+            try? directoryHandle.close()
+        }
+    #endif
+}
+
 package struct StoredPromptRecord: Identifiable, Codable, Equatable {
     package let id: UUID
     package var title: String
@@ -158,7 +193,7 @@ package class PromptStorage {
         try AppProfileLocations.current.validateMetadataFile(fileURL)
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let data = try JSONEncoder().encode(prompts)
-        try data.write(to: fileURL, options: .atomicWrite)
+        try writeDataAtomically(data, to: fileURL)
     }
 }
 
@@ -171,7 +206,7 @@ package extension PromptStorage {
         let data = try JSONEncoder().encode(exports)
 
         // Use atomic write
-        try data.write(to: url, options: .atomicWrite)
+        try writeDataAtomically(data, to: url)
     }
 
     /// <summary>

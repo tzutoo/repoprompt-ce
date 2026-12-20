@@ -1,5 +1,6 @@
 import Foundation
 import RepoPromptC
+import RepoPromptPlatform
 import RepoPromptDomainRuntime
 import RepoPromptFileSystem
 import RepoPromptRegexCore

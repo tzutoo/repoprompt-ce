@@ -4,7 +4,9 @@
     import Glibc
 #endif
 import Foundation
+#if canImport(os)
 import os
+#endif
 import RepoPromptFoundation
 import RepoPromptPlatform
 

@@ -2,6 +2,11 @@
 import RepoPromptDomainRuntime
 import XCTest
 
+// The fake harness drives @MainActor state synchronously (defer/closure
+// mutations); it has no faithful nonisolated form yet, so these tests
+// only run on Darwin.
+#if canImport(Darwin)
+
 @MainActor
 final class AgentSelfCompactTerminalSchedulerTests: XCTestCase {
     @MainActor private final class BindGate {
@@ -484,3 +489,4 @@ final class AgentSelfCompactTerminalSchedulerTests: XCTestCase {
         XCTAssertLessThanOrEqual(teardown.polls, 50)
     }
 }
+#endif

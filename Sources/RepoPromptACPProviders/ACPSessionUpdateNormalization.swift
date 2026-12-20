@@ -10,10 +10,14 @@ package enum ACPRuntimeEventParsing {
             guard let count = Int(string.trimmingCharacters(in: .whitespacesAndNewlines)), count >= 0 else { return nil }
             return count
         }
-        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        guard let number = value as? NSNumber, !PlatformJSON.isBoolean(number) else { return nil }
         // NSNumber can clamp a floating 2^63 to Int.max during bridging. Keep
         // integer and high-precision decimal counters out of Double entirely.
-        let floating = !(number is NSDecimalNumber) && CFNumberIsFloatType(number as CFNumber)
+        #if canImport(Darwin)
+            let floating = !(number is NSDecimalNumber) && CFNumberIsFloatType(number as CFNumber)
+        #else
+            let floating = !(number is NSDecimalNumber) && ["f", "d"].contains(String(cString: number.objCType))
+        #endif
         let count = floating ? Int(exactly: number.doubleValue) : Int(number.stringValue)
         guard let count, count >= 0 else { return nil }
         return count

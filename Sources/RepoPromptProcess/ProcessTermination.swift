@@ -5,7 +5,10 @@
 #endif
 import Dispatch
 import Foundation
+import RepoPromptPlatform
+#if canImport(os)
 import os
+#endif
 import RepoPromptC
 
 /// Detailed child termination outcome preserving the exited-vs-signaled

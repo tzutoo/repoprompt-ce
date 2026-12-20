@@ -173,8 +173,7 @@ public enum RepoPromptDaemonRunner {
             if let data = try? JSONSerialization.data(withJSONObject: announcement, options: [.sortedKeys]),
                let line = String(data: data, encoding: .utf8)
             {
-                fputs(line + "\n", stderr)
-                fflush(stderr)
+                FileHandle.standardError.write(Data((line + "\n").utf8))
             }
         }
 

@@ -1,5 +1,8 @@
-import Combine
+#if canImport(Combine)
+    import Combine
+#endif
 import Foundation
+import RepoPromptPlatform
 import RepoPromptDomainRuntime
 
 package extension AgentTabSession {

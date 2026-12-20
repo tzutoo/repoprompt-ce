@@ -1,12 +1,18 @@
 import Foundation
+import RepoPromptPlatform
 import Observation
-import os
+#if canImport(os)
+    import os
+#endif
 @testable import RepoPromptSettingsCore
 import XCTest
 
+#if canImport(Darwin)
 @MainActor
+#endif
 final class SettingsCoreContractTests: XCTestCase {
     func testChatModesAndDocumentBytesRemainPinned() throws {
+        try MainActor.assumeIsolated {
         let workspaceID = try XCTUnwrap(UUID(uuidString: "00000000-0000-0000-0000-000000000001"))
         let document = GlobalSettingsDocument(
             updatedAt: Date(timeIntervalSince1970: 0),
@@ -35,9 +41,11 @@ final class SettingsCoreContractTests: XCTestCase {
             XCTAssertEqual(try encoder.encode(mode), Data(literal.utf8))
             XCTAssertEqual(try decoder.decode(SettingsPlanActMode.self, from: Data(literal.utf8)), mode)
         }
+        }
     }
 
     func testOracleGuidanceAndAutoEffortServiceUseSeparateSchemaFences() throws {
+        try MainActor.assumeIsolated {
         let document = GlobalSettingsDocument(scalarPreferences: GlobalScalarPreferences(
             modelSelection: .init(oracleReconciliationGuidance: "Keep guidance"),
             agentMode: .init(autoEffortBackendRawValue: "openai-decisions")
@@ -56,9 +64,11 @@ final class SettingsCoreContractTests: XCTestCase {
             ),
             .unsupportedFutureSchema(onDiskVersion: 12, supportedVersion: 11)
         )
+        }
     }
 
     func testComputerUseOptInIsAdditiveAndRoundTripsBothValues() throws {
+        try MainActor.assumeIsolated {
         let decoder = JSONDecoder()
         let oldSettings = try decoder.decode(GlobalScalarPreferences.AgentModeSettings.self, from: Data("{}".utf8))
         XCTAssertNil(oldSettings.codexComputerUseEnabled)
@@ -70,9 +80,11 @@ final class SettingsCoreContractTests: XCTestCase {
             let decoded = try decoder.decode(GlobalSettingsDocument.self, from: bytes)
             XCTAssertEqual(decoded.scalarPreferences?.agentMode?.codexComputerUseEnabled, enabled)
         }
+        }
     }
 
     func testIgnoreFacetPreservesEmptyOverrideAndReflectsDeferredWrites() throws {
+        try MainActor.assumeIsolated {
         try withStore { store, fileStore in
             let reader: any GlobalIgnoreSettingsProviding = store
             let original = reader.globalIgnoreSettingsSnapshot()
@@ -96,9 +108,11 @@ final class SettingsCoreContractTests: XCTestCase {
             XCTAssertEqual(fileStore.document.scalarPreferences?.fileSystem?.globalIgnoreDefaults, "")
             XCTAssertEqual(fileStore.saveAttempts, 1)
         }
+        }
     }
 
     func testNotificationEventsRemainSynchronousAcrossDeferredAndFailedSaves() throws {
+        try MainActor.assumeIsolated {
         try withStore { store, fileStore in
             var observed: [(GlobalSettingsEvent, Bool?, Int, GlobalSettingsPersistenceBlockReason?)] = []
             store.eventHandler = { event, source in
@@ -127,9 +141,11 @@ final class SettingsCoreContractTests: XCTestCase {
             XCTAssertEqual(observed[1].3, .saveFailed)
             XCTAssertNil(fileStore.document.scalarPreferences?.notifications)
         }
+        }
     }
 
     func testProcessEventAdapterAppliesToNonSharedStoresAndInstanceOverrideWins() throws {
+        try MainActor.assumeIsolated {
         let previous = GlobalSettingsStore.applicationEventHandler
         defer { GlobalSettingsStore.applicationEventHandler = previous }
         var processEvents: [GlobalSettingsEvent] = []
@@ -144,9 +160,11 @@ final class SettingsCoreContractTests: XCTestCase {
             XCTAssertEqual(processEvents, [.notificationPreferencesChanged])
             XCTAssertEqual(instanceEvents, [.notificationPreferencesChanged])
         }
+        }
     }
 
     func testTimestampPreferenceStartsWithThePersistedValue() throws {
+        try MainActor.assumeIsolated {
         try withStore { store, fileStore in
             var ui = GlobalScalarPreferences.UISettings()
             ui.showDatesInMessageTimestamps = true
@@ -155,9 +173,11 @@ final class SettingsCoreContractTests: XCTestCase {
             XCTAssertTrue(loaded.showDatesInMessageTimestamps())
             XCTAssertEqual(fileStore.saveAttempts, 0)
         }
+        }
     }
 
     func testTimestampPreferenceTracksOnlyEffectiveChangesIncludingDiskReloads() throws {
+        try MainActor.assumeIsolated {
         try withStore { store, fileStore in
             let changes = OSAllocatedUnfairLock(initialState: 0)
             @MainActor
@@ -185,9 +205,11 @@ final class SettingsCoreContractTests: XCTestCase {
             XCTAssertEqual(changes.withLock { $0 }, 2)
             XCTAssertEqual(fileStore.saveAttempts, 0)
         }
+        }
     }
 
     func testObservedScalarPreferencesStartWithPersistedValues() throws {
+        try MainActor.assumeIsolated {
         try withStore { store, fileStore in
             var ui = GlobalScalarPreferences.UISettings()
             ui.fileMentionPickerStyle = "compact"
@@ -204,9 +226,11 @@ final class SettingsCoreContractTests: XCTestCase {
             XCTAssertTrue(loaded.autoWorkflowEnabled())
             XCTAssertEqual(fileStore.saveAttempts, 0)
         }
+        }
     }
 
     func testObservedScalarPreferencesTrackTargetedFieldsWithoutCrossInvalidation() throws {
+        try MainActor.assumeIsolated {
         try withStore { store, fileStore in
             /// Observation stops after the first change. Arm all four separately before each edit.
             @MainActor
@@ -265,9 +289,11 @@ final class SettingsCoreContractTests: XCTestCase {
             expectChanges([]) { _ = store.reloadFromDisk() }
             XCTAssertEqual(fileStore.saveAttempts, 0)
         }
+        }
     }
 
     func testDiskFontScaleReloadUsesHostNormalizationWithoutSaving() throws {
+        try MainActor.assumeIsolated {
         try withStore { store, fileStore in
             var ui = GlobalScalarPreferences.UISettings()
             ui.fontScaleBodySize = 123
@@ -281,8 +307,10 @@ final class SettingsCoreContractTests: XCTestCase {
             XCTAssertEqual(fileStore.saveAttempts, 0)
             XCTAssertEqual(fileStore.document.scalarPreferences?.ui?.fontScaleBodySize, 123)
         }
+        }
     }
 
+    @MainActor
     private func withStore(_ body: (GlobalSettingsStore, ContractFileStore) throws -> Void) throws {
         let suite = "SettingsCoreContractTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -311,18 +339,22 @@ private final class ContractFileStore: GlobalSettingsFileStoring {
         set { documentLock.withLock { $0 = newValue } }
     }
 
+    @MainActor
     func readSnapshot() throws -> GlobalSettingsDocument? {
         document
     }
 
+    @MainActor
     func load() throws -> GlobalSettingsDocument {
         document
     }
 
+    @MainActor
     func loadOrCreateDefault() -> GlobalSettingsDocument {
         document
     }
 
+    @MainActor
     func save(_ document: GlobalSettingsDocument) throws {
         saveAttempts += 1
         if failWrites {
@@ -332,6 +364,7 @@ private final class ContractFileStore: GlobalSettingsFileStoring {
         self.document = document
     }
 
+    @MainActor
     func saveStartupMigrationPreservingUnknownFields(
         _ document: GlobalSettingsDocument,
         includeModelSelectionRepair _: Bool
@@ -339,14 +372,17 @@ private final class ContractFileStore: GlobalSettingsFileStoring {
         try save(document)
     }
 
+    @MainActor
     func retryStartupMigrationPreservingUnknownFields(_ document: GlobalSettingsDocument) throws {
         try save(document)
     }
 
+    @MainActor
     func performUserInitiatedRecovery(replacementDocument _: GlobalSettingsDocument) -> Bool {
         false
     }
 
+    @MainActor
     func performUserInitiatedCompatibleImport() -> Bool {
         false
     }

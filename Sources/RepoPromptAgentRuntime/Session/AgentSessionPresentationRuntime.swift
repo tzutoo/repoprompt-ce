@@ -1,5 +1,8 @@
-import Combine
+#if canImport(Combine)
+    import Combine
+#endif
 import Foundation
+import RepoPromptPlatform
 import RepoPromptDomainRuntime
 
 /// In-memory projection scope; no persisted or reflected type identity is changed.

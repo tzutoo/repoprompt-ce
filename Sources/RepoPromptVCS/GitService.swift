@@ -1,9 +1,20 @@
-import CryptoKit
+#if canImport(CryptoKit)
+    import CryptoKit
+#else
+    import Crypto
+#endif
+#if canImport(Darwin)
 import Darwin
+#endif
 import Foundation
+#if canImport(OSLog)
+#if canImport(OSLog)
 import OSLog
+#endif
+#endif
 import RepoPromptDomainRuntime
 import RepoPromptFileSystem
+import RepoPromptPlatform
 import RepoPromptProcess
 import RepoPromptShared
 
@@ -72,7 +83,7 @@ package actor GitService {
     package static let gitCheckAttrOutputByteLimit = 4 * 1024 * 1024
     package static let gitBlobSizeOutputByteLimit = 64
     package static let gitBlobDiagnosticOutputByteLimit = 64 * 1024
-    package static let worktreeListLogger = Logger(subsystem: "com.repoprompt.git", category: "worktree-list")
+    package static let worktreeListLogger = PlatformLogger(subsystem: "com.repoprompt.git", category: "worktree-list")
     /// Root/search startup snapshots and receipts are process-local. A process-local salt
     /// provides one path-free repository namespace shared by all GitService instances while
     /// intentionally making restart/receipt loss fall back to the full crawler.
@@ -279,7 +290,7 @@ package actor GitService {
         package var drainCreationFailureForTesting: (any Error)?
         package var trackedCheckoutCloneSyscallForTesting: GitWorktreeFileCloner.CloneSyscall?
     #endif
-    package static let worktreeCloneLogger = Logger(subsystem: "com.repoprompt.git", category: "worktree-clone")
+    package static let worktreeCloneLogger = PlatformLogger(subsystem: "com.repoprompt.git", category: "worktree-clone")
 
     /// Spawns one git child. Injectable for deterministic launch-failure and
     /// launch-blocking tests; production always uses `ProcessLauncher`.
@@ -659,7 +670,7 @@ package actor GitService {
             ).withEligibilityMilliseconds(eligibilityMilliseconds)
         }
         Self.worktreeCloneLogger.debug(
-            "worktree checkout strategy=\(checkoutReport.strategy.rawValue, privacy: .public) ineligible=\(checkoutReport.ineligibilityReason ?? "-", privacy: .public) files=\(checkoutReport.clonedFileCount, privacy: .public) links=\(checkoutReport.symbolicLinkCount, privacy: .public) bytes=\(checkoutReport.clonedByteCount, privacy: .public) fallback=\(checkoutReport.fallbackReason ?? "-", privacy: .private)"
+            "worktree checkout strategy=\(checkoutReport.strategy.rawValue) ineligible=\(checkoutReport.ineligibilityReason ?? "-") files=\(checkoutReport.clonedFileCount) links=\(checkoutReport.symbolicLinkCount) bytes=\(checkoutReport.clonedByteCount) fallback=\(checkoutReport.fallbackReason ?? "-")"
         )
         let mutationFinishedUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
 

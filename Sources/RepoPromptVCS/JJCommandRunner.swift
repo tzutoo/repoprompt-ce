@@ -252,8 +252,8 @@ public actor JJCommandRunner {
             throw error
         }
 
-        let outSource = GitProcessPipeDrain.monitor(process.stdout) { stdout.drain.consumeAvailableData() }
-        let errSource = GitProcessPipeDrain.monitor(process.stderr) { stderr.drain.consumeAvailableData() }
+        let outSource = GitProcessPipeDrain.monitor(process.stdout) { stdout.drain.drainAvailableData() }
+        let errSource = GitProcessPipeDrain.monitor(process.stderr) { stderr.drain.drainAvailableData() }
         let input = process.stdin.map { ProcessInputWriter(fileHandle: $0, data: stdin) }
         async let output = stdout.stream.reduce(into: Data()) { $0.append($1) }
         async let diagnostic = stderr.stream.reduce(into: Data()) { $0.append($1) }

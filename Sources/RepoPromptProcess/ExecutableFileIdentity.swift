@@ -149,7 +149,11 @@ package struct ExecutableFileIdentity: Equatable {
             let entryErrno = errno
             return entryResult == -1 && entryErrno == EINVAL
         #else
-            return true
+            // No extended-ACL API off-Darwin. Stay fail-closed for anything
+            // that is not a real directory; POSIX ACL xattrs are not consulted.
+            var info = stat()
+            guard lstat(directoryPath, &info) == 0 else { return false }
+            return info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR)
         #endif
     }
 

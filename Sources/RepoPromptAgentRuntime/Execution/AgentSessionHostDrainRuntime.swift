@@ -1,5 +1,8 @@
-import Combine
+#if canImport(Combine)
+    import Combine
+#endif
 import Foundation
+import RepoPromptPlatform
 import RepoPromptDomainRuntime
 
 /// A retained join/recovery obligation over the existing scope, not a run or writer store.

@@ -1,5 +1,8 @@
 import Foundation
+import RepoPromptPlatform
+#if canImport(os)
 import os
+#endif
 
 package enum CodexTurnKind: String, Equatable {
     case user

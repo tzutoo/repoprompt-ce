@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 #if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
     import ImageIO
     import UniformTypeIdentifiers
@@ -422,7 +427,7 @@ package struct AgentSessionAttachmentStore {
         guard !name.isEmpty, !name.hasPrefix("."), url.deletingLastPathComponent().path == temporaryRoot.path,
               url.standardizedFileURL.path == temporaryRoot.appendingPathComponent(name).standardizedFileURL.path,
               safeIntakeRoot(temporaryRoot),
-              (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+              !isSymbolicLink(url),
               let copy = try? AgentAttachmentStore().admit(sourceURL: url),
               file.byteCount == 0 || file.byteCount == copy.byteCount,
               FileManager.default.isReadableFile(atPath: path) else { return nil }
@@ -497,8 +502,9 @@ package struct AgentSessionAttachmentStore {
     }
 
     private static func queuedNames(at marker: URL) throws -> Set<String> {
-        let metadata = try marker.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-        guard metadata.isRegularFile == true, metadata.isSymbolicLink == false else {
+        // corelibs leaves .isSymbolicLinkKey nil; lstat mode bits decide on every platform.
+        var info = stat()
+        guard lstat(marker.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
             throw CocoaError(.fileReadUnknown)
         }
         return try JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: marker))
@@ -558,8 +564,11 @@ package struct AgentSessionAttachmentStore {
                 queued.formUnion(names)
             }
             for entry in entries {
+                // corelibs reports dotfiles as not hidden; the leading dot is
+                // the portable hidden marker (queue markers rely on it).
                 guard !queued.contains(entry.lastPathComponent),
-                      (try? entry.resourceValues(forKeys: [.isHiddenKey]).isHidden) == false else { continue }
+                      !entry.lastPathComponent.hasPrefix("."),
+                      (try? entry.resourceValues(forKeys: [.isHiddenKey]).isHidden) != true else { continue }
                 let path = temporaryRoot.appendingPathComponent(entry.lastPathComponent).path
                 guard !protected.contains(path) else { continue }
                 let values = try? entry.resourceValues(forKeys: Set(fileKeys))
@@ -582,7 +591,12 @@ package struct AgentSessionAttachmentStore {
 
     /// A per-session link cannot delegate one session's image authority to another folder.
     private func isSymbolicLink(_ url: URL) -> Bool {
-        (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
+        Self.isSymbolicLink(url)
+    }
+
+    private static func isSymbolicLink(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0 && info.st_mode & S_IFMT == S_IFLNK
     }
 
     private func isRegularFile(_ candidate: URL, directlyIn folder: URL) -> Bool {

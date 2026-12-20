@@ -1,6 +1,13 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import os
+import RepoPromptPlatform
+#if canImport(os)
+    import os
+#endif
 import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
 import RepoPromptClaudeProvider
@@ -146,7 +153,7 @@ final class ClaudeNativeTurnCorrelationTests: XCTestCase {
         let config = root.appendingPathComponent("mcp.json")
         let endpoints = OSAllocatedUnfairLock(initialState: [Int32: ino_t]())
         let host = OwnerHost(launchLease: .init(url: config), onValidatedReader: { fd in
-            var info = Darwin.stat()
+            var info = stat()
             XCTAssertEqual(fstat(fd, &info), 0)
             let inode = info.st_ino
             endpoints.withLock { $0[fd] = inode }
@@ -183,7 +190,7 @@ final class ClaudeNativeTurnCorrelationTests: XCTestCase {
             XCTAssertEqual(descriptors.count, 2)
             func remaining() -> Int {
                 descriptors.count(where: { fd, inode in
-                    var info = Darwin.stat()
+                    var info = stat()
                     return fstat(fd, &info) == 0 && info.st_ino == inode
                 })
             }
@@ -765,7 +772,7 @@ final class ClaudeNativeTurnCorrelationTests: XCTestCase {
         let flags = fcntl(fd, F_GETFL)
         XCTAssertNotEqual(flags & O_NONBLOCK, 0)
         let buffer = Data(repeating: 0x61, count: 4096)
-        while buffer.withUnsafeBytes({ Darwin.write(fd, $0.baseAddress, $0.count) }) > 0 {}
+        while buffer.withUnsafeBytes({ write(fd, $0.baseAddress, $0.count) }) > 0 {}
         XCTAssertEqual(errno, EAGAIN)
         XCTAssertNotEqual(fcntl(fd, F_SETFL, flags & ~O_NONBLOCK), -1)
         let finished = expectation(description: "Retirement does not wait for a child to drain stdin")

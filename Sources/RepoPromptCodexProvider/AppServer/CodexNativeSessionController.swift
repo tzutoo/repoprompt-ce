@@ -1,8 +1,13 @@
 import Foundation
+#if canImport(OSLog)
+#if canImport(OSLog)
 import OSLog
+#endif
+#endif
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
+import RepoPromptPlatform
 
 package final class CodexNativeSessionController {
     struct InboundStreamTaskRecord {
@@ -24,7 +29,7 @@ package final class CodexNativeSessionController {
         }
     #endif
 
-    static let logger = Logger(
+    static let logger = PlatformLogger(
         subsystem: "com.repoprompt.agents",
         category: "CodexNativeSessionController"
     )
@@ -537,7 +542,7 @@ package final class CodexNativeSessionController {
         retiringHookTrustGeneration = generation
         hookTrustSettlementStateLock.unlock()
         recordRetiredHookTrustGeneration(generation)
-        Self.logger.error("Codex hook-trust mutation unsettled; retiring transport generation=\(generation, privacy: .public)")
+        Self.logger.error("Codex hook-trust mutation unsettled; retiring transport generation=\(generation)")
         #if DEBUG
             perfRecorder.event(
                 "provider.codex.hookTrust.transportRetiring",
@@ -574,7 +579,7 @@ package final class CodexNativeSessionController {
         retiringHookTrustGeneration = nil
         hookTrustSettlementStateLock.unlock()
         guard let generation else { return }
-        Self.logger.notice("Codex hook-trust settlement recovery finished; generation=\(generation, privacy: .public) succeeded=\(succeeded, privacy: .public)")
+        Self.logger.notice("Codex hook-trust settlement recovery finished; generation=\(generation) succeeded=\(succeeded)")
         #if DEBUG
             perfRecorder.event(
                 "provider.codex.hookTrust.settlementRecoveryFinished",

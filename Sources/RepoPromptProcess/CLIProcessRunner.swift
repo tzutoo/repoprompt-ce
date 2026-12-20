@@ -4,7 +4,10 @@
     import Glibc
 #endif
 import Foundation
+import RepoPromptPlatform
+#if canImport(os)
 import os
+#endif
 import RepoPromptFoundation
 
 /// Separate diagnostic logger for deadlock debugging (independent of config.enableDebugLogging)

@@ -1,14 +1,27 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptPlatform
 import MCP
-import os
+#if canImport(os)
+    import os
+#endif
 @testable import RepoPromptMCPCore
 import XCTest
+
+#if canImport(Darwin)
+    private let socketStreamType: Int32 = SOCK_STREAM
+#else
+    private let socketStreamType: Int32 = Int32(SOCK_STREAM.rawValue)
+#endif
 
 final class InteractiveMCPInitializeTimeoutTests: XCTestCase {
     func testInitializationTimeoutDisconnectsAdoptedSocketAndUnblocksConnect() async throws {
         let pair = try makeSocketPair()
-        defer { Darwin.close(pair[1]) }
+        defer { close(pair[1]) }
         let transport = try BootstrapSocketMCPTransport(connectedFD: pair[0])
         try await transport.connect()
         let client = Client(name: "rpce-cli-timeout-test", version: "1.0")
@@ -58,7 +71,7 @@ final class InteractiveMCPInitializeTimeoutTests: XCTestCase {
 
     private func makeSocketPair() throws -> [Int32] {
         var descriptors: [Int32] = [-1, -1]
-        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else {
+        guard socketpair(AF_UNIX, socketStreamType, 0, &descriptors) == 0 else {
             throw POSIXError(.init(rawValue: errno) ?? .EIO)
         }
         return descriptors
@@ -71,7 +84,7 @@ final class InteractiveMCPInitializeTimeoutTests: XCTestCase {
             var descriptorPoll = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
             let remaining = Int32(deadline.timeIntervalSinceNow * 1000)
             guard poll(&descriptorPoll, 1, max(1, remaining)) > 0 else { continue }
-            let bytesRead = Darwin.read(descriptor, &buffer, buffer.count)
+            let bytesRead = read(descriptor, &buffer, buffer.count)
             if bytesRead == 0 { return }
             if bytesRead < 0, errno == EAGAIN || errno == EINTR { continue }
             guard bytesRead > 0 else {

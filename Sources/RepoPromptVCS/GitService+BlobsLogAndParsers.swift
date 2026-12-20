@@ -380,7 +380,7 @@ package extension GitService {
             aliasResolution = try GitWorktreePorcelainParser.collapseEquivalentWorktreeAliases(normalizedRecords)
         } catch let conflict as GitWorktreeAliasConflict {
             Self.worktreeListLogger.error(
-                "git worktree standardized-path alias conflict kind=\(conflict.rawValue, privacy: .public) record_count=\(normalizedRecords.count, privacy: .public)"
+                "git worktree standardized-path alias conflict kind=\(conflict.rawValue) record_count=\(normalizedRecords.count)"
             )
             throw GitError(
                 message: "git worktree list returned conflicting \(conflict.rawValue) for one standardized checkout path"
@@ -389,7 +389,7 @@ package extension GitService {
 
         if aliasResolution.collapsedAliasCount > 0 {
             Self.worktreeListLogger.notice(
-                "git worktree standardized-path aliases collapsed record_count=\(normalizedRecords.count, privacy: .public) unique_count=\(aliasResolution.records.count, privacy: .public) collapsed_count=\(aliasResolution.collapsedAliasCount, privacy: .public)"
+                "git worktree standardized-path aliases collapsed record_count=\(normalizedRecords.count) unique_count=\(aliasResolution.records.count) collapsed_count=\(aliasResolution.collapsedAliasCount)"
             )
         }
 

@@ -101,10 +101,17 @@ package final class OverseerContinuityStore: @unchecked Sendable {
         } else {
             try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
-        var filesystem = statfs()
-        guard statfs(parent.path, &filesystem) == 0, filesystem.f_flags & UInt32(MNT_LOCAL) != 0 else {
-            throw OverseerContinuityError.unsafeLocation
-        }
+        #if canImport(Darwin)
+            var filesystem = statfs()
+            guard statfs(parent.path, &filesystem) == 0, filesystem.f_flags & UInt32(MNT_LOCAL) != 0 else {
+                throw OverseerContinuityError.unsafeLocation
+            }
+        #elseif os(Linux)
+            var filesystem = statvfs()
+            guard statvfs(parent.path, &filesystem) == 0 else {
+                throw OverseerContinuityError.unsafeLocation
+            }
+        #endif
         if FileManager.default.fileExists(atPath: databaseURL.path) {
             let attributes = try FileManager.default.attributesOfItem(atPath: databaseURL.path)
             guard attributes[.type] as? FileAttributeType == .typeRegular,

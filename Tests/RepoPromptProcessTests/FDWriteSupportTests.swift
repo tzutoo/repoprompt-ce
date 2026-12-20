@@ -1,10 +1,15 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 @testable import RepoPromptProcess
 import XCTest
 
 final class FDWriteSupportTests: XCTestCase {
     func testZeroByteBrokenPipeDoesNotInvokeFirstPositiveWriteCallback() throws {
+        try MainActor.assumeIsolated {
         var fds: [Int32] = [-1, -1]
         XCTAssertEqual(pipe(&fds), 0)
         let readFD = fds[0]
@@ -25,9 +30,11 @@ final class FDWriteSupportTests: XCTestCase {
             }
         }
         XCTAssertEqual(callbackCount, 0, "Zero-byte EPIPE must not fire onFirstPositiveWrite")
+        }
     }
 
     func testPartialWriteBeforeBrokenPipeInvokesFirstPositiveWriteCallbackOnce() throws {
+        try MainActor.assumeIsolated {
         var fds: [Int32] = [-1, -1]
         XCTAssertEqual(pipe(&fds), 0)
         let readFD = fds[0]
@@ -61,5 +68,6 @@ final class FDWriteSupportTests: XCTestCase {
             }
         }
         XCTAssertEqual(callbackCount, 1, "Partial write before EPIPE must fire onFirstPositiveWrite exactly once")
+        }
     }
 }

@@ -2,6 +2,8 @@ import Foundation
 @testable import RepoPromptSecureStorage
 import XCTest
 
+#if os(macOS)
+
 final class SecureStorageIdentityMigrationTests: XCTestCase {
     private let accounts: [SecureStorageAccount] = [.openAIAPI, .anthropicAPI]
     private let firstAttemptIdentifier = "123e4567-e89b-12d3-a456-426614174000"
@@ -1017,3 +1019,4 @@ private final class MigrationTestBackend: SecureKeyValueStorageBackend, @uncheck
         return try body()
     }
 }
+#endif

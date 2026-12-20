@@ -2,18 +2,23 @@ import Foundation
 @testable import RepoPromptSettingsCore
 import XCTest
 
+#if canImport(Darwin)
 @MainActor
+#endif
 final class OptionalToolbarSettingsTests: XCTestCase {
     func testFreshProfileBothCreationPathsHideAllButtons() throws {
+        try MainActor.assumeIsolated {
         try withFile { url in
             let document = GlobalSettingsFileStore(fileURL: url).loadOrCreateDefault()
             assertFresh(document)
             try FileManager.default.removeItem(at: url)
             try assertFresh(GlobalSettingsFileStore(fileURL: url).load())
         }
+        }
     }
 
     func testRetryOfFailedFirstSavePersistsHiddenDefaults() throws {
+        try MainActor.assumeIsolated {
         try withFile { url in
             var writes = 0
             let fileStore = GlobalSettingsFileStore(fileURL: url, atomicWriter: { bytes, destination in
@@ -34,9 +39,11 @@ final class OptionalToolbarSettingsTests: XCTestCase {
             XCTAssertNil(reopened.persistenceBlockReason)
             XCTAssertTrue(reopened.shownOptionalToolbarButtons.isEmpty)
         }
+        }
     }
 
     func testLegacyPartialAndIndependentChangesPersistWithoutNoOpWrite() throws {
+        try MainActor.assumeIsolated {
         try withFile { url in
             var writeCount = 0
             let fileStore = GlobalSettingsFileStore(fileURL: url, atomicWriter: { data, destination in
@@ -60,9 +67,11 @@ final class OptionalToolbarSettingsTests: XCTestCase {
             let reopened = GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url))
             XCTAssertEqual(reopened.shownOptionalToolbarButtons, Set(OptionalToolbarButton.allCases).subtracting([.interview]))
         }
+        }
     }
 
     func testCorruptProfileDoesNotPersistFreshDefaults() throws {
+        try MainActor.assumeIsolated {
         try withFile { url in
             let bytes = Data("invalid settings fixture".utf8)
             try bytes.write(to: url)
@@ -72,9 +81,11 @@ final class OptionalToolbarSettingsTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: url), bytes)
             XCTAssertNotNil(store.persistenceBlockReason)
         }
+        }
     }
 
     func testIncompatibleProfileAndCompatibleImportRetainLegacyFallbacks() throws {
+        try MainActor.assumeIsolated {
         try withFile { url in
             var document = GlobalSettingsDocument()
             document.schemaLineage = "foreign.fixture"
@@ -92,9 +103,11 @@ final class OptionalToolbarSettingsTests: XCTestCase {
             XCTAssertEqual(reopened.shownOptionalToolbarButtons, legacy)
             XCTAssertNil(reopened.scalarPreferences.ui?.showCodeMapButtons)
         }
+        }
     }
 
     func testCodeMapVisibilityLeavesFunctionalPreferencesIntact() throws {
+        try MainActor.assumeIsolated {
         try withFile { url in
             let store = GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url))
             let workspaceID = UUID()
@@ -111,23 +124,28 @@ final class OptionalToolbarSettingsTests: XCTestCase {
             XCTAssertTrue(store.codeMapsGloballyDisabled)
             XCTAssertEqual(store.copySettings(for: workspaceID).codeMapUsage, .complete)
         }
+        }
     }
 
     func testVisibilityPredicatePreservesEligibilityAndActiveControlsExceptCodeMaps() {
+        MainActor.assumeIsolated {
         for button in OptionalToolbarButton.allCases {
             XCTAssertTrue(button.isVisible(in: [button]))
             XCTAssertFalse(button.isVisible(in: []))
             XCTAssertFalse(button.isVisible(in: [button], eligible: false, activeOrBusy: true))
             XCTAssertEqual(button.isVisible(in: [], activeOrBusy: true), button != .codeMaps)
         }
+        }
     }
 
+    @MainActor
     private func assertFresh(_ document: GlobalSettingsDocument, file: StaticString = #filePath, line: UInt = #line) {
         for button in OptionalToolbarButton.allCases {
             XCTAssertEqual(document.scalarPreferences?.ui?[keyPath: button.preference], false, file: file, line: line)
         }
     }
 
+    @MainActor
     private func withFile(_ body: (URL) throws -> Void) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

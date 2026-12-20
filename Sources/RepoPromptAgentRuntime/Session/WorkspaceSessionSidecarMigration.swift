@@ -1,5 +1,8 @@
 import Foundation
+import RepoPromptPlatform
+#if canImport(os)
 import os
+#endif
 
 package enum WorkspaceFileWrite {
     /// Publishes a complete new file without replacing a destination that appeared concurrently.

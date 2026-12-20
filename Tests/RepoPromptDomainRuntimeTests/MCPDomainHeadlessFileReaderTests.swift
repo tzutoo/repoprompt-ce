@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptDomainRuntime
 import XCTest
@@ -381,6 +385,7 @@ final class MCPDomainHeadlessFileReaderTests: XCTestCase {
     }
 
     func testUnavailablePrivateDirectoryWarnsAndUsesInProcessBound() async throws {
+        try XCTSkipIf(geteuid() == 0, "Root ignores mode-000 directories")
         let fixture = try Fixture()
         defer { fixture.remove() }
         try Data("content".utf8).write(to: fixture.file)
@@ -471,7 +476,11 @@ final class MCPDomainHeadlessFileReaderTests: XCTestCase {
                 }
                 guard status > 0 else { break }
                 var byte: UInt8 = 0
-                let count = Darwin.read(fd, &byte, 1)
+                #if canImport(Darwin)
+                    let count = Darwin.read(fd, &byte, 1)
+                #else
+                    let count = Glibc.read(fd, &byte, 1)
+                #endif
                 if count < 0, errno == EINTR {
                     continue
                 }

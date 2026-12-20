@@ -1,5 +1,10 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 @testable import RepoPromptDomainRuntime
+import RepoPromptC
 import RepoPromptTestSupport
 @testable import RepoPromptVCS
 import XCTest
@@ -95,6 +100,11 @@ final class GitWorktreeTrackedCheckoutCloneTests: XCTestCase {
     // MARK: - Materializer safety
 
     func testCopySymbolicLinkAcceptsEmptyTarget() throws {
+        #if !os(macOS)
+            // Empty-target symlinks are a Darwin allowance; the Linux VFS
+            // rejects symlink("") with ENOENT before any copy logic runs.
+            throw XCTSkip("Empty-target symlinks cannot be created on this platform")
+        #endif
         let source = fixture.sandbox.appendingPathComponent("empty-link-source", isDirectory: true)
         let destination = fixture.sandbox.appendingPathComponent("empty-link-destination", isDirectory: true)
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
@@ -419,7 +429,7 @@ final class GitWorktreeTrackedCheckoutCloneTests: XCTestCase {
             guard try volumeSupportsCloning(source) else { throw XCTSkip("Requires an APFS temporary volume.") }
             let git = GitService()
             await git.setTrackedCheckoutCloneSyscallForTesting { sourceDescriptor, directory, name, flags in
-                guard fclonefileat(sourceDescriptor, directory, name, flags) == 0 else { return errno }
+                guard name.withCString({ rpce_clone_file_fd_at(sourceDescriptor, directory, $0, flags) }) == 0 else { return errno }
                 if name == "value.txt" {
                     let descriptor = openat(directory, name, O_WRONLY | O_TRUNC | O_NOFOLLOW)
                     if descriptor >= 0 {
@@ -469,7 +479,7 @@ final class GitWorktreeTrackedCheckoutCloneTests: XCTestCase {
                     symlink(source.path, canonicalDestination)
                     try? "attacker edit\n".write(to: readme, atomically: false, encoding: .utf8)
                 }
-                return fclonefileat(sourceDescriptor, directory, name, flags) == 0 ? 0 : errno
+                return name.withCString { rpce_clone_file_fd_at(sourceDescriptor, directory, $0, flags) } == 0 ? 0 : errno
             }
 
             do {
@@ -658,7 +668,12 @@ final class GitWorktreeTrackedCheckoutCloneTests: XCTestCase {
     }
 
     private func volumeSupportsCloning(_ url: URL) throws -> Bool {
-        try url.resourceValues(forKeys: [.volumeSupportsFileCloningKey]).volumeSupportsFileCloning == true
+        #if canImport(Darwin)
+            return try url.resourceValues(forKeys: [.volumeSupportsFileCloningKey]).volumeSupportsFileCloning == true
+        #else
+            // APFS clonefile probing is macOS-only; clone tests skip elsewhere.
+            return false
+        #endif
     }
 
     private func worktreeCount(_ source: URL) throws -> Int {

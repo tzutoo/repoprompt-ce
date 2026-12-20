@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 @testable import RepoPromptACPProviders
 import RepoPromptAIContracts
@@ -142,7 +146,7 @@ final class CursorACPResolverOwnerTests: XCTestCase {
         let reader = DispatchSource.makeReadSource(fileDescriptor: enteredDescriptor, queue: .global())
         reader.setEventHandler {
             var byte: UInt8 = 0
-            if Darwin.read(enteredDescriptor, &byte, 1) == 1 {
+            if read(enteredDescriptor, &byte, 1) == 1 {
                 entered.fulfill()
             }
         }
@@ -180,7 +184,7 @@ final class CursorACPResolverOwnerTests: XCTestCase {
         await fulfillment(of: [entered], timeout: 30)
         supportTask.cancel()
         var releaseByte: UInt8 = 10
-        XCTAssertEqual(Darwin.write(releaseDescriptor, &releaseByte, 1), 1)
+        XCTAssertEqual(write(releaseDescriptor, &releaseByte, 1), 1)
         do {
             _ = try await supportTask.value
             XCTFail("Expected cancellation after shell discovery")

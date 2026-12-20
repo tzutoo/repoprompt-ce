@@ -1,3 +1,8 @@
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptPlatform
 
@@ -627,7 +632,7 @@ package enum OracleDebugRetention {
             let directory = source.root.appendingPathComponent("groups")
             guard source.exists(directory) else { return [] }
             var result: [Candidate] = []
-            for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            for url in try source.directoryContents(at: directory, includingPropertiesForKeys: nil)
                 .filter({ $0.pathExtension == "json" }).sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
             {
                 try checkCancellation()
@@ -652,7 +657,7 @@ package enum OracleDebugRetention {
             let directory = release.root.appendingPathComponent("groups")
             var knownIDs = Set<OracleGroupID>()
             if release.exists(directory) {
-                for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                for url in try release.directoryContents(at: directory, includingPropertiesForKeys: nil)
                     .filter({ $0.pathExtension == "json" })
                 {
                     try checkCancellation()
@@ -738,7 +743,7 @@ package enum OracleDebugRetention {
         func copyOpaque(_ source: OracleStorageFiles, retain: Bool) throws {
             func visit(_ directory: URL, prefix: String = "") throws {
                 guard FileManager.default.fileExists(atPath: directory.path) else { return }
-                for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey]) {
+                for url in try source.directoryContents(at: directory, includingPropertiesForKeys: [.isDirectoryKey]) {
                     try checkCancellation()
                     let relative = prefix + url.lastPathComponent
                     if relative == "index.json" || relative == "locks" || relative == "claims" { continue }
@@ -883,6 +888,17 @@ private struct OracleStorageFiles: @unchecked Sendable {
         FileManager.default.fileExists(atPath: url.path)
     }
 
+    /// Directory listing that fails closed when the path exists but is not a
+    /// directory. The URL-based FileManager API silently returns [] for a
+    /// regular file on Linux, which would read as an empty store.
+    func directoryContents(at directory: URL, includingPropertiesForKeys keys: [URLResourceKey]?) throws -> [URL] {
+        var info = stat()
+        if lstat(directory.path, &info) == 0, info.st_mode & mode_t(S_IFMT) != mode_t(S_IFDIR) {
+            throw CocoaError(.fileReadUnknown)
+        }
+        return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)
+    }
+
     func groupURL(_ id: OracleGroupID) -> URL {
         groupsDirectory.appendingPathComponent("\(id.rawValue.uuidString).json")
     }
@@ -921,7 +937,7 @@ private struct OracleStorageFiles: @unchecked Sendable {
 
     func recoverTransactions() throws {
         guard exists(transactionsDirectory) else { return }
-        let urls = try FileManager.default.contentsOfDirectory(
+        let urls = try directoryContents(
             at: transactionsDirectory,
             includingPropertiesForKeys: nil
         ).filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
@@ -985,7 +1001,7 @@ private struct OracleStorageFiles: @unchecked Sendable {
 
     func loadAndValidateAllGroups() throws -> [OracleGroupDocument] {
         let urls: [URL] = if exists(groupsDirectory) {
-            try FileManager.default.contentsOfDirectory(
+            try directoryContents(
                 at: groupsDirectory,
                 includingPropertiesForKeys: nil
             ).filter { $0.pathExtension == "json" }
@@ -1061,7 +1077,7 @@ private struct OracleStorageFiles: @unchecked Sendable {
 
     func hasGroupFiles() throws -> Bool {
         guard exists(groupsDirectory) else { return false }
-        return try FileManager.default.contentsOfDirectory(
+        return try directoryContents(
             at: groupsDirectory,
             includingPropertiesForKeys: nil
         ).contains { $0.pathExtension == "json" }

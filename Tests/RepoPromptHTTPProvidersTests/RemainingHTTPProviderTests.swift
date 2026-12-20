@@ -1,4 +1,8 @@
 import Foundation
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
@@ -232,7 +236,9 @@ final class RemainingHTTPPDFEncodingTests: XCTestCase {
     }
 }
 
+#if canImport(Darwin)
 @MainActor
+#endif
 final class RemainingHTTPKeepaliveTests: XCTestCase {
     func testCustomOpenAIReportsKeepaliveBytesAsTransportActivity() async throws {
         let configuration = URLSessionConfiguration.ephemeral
@@ -729,6 +735,8 @@ final class RemainingHTTPExecutionTests: XCTestCase {
         XCTAssertEqual(host.calls.count(where: { $0 == "validate" }), 2)
     }
 
+    // URLProtocol-based wire fixture: URLSession stubbing is unavailable on Linux.
+    #if !os(Linux)
     func testAnthropicActualSDKKeepsNonstreamTemperatureAbsentAndStreamTerminalUsage() async throws {
         let host = RemainingHTTPTestHost()
         host.name = "claude-sonnet-4"
@@ -757,6 +765,7 @@ final class RemainingHTTPExecutionTests: XCTestCase {
         XCTAssertNil(bodies.first?["temperature"])
         XCTAssertEqual(bodies.last?["temperature"] as? Double, 0.4)
     }
+    #endif
 
     func testCustomErrorBridgeKeepsExistingDomainAndCaseOrdinals() throws {
         let errors: [CustomOpenAIProviderError] = [

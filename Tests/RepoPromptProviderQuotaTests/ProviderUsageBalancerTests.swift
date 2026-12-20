@@ -2,29 +2,36 @@ import Foundation
 @testable import RepoPromptProviderQuota
 import XCTest
 
+#if canImport(Darwin)
 @MainActor
+#endif
 final class ProviderUsageBalancerTests: XCTestCase {
     private let instant = Date(timeIntervalSince1970: 2_000_000_000)
 
+    @MainActor
     private func option(_ provider: String, peer: String? = "strong", fast: Bool = false) -> ProviderUsageModelOption {
         .init(provider: provider, peerClass: peer, modelAliases: [provider], isPaidFast: fast)
     }
 
+    @MainActor
     private func snapshot(_ used: Double, age: TimeInterval = 0) throws -> ProviderQuotaSnapshot {
         let reset = ISO8601DateFormatter().string(from: instant.addingTimeInterval(18000))
         return try ClaudeAccountUsageMapper.snapshot(data: Data("{\"five_hour\":{\"utilization\":\(used),\"resets_at\":\"\(reset)\"}}".utf8), account: .init(lineage: .anthropicFirstParty, opaqueAccountID: nil, credentialProfileID: "test"), observedAt: instant.addingTimeInterval(-age))
     }
 
+    @MainActor
     private func weeklySnapshot(_ used: Double, resetIn: TimeInterval) throws -> ProviderQuotaSnapshot {
         let reset = ISO8601DateFormatter().string(from: instant.addingTimeInterval(resetIn))
         return try ClaudeAccountUsageMapper.snapshot(data: Data("{\"seven_day\":{\"utilization\":\(used),\"resets_at\":\"\(reset)\"}}".utf8), account: .init(lineage: .anthropicFirstParty, opaqueAccountID: nil, credentialProfileID: "test"), observedAt: instant)
     }
 
+    @MainActor
     private func choose(_ balancer: ProviderUsageBalancer, _ selected: ProviderUsageModelOption, _ options: [ProviderUsageModelOption], strategy: ProviderUsageBalancePolicy.Strategy = .evenPace) -> ProviderUsageModelOption {
         balancer.preferredPeerIndex(selected: selected, options: options, strategy: strategy, now: instant).map { options[$0] } ?? selected
     }
 
     func testOnlyChangedSnapshotsReportAnEffectiveMutation() throws {
+        try MainActor.assumeIsolated {
         let balancer = ProviderUsageBalancer()
         XCTAssertFalse(balancer.update(nil, provider: "claude"))
         XCTAssertFalse(balancer.clear())
@@ -37,9 +44,11 @@ final class ProviderUsageBalancerTests: XCTestCase {
         XCTAssertFalse(balancer.clear())
         XCTAssertTrue(balancer.update(value, provider: "claude"))
         XCTAssertTrue(balancer.clear())
+        }
     }
 
     func testNearLimitMovesToPeerDeterministicallyForEveryStrategy() throws {
+        try MainActor.assumeIsolated {
         let balancer = ProviderUsageBalancer()
         var activities = 0
         balancer.onRoutingActivity = { activities += 1 }
@@ -54,9 +63,11 @@ final class ProviderUsageBalancerTests: XCTestCase {
         XCTAssertEqual(activities, 6, "Repeated identical inputs remain deterministic, not alternating admissions")
         balancer.clear()
         XCTAssertEqual(choose(balancer, claude, [claude, codex]), claude, "Cleared readings are unknown and attract no work")
+        }
     }
 
     func testRouterStartingOnCodexMovesToClaudeWhoseWeeklyAllowanceExpiresFirst() throws {
+        try MainActor.assumeIsolated {
         let balancer = ProviderUsageBalancer()
         let claude = option("claude"), codex = option("codex")
         try balancer.update(weeklySnapshot(32, resetIn: 37 * 3600), provider: claude.provider)
@@ -65,9 +76,11 @@ final class ProviderUsageBalancerTests: XCTestCase {
         XCTAssertEqual(choose(balancer, codex, [codex, claude], strategy: .expiringQuota), claude)
         XCTAssertEqual(choose(balancer, codex, [codex, claude], strategy: .nearLimits), codex)
         XCTAssertEqual(choose(balancer, claude, [claude, codex], strategy: .evenPace), claude)
+        }
     }
 
     func testCriticalUsageOverrideOffersOnlyTheDominantProvidersUsableModels() throws {
+        try MainActor.assumeIsolated {
         let balancer = ProviderUsageBalancer()
         let codexStrong = option("codex"), claudeStrong = option("claude"), claudeLight = option("claude", peer: "light")
         let options = [codexStrong, claudeStrong, option("codex", fast: true), claudeLight, option("claude", peer: nil)]
@@ -107,9 +120,11 @@ final class ProviderUsageBalancerTests: XCTestCase {
         balancer.update(nil, provider: "claude")
         XCTAssertNil(balancer.usageOverride(options: options, now: instant), "Unknown usage is never critical")
         XCTAssertNil(balancer.usageOverride(options: [claudeStrong, claudeLight], now: instant), "One provider has nothing to override")
+        }
     }
 
     func testUsageOverrideExcludesModelLimitedOptionsAndFailsOpenWhenNoneRemain() throws {
+        try MainActor.assumeIsolated {
         let balancer = ProviderUsageBalancer()
         let claude = option("claude"), codex = option("codex")
         let base = try weeklySnapshot(32, resetIn: 37 * 3600), id = ProviderQuotaBucketID(rawValue: "model-limit")
@@ -118,9 +133,11 @@ final class ProviderUsageBalancerTests: XCTestCase {
         balancer.update(.init(accountKey: base.accountKey, buckets: base.buckets + [bucket], facets: .empty, source: base.source, coverage: .accountWide, observedAt: instant), provider: claude.provider)
         try balancer.update(weeklySnapshot(6, resetIn: 143 * 3600), provider: codex.provider)
         XCTAssertNil(balancer.usageOverride(options: [codex, claude], now: instant))
+        }
     }
 
     func testUnknownAndStaleDoNotAttractWorkButKnownExhaustionCanUseUnknownPeer() throws {
+        try MainActor.assumeIsolated {
         let balancer = ProviderUsageBalancer()
         let claude = option("claude"), codex = option("codex")
         for used in [10.0, 95.0] {
@@ -133,9 +150,11 @@ final class ProviderUsageBalancerTests: XCTestCase {
         XCTAssertEqual(choose(balancer, claude, [claude, codex]), claude)
         try balancer.update(snapshot(100), provider: claude.provider)
         XCTAssertEqual(choose(balancer, claude, [claude, codex]), codex)
+        }
     }
 
     func testPeerClassesSingletonsPaidFastAndModelLimitsAreRespected() throws {
+        try MainActor.assumeIsolated {
         let balancer = ProviderUsageBalancer()
         var activities = 0
         balancer.onRoutingActivity = { activities += 1 }
@@ -151,5 +170,6 @@ final class ProviderUsageBalancerTests: XCTestCase {
         let bucket = ProviderQuotaBucket(bucketID: id, displayLabel: nil, nativeModelAlias: "codex", scope: .nativeModelAlias("codex"), reachedType: nil, isReached: nil, planType: nil, credits: nil, spendControl: nil, windows: [window])
         balancer.update(.init(accountKey: base.accountKey, buckets: base.buckets + [bucket], facets: .empty, source: base.source, coverage: .accountWide, observedAt: instant), provider: codex.provider)
         XCTAssertEqual(choose(balancer, claude, [claude, codex]), claude)
+        }
     }
 }

@@ -21,10 +21,14 @@ final class RepoPromptDaemonCoreTests: XCTestCase {
         let observedPeerPIDs = PlatformLockedState<[Int32]>(initialState: [])
 
         try server.start { stream in
-            if let pid = stream.peerCredentials.pid {
-                observedPeerPIDs.withLock { $0.append(pid) }
-            }
+            // The duplicate-bind exclusivity probe below connects and closes
+            // without sending; only record peers that actually speak.
+            var recordedPeer = false
             while let chunk = try? await stream.readChunk(maxBytes: 4096), !chunk.isEmpty {
+                if !recordedPeer, let pid = stream.peerCredentials.pid {
+                    recordedPeer = true
+                    observedPeerPIDs.withLock { $0.append(pid) }
+                }
                 try? await stream.writeAll(chunk)
             }
             stream.shutdownAndClose()

@@ -3,8 +3,11 @@ import Foundation
 import XCTest
 
 final class GlobalSettingsSchemaRecoveryTests: XCTestCase {
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testDefaultSettingsStoreInUnitTestsUsesAnIsolatedDirectory() {
+        MainActor.assumeIsolated {
         XCTAssertTrue(SettingsProcessEnvironment.isUnitTestProcess)
         let url = GlobalSettingsFileStore.defaultFileURL()
         let liveURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -14,9 +17,11 @@ final class GlobalSettingsSchemaRecoveryTests: XCTestCase {
         let store = GlobalSettingsStore()
         XCTAssertNil(store.persistenceBlockReason)
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        }
     }
 
     func testRedundantV4HealsAndPreservesUnknownFieldsAcrossSavesAndRestart() throws {
+        try MainActor.assumeIsolated {
         try withSettings { url in
             let original = try fixture()
             try original.write(to: url)
@@ -45,9 +50,11 @@ final class GlobalSettingsSchemaRecoveryTests: XCTestCase {
             XCTAssertNil(defaults["discoverAgentRaw"])
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().appendingPathComponent("Backups").path).count, 1)
         }
+        }
     }
 
     func testSupportedV5LoadsWithoutRepairAndPreservesContextBuilderAndUnknownFields() throws {
+        try MainActor.assumeIsolated {
         try withSettings { url in
             var object = try root(fixture(version: 5))
             object["scalarPreferences"] = ["contextBuilder": ["contextTokenBudget": 4321, "unknownBehavior": "keep"]]
@@ -66,9 +73,11 @@ final class GlobalSettingsSchemaRecoveryTests: XCTestCase {
             XCTAssertEqual(saved["scalarPreferences"] as? NSDictionary, object["scalarPreferences"] as? NSDictionary)
             XCTAssertEqual(saved["unknownRoot"] as? NSDictionary, object["unknownRoot"] as? NSDictionary)
         }
+        }
     }
 
     func testGenuineFutureForeignAndMalformedDocumentsAreNeverDowngraded() throws {
+        try MainActor.assumeIsolated {
         for variant in ["secondary", "nullSecondary", "roster", "foreign", "future", "malformed", "invalidProfiles"] {
             try withSettings { url in
                 var object = try root(fixture())
@@ -91,9 +100,11 @@ final class GlobalSettingsSchemaRecoveryTests: XCTestCase {
                 XCTAssertEqual(try Data(contentsOf: url), original, variant)
             }
         }
+        }
     }
 
     func testRecoveryFailureNeverOverwritesOriginalOrConcurrentReplacement() throws {
+        try MainActor.assumeIsolated {
         enum Failure: Error { case injected }
         for phase in ["backup", "backupVerification", "replacement", "concurrentChange"] {
             try withSettings { url in
@@ -118,9 +129,11 @@ final class GlobalSettingsSchemaRecoveryTests: XCTestCase {
                 XCTAssertEqual(try Data(contentsOf: url), phase == "concurrentChange" ? concurrent : original)
             }
         }
+        }
     }
 
     func testChangedExternalFieldsRequireReloadBeforePreservingUnknownFields() throws {
+        try MainActor.assumeIsolated {
         try withSettings { url in
             try fixture(version: 2).write(to: url)
             let store = GlobalSettingsFileStore(fileURL: url)
@@ -147,9 +160,11 @@ final class GlobalSettingsSchemaRecoveryTests: XCTestCase {
             XCTAssertThrowsError(try store.save(document))
             XCTAssertEqual(try Data(contentsOf: url), future)
         }
+        }
     }
 
     func testMalformedCurrentSchemaIsPreservedUntilExplicitRecovery() throws {
+        try MainActor.assumeIsolated {
         try withSettings { url in
             var object = try root(fixture(version: 5))
             object["globalDefaults"] = "invalid"
@@ -177,9 +192,11 @@ final class GlobalSettingsSchemaRecoveryTests: XCTestCase {
             XCTAssertNil(store.blockReason)
             XCTAssertEqual(try store.load().schemaLineage, GlobalSettingsDocument.schemaLineage)
         }
+        }
     }
 
     func testWorkspaceProfilesKeepTheirRequiredVersionAndUnknownNestedSettings() throws {
+        try MainActor.assumeIsolated {
         try withSettings { url in
             var object = try root(fixture())
             let workspaceID = UUID().uuidString
@@ -198,10 +215,14 @@ final class GlobalSettingsSchemaRecoveryTests: XCTestCase {
                 object["agentModelsSettingsByWorkspaceID"] as? NSDictionary
             )
         }
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testManagerSaveMatchesCaseInsensitiveWorkspaceKeyAndPreservesUnknownFieldsAcrossRestart() throws {
+        try MainActor.assumeIsolated {
         try withSettings { url in
             let workspaceID = try XCTUnwrap(UUID(uuidString: "01234567-89AB-CDEF-0123-456789ABCDEF"))
             let lowercaseKey = workspaceID.uuidString.lowercased()
@@ -253,9 +274,11 @@ final class GlobalSettingsSchemaRecoveryTests: XCTestCase {
                 canonicalKey: workspaceID.uuidString
             )
         }
+        }
     }
 
     func testUUIDKeyedWorkspaceAliasesPreserveUnknownFieldsAcrossTypedRewrite() throws {
+        try MainActor.assumeIsolated {
         let workspaceID = try XCTUnwrap(UUID(uuidString: "01234567-89AB-CDEF-0123-456789ABCDEF"))
         let canonicalKey = workspaceID.uuidString
         let lowercaseKey = canonicalKey.lowercased()
@@ -319,18 +342,22 @@ final class GlobalSettingsSchemaRecoveryTests: XCTestCase {
                 ["winner": "canonical"] as NSDictionary
             )
         }
+        }
     }
 
     func testClearingKnownGroupPreservesUnknownChildrenAndExternalDeletion() throws {
+        try MainActor.assumeIsolated {
         let before = Data(#"{"scalarPreferences":{"modelSelection":{"known":true}},"globalDefaults":{"known":"old"}}"#.utf8)
         let after = Data(#"{"scalarPreferences":{},"globalDefaults":{"known":"old"},"changed":true}"#.utf8)
         let original = Data(#"{"scalarPreferences":{"modelSelection":{"known":true,"unknown":{"keep":true}}},"globalDefaults":{}}"#.utf8)
         let saved = try GlobalSettingsJSONPreservation.applyingChanges(from: before, to: after, preserving: original)
         let expected = Data(#"{"scalarPreferences":{"modelSelection":{"unknown":{"keep":true}}},"globalDefaults":{},"changed":true}"#.utf8)
         XCTAssertEqual(try root(saved) as NSDictionary, try root(expected) as NSDictionary)
+        }
     }
 
     func testRemovingLastWorkspaceSettingsDoesNotResurrectUnknownProfileFields() throws {
+        try MainActor.assumeIsolated {
         let id = try XCTUnwrap(UUID(uuidString: "01234567-89AB-CDEF-0123-456789ABCDEF")).uuidString
         let lowercaseID = id.lowercased()
         let before = try JSONSerialization.data(withJSONObject: [
@@ -348,8 +375,10 @@ final class GlobalSettingsSchemaRecoveryTests: XCTestCase {
             preserving: original
         )
         XCTAssertNil(try root(saved)["agentModelsSettingsByWorkspaceID"])
+        }
     }
 
+    @MainActor
     private func assertUnknownWorkspaceFields(
         in object: [String: Any],
         canonicalKey: String,
@@ -386,6 +415,7 @@ final class GlobalSettingsSchemaRecoveryTests: XCTestCase {
         )
     }
 
+    @MainActor
     private func fixture(version: Int = 4) throws -> Data {
         try JSONSerialization.data(withJSONObject: [
             "schemaVersion": version,
@@ -399,10 +429,12 @@ final class GlobalSettingsSchemaRecoveryTests: XCTestCase {
         ], options: [.sortedKeys])
     }
 
+    @MainActor
     private func root(_ data: Data) throws -> [String: Any] {
         try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
+    @MainActor
     private func withSettings(_ body: (URL) throws -> Void) throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("GlobalSettingsSchemaRecoveryTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -198,7 +198,7 @@ package actor DirectHeadlessChildEndpoint {
             let listener = listenFD
             listenFD = -1
             if listener >= 0 {
-                PlatformPOSIX.shutdown(listener, SHUT_RDWR)
+                PlatformPOSIX.shutdown(listener, Int32(SHUT_RDWR))
                 PlatformPOSIX.close(listener)
             }
             acceptTask?.cancel()
@@ -207,7 +207,7 @@ package actor DirectHeadlessChildEndpoint {
             let clients = Array(clientTasks.values)
             clientTasks.removeAll()
             for client in clients {
-                PlatformPOSIX.shutdown(client.fd, SHUT_RDWR)
+                PlatformPOSIX.shutdown(client.fd, Int32(SHUT_RDWR))
                 client.task.cancel()
             }
             await accept?.value

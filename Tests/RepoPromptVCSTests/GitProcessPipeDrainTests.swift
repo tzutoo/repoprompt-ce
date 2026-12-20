@@ -1,6 +1,14 @@
-import Darwin
 import Foundation
-import os
+import RepoPromptPlatform
+
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
+#if canImport(os)
+    import os
+#endif
 import RepoPromptTestSupport
 @testable import RepoPromptVCS
 import XCTest
@@ -67,7 +75,7 @@ final class GitProcessPipeDrainTests: XCTestCase {
             let reader = pipe.fileHandleForReading
             let endpoint = try Self.descriptorIdentity(for: reader)
             let (stream, drain) = try GitProcessPipeDrain.makeStream(readingFrom: reader)
-            let source = GitProcessPipeDrain.monitor(reader) { drain.consumeAvailableData() }
+            let source = GitProcessPipeDrain.monitor(reader) { drain.drainAvailableData() }
             let collected = Task { await Self.collect(stream) }
             try pipe.fileHandleForWriting.write(contentsOf: Data("hello".utf8))
             try pipe.fileHandleForWriting.close()
@@ -84,7 +92,7 @@ final class GitProcessPipeDrainTests: XCTestCase {
             let reader = pipe.fileHandleForReading
             let endpoint = try Self.descriptorIdentity(for: reader)
             let (stream, drain) = try GitProcessPipeDrain.makeStream(readingFrom: reader)
-            let source = GitProcessPipeDrain.monitor(reader) { drain.consumeAvailableData() }
+            let source = GitProcessPipeDrain.monitor(reader) { drain.drainAvailableData() }
             let firstChunk = expectation(description: "received initial chunk before cancel")
             let consumed = Task {
                 for await chunk in stream where !chunk.isEmpty {
@@ -111,7 +119,7 @@ final class GitProcessPipeDrainTests: XCTestCase {
                 processSpawner: GitService.defaultProcessSpawnerCapturingOutputHandles { stdout, stderr in
                     captured.withLock { records in
                         for handle in [stdout, stderr] {
-                            var info = Darwin.stat()
+                            var info = stat()
                             if fstat(handle.fileDescriptor, &info) == 0 {
                                 records.append((handle, handle.fileDescriptor, info.st_ino))
                             }
@@ -162,7 +170,7 @@ final class GitProcessPipeDrainTests: XCTestCase {
         let capture: @Sendable (FileHandle, FileHandle) -> Void = { stdout, stderr in
             captured.withLock { records in
                 for handle in [stdout, stderr] {
-                    var info = Darwin.stat()
+                    var info = stat()
                     if fstat(handle.fileDescriptor, &info) == 0 {
                         records.append((handle, handle.fileDescriptor, info.st_ino))
                     }
@@ -230,7 +238,7 @@ final class GitProcessPipeDrainTests: XCTestCase {
     }
 
     private static func descriptorIdentity(for handle: FileHandle) throws -> (fd: Int32, inode: ino_t) {
-        var info = Darwin.stat()
+        var info = stat()
         XCTAssertEqual(fstat(handle.fileDescriptor, &info), 0)
         return (fd: handle.fileDescriptor, inode: info.st_ino)
     }
@@ -244,14 +252,14 @@ final class GitProcessPipeDrainTests: XCTestCase {
     ) async {
         let deadline = ContinuousClock.now + .seconds(2)
         while ContinuousClock.now < deadline {
-            var info = Darwin.stat()
+            var info = stat()
             if !(fstat(endpoint.fd, &info) == 0 && info.st_ino == endpoint.inode) {
                 break
             }
             await Task.yield()
         }
         withExtendedLifetime(handles) {
-            var info = Darwin.stat()
+            var info = stat()
             XCTAssertFalse(
                 fstat(endpoint.fd, &info) == 0 && info.st_ino == endpoint.inode,
                 "Expected pipe descriptor to close (\(message))",

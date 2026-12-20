@@ -5,15 +5,21 @@ import XCTest
 
 final class AgentRunCancellationOutcomeTests: XCTestCase {
     func testStopBoundaryValuesRemainSendable() {
+        MainActor.assumeIsolated {
+        @MainActor
         func requireSendable(_: (some Sendable).Type) {}
         requireSendable(AgentRunStartStopFence.self)
         requireSendable(AgentRunCancellationAdmission.self)
         requireSendable(AgentRunOwnership.self)
         requireSendable(AgentPersistentSessionBindingIdentity.self)
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testStartFenceRejectsOldGenerationAndOldBindingButAllowsNewWork() {
+        MainActor.assumeIsolated {
         let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
         let firstBinding = AgentPersistentSessionBindingIdentity(tabID: session.tabID, sessionID: UUID())
         session.installPersistentSessionBinding(firstBinding)
@@ -28,10 +34,14 @@ final class AgentRunCancellationOutcomeTests: XCTestCase {
         let rebound = AgentPersistentSessionBindingIdentity(tabID: session.tabID, sessionID: firstBinding.sessionID)
         session.installPersistentSessionBinding(rebound)
         XCTAssertFalse(newInstruction.permitsStart(of: session))
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testStopGateCanOnlyBeReleasedByItsOwnBindingAndRequest() {
+        MainActor.assumeIsolated {
         var state = AgentRunStopState()
         let binding = AgentPersistentSessionBindingIdentity(tabID: UUID(), sessionID: UUID())
         let stopID = UUID()
@@ -46,10 +56,14 @@ final class AgentRunCancellationOutcomeTests: XCTestCase {
         XCTAssertTrue(state.isStopping(binding: binding))
         XCTAssertTrue(state.releaseManagedStop(id: stopID, binding: binding))
         XCTAssertFalse(state.isStopping(binding: binding))
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testTimedOutStopGateExpiresOnInPlaceRebindWithoutReleasingSuccessor() {
+        MainActor.assumeIsolated {
         let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
         let oldBinding = AgentPersistentSessionBindingIdentity(tabID: session.tabID, sessionID: UUID())
         session.installPersistentSessionBinding(oldBinding)
@@ -66,10 +80,14 @@ final class AgentRunCancellationOutcomeTests: XCTestCase {
         XCTAssertFalse(session.stopState.releaseManagedStop(id: oldStopID, binding: oldBinding))
         XCTAssertTrue(session.stopState.isStopping(binding: newBinding))
         XCTAssertTrue(session.stopState.releaseManagedStop(id: newStopID, binding: newBinding))
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testPublicationTimeRebindRetainsCausalResultWithoutAttribution() {
+        MainActor.assumeIsolated {
         let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
         let binding = AgentPersistentSessionBindingIdentity(tabID: session.tabID, sessionID: UUID())
         session.installPersistentSessionBinding(binding)
@@ -94,10 +112,14 @@ final class AgentRunCancellationOutcomeTests: XCTestCase {
         XCTAssertEqual(recorder.primaryRevision, revision)
         XCTAssertEqual(recorder.publicationResult, .accepted(successorEpoch: nil))
         XCTAssertFalse(attributed)
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testRecorderOnlyAttributesPrimaryAcceptedCancellationForExactOwnership() {
+        MainActor.assumeIsolated {
         let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
         let binding = AgentPersistentSessionBindingIdentity(tabID: session.tabID, sessionID: UUID())
         session.installPersistentSessionBinding(binding)
@@ -110,6 +132,7 @@ final class AgentRunCancellationOutcomeTests: XCTestCase {
             expectedBinding: binding,
             onAcceptedPrimaryPublication: { _ in callbackCount += 1 }
         )
+        @MainActor
         func revision(
             ownership: AgentRunOwnership,
             terminalState: AgentSessionRunState
@@ -142,5 +165,6 @@ final class AgentRunCancellationOutcomeTests: XCTestCase {
         XCTAssertFalse(recorder.teardownCompleted)
         recorder.recordTeardownCompleted()
         XCTAssertTrue(recorder.teardownCompleted)
+        }
     }
 }

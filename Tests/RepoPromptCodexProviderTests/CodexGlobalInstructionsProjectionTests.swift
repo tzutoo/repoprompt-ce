@@ -1,5 +1,13 @@
-import CryptoKit
-import Darwin
+#if canImport(CryptoKit)
+    import CryptoKit
+#else
+    import Crypto
+#endif
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptCodexProvider
 import XCTest
@@ -46,14 +54,14 @@ final class CodexGlobalInstructionsProjectionTests: XCTestCase {
         try project()
         let original = try FileHandle(forReadingFrom: manifestURL)
         defer { try? original.close() }
-        var initial = Darwin.stat()
+        var initial = stat()
         XCTAssertEqual(fstat(original.fileDescriptor, &initial), 0)
 
         // Keep the old inode live so even an atomic rewrite with identical bytes is observable.
         for removeDestination in [false, true] {
             if removeDestination { try FileManager.default.removeItem(at: managed("AGENTS.md")) }
             try project()
-            var current = Darwin.stat()
+            var current = stat()
             XCTAssertEqual(lstat(manifestURL.path, &current), 0)
             XCTAssertEqual(current.st_ino, initial.st_ino)
             XCTAssertEqual(try Data(contentsOf: managed("AGENTS.md")), data)
@@ -286,13 +294,13 @@ final class CodexGlobalInstructionsProjectionTests: XCTestCase {
     }
 
     private func assertRegularFile(_ url: URL, file: StaticString = #filePath, line: UInt = #line) {
-        var metadata = Darwin.stat()
+        var metadata = stat()
         XCTAssertEqual(lstat(url.path, &metadata), 0, file: file, line: line)
         XCTAssertEqual(metadata.st_mode & S_IFMT, S_IFREG, file: file, line: line)
     }
 
     private func assertSymbolicLink(_ url: URL, file: StaticString = #filePath, line: UInt = #line) {
-        var metadata = Darwin.stat()
+        var metadata = stat()
         XCTAssertEqual(lstat(url.path, &metadata), 0, file: file, line: line)
         XCTAssertEqual(metadata.st_mode & S_IFMT, S_IFLNK, file: file, line: line)
     }

@@ -2,9 +2,12 @@ import Foundation
 @testable import RepoPromptSettingsCore
 import XCTest
 
+#if canImport(Darwin)
 @MainActor
+#endif
 final class GlobalSettingsRecoveryTests: XCTestCase {
     func testFailedBackupRecoveryRetainsIntentAndRetryPersistsIt() throws {
+        try MainActor.assumeIsolated {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("GlobalSettingsRecoveryTests-\(UUID().uuidString)", isDirectory: true)
         let fileURL = root
@@ -76,8 +79,10 @@ final class GlobalSettingsRecoveryTests: XCTestCase {
         XCTAssertEqual(fileStore.loadOrCreateDefaultCallCount, 0)
         XCTAssertTrue(fileStore.backupURL.map { FileManager.default.fileExists(atPath: $0.path) } == true)
         XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+        }
     }
 
+    @MainActor
     private func assertDocument(
         _ actual: GlobalSettingsDocument,
         preserves expected: GlobalSettingsDocument,
@@ -130,14 +135,17 @@ private final class FailingRecoveryGlobalSettingsFileStore: GlobalSettingsFileSt
         self.defaultDocument = defaultDocument
     }
 
+    @MainActor
     func readSnapshot() throws -> GlobalSettingsDocument? {
         initialDocument
     }
 
+    @MainActor
     func load() throws -> GlobalSettingsDocument {
         initialDocument
     }
 
+    @MainActor
     func loadOrCreateDefault() -> GlobalSettingsDocument {
         loadOrCreateDefaultCallCount += 1
         try? Data("defaults-installed-by-reload".utf8).write(to: fileURL, options: .atomic)
@@ -145,6 +153,7 @@ private final class FailingRecoveryGlobalSettingsFileStore: GlobalSettingsFileSt
         return defaultDocument
     }
 
+    @MainActor
     func save(_ document: GlobalSettingsDocument) throws {
         saveDocuments.append(document)
         do {
@@ -156,6 +165,7 @@ private final class FailingRecoveryGlobalSettingsFileStore: GlobalSettingsFileSt
         }
     }
 
+    @MainActor
     func saveStartupMigrationPreservingUnknownFields(
         _ document: GlobalSettingsDocument,
         includeModelSelectionRepair: Bool
@@ -165,10 +175,12 @@ private final class FailingRecoveryGlobalSettingsFileStore: GlobalSettingsFileSt
         false
     }
 
+    @MainActor
     func retryStartupMigrationPreservingUnknownFields(_: GlobalSettingsDocument) throws {
         throw GlobalSettingsFileStore.GlobalSettingsFileStoreError.startupMigrationRetryUnavailable
     }
 
+    @MainActor
     func performUserInitiatedRecovery(replacementDocument: GlobalSettingsDocument) -> Bool {
         recoveryDocuments.append(replacementDocument)
         let backupDirectory = fileURL
@@ -190,6 +202,7 @@ private final class FailingRecoveryGlobalSettingsFileStore: GlobalSettingsFileSt
         return false
     }
 
+    @MainActor
     func performUserInitiatedCompatibleImport() -> Bool {
         false
     }

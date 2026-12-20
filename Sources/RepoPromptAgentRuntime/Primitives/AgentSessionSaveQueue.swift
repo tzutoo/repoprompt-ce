@@ -1,5 +1,8 @@
 import Foundation
+import RepoPromptPlatform
+#if canImport(os)
 import os
+#endif
 
 /// The persistence lifetime owns in-flight work, coalescing and drain waiters, not its
 /// optional presenter. Completion releases one admitted write and returns whether a

@@ -2,9 +2,12 @@ import Foundation
 import RepoPromptAgentRuntime
 import XCTest
 
+#if canImport(Darwin)
 @MainActor
+#endif
 final class AgentSessionLinkCensusTests: XCTestCase {
     func testCensusRequiresMembershipAndRejectsOlderReadsEvenAfterMovingBack() throws {
+        try MainActor.assumeIsolated {
         let id = UUID()
         let original = AgentSessionWorkspaceDescriptor(id: id, name: "Project", customStoragePath: URL(fileURLWithPath: "/first"))
         let other = AgentSessionWorkspaceDescriptor(id: id, name: "Project", customStoragePath: URL(fileURLWithPath: "/second"))
@@ -35,9 +38,11 @@ final class AgentSessionLinkCensusTests: XCTestCase {
         XCTAssertNil(store.snapshot(for: other))
         XCTAssertEqual(store.rebuild(index: .init(), sessions: [], isDeleted: { _ in false }), Set<UUID>())
         XCTAssertNil(store.snapshot(for: other))
+        }
     }
 
     func testCensusReattachesIndexWithoutAcceptingStaleMembership() {
+        MainActor.assumeIsolated {
         let id = UUID()
         let workspace = AgentSessionWorkspaceDescriptor(id: id, name: "Project")
         var store = AgentSessionLinkCensusStore(workspaceID: id)
@@ -53,11 +58,14 @@ final class AgentSessionLinkCensusTests: XCTestCase {
         XCTAssertEqual(store.acceptTabs([], revision: 9, workspace: nil), .reconnect)
         XCTAssertEqual(store.rebuild(index: .init(), sessions: [], isDeleted: { _ in false }), Set<UUID>())
         XCTAssertNil(store.snapshot(for: workspace))
+        }
     }
 
     func testSameDocumentWithNewStorageRejectsLateMetadata() throws {
+        try MainActor.assumeIsolated {
         let id = UUID()
         let document = URL(fileURLWithPath: "/fixture/workspace.json")
+        @MainActor
         func workspace(_ storage: String) -> AgentSessionWorkspaceDescriptor {
             .init(id: id, name: "Sample", customStoragePath: URL(fileURLWithPath: storage), registeredDocumentURL: document)
         }
@@ -76,18 +84,22 @@ final class AgentSessionLinkCensusTests: XCTestCase {
         XCTAssertNotNil(cache.records)
         cache.select(nil)
         XCTAssertNil(cache.records)
+        }
     }
 
     func testSelfParentCanNeverConsumeAChildSlot() {
+        MainActor.assumeIsolated {
         let id = UUID()
         let census = AgentSessionLinkSubagentCensus(
             persisted: [], index: [], live: [.init(sessionID: id, parentSessionID: id, isLiveInFlight: true)]
         )
         XCTAssertNil(census.childrenByParent[id])
         XCTAssertEqual(census.counts(for: id).running, 0)
+        }
     }
 
     func testWriterChangesRevalidateParentAndIncarnationEvenWhenTabAndSessionIDsMatch() {
+        MainActor.assumeIsolated {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let first = store.makeScope()
         let second = store.makeScope()
@@ -101,6 +113,7 @@ final class AgentSessionLinkCensusTests: XCTestCase {
         let otherParent = UUID()
         let id = UUID()
         let siblingID = UUID()
+        @MainActor
         func child(_ id: UUID, parent: UUID) -> AgentTabSession {
             let session = AgentTabSession(tabID: tabID, reconcileContextWindow: { _ in })
             session.installPersistentSessionBinding(.init(tabID: tabID, sessionID: id, workspaceID: workspace))
@@ -116,6 +129,7 @@ final class AgentSessionLinkCensusTests: XCTestCase {
         var census = AgentSessionLinkSubagentCensus(
             metadata: [], entries: [:], sessions: sessions, tabs: .init([]), isDeleted: { _ in false }
         )
+        @MainActor
         func update(_ id: UUID) -> Set<UUID>? {
             census.updateWriters([id]) { store.censusWriter(workspaceID: workspace, sessionID: $0) }
         }
@@ -132,5 +146,6 @@ final class AgentSessionLinkCensusTests: XCTestCase {
         first.installSession(successor)
         XCTAssertNil(update(id))
         XCTAssertEqual(census.counts(for: parent).running, 0)
+        }
     }
 }

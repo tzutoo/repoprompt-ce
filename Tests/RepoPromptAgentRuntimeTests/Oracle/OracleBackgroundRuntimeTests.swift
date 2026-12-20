@@ -5,23 +5,33 @@ import XCTest
 
 final class OracleBackgroundRuntimeTests: XCTestCase {
     func testHandoffCommitWinsOverLaterAbortPending() {
+        MainActor.assumeIsolated {
         let handoff = OracleBackgroundHandoff()
         XCTAssertTrue(handoff.commit())
         XCTAssertTrue(handoff.isCommitted)
         handoff.abortPending()
         XCTAssertFalse(handoff.isCancelled)
+        }
     }
 
     func testHandoffAbortPendingPreventsCommit() {
+        MainActor.assumeIsolated {
         let handoff = OracleBackgroundHandoff()
         handoff.abortPending()
         XCTAssertTrue(handoff.isCancelled)
         XCTAssertFalse(handoff.commit())
         XCTAssertFalse(handoff.isCommitted)
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testCloseDuringFinalSaveKeepsReservationUntilQueryCleanupFinishes() async throws {
+        try await performtestCloseDuringFinalSaveKeepsReservationUntilQueryCleanupFinishes()
+    }
+
+    @MainActor private func performtestCloseDuringFinalSaveKeepsReservationUntilQueryCleanupFinishes() async throws {
         typealias Registry = OracleBackgroundInvocationRegistry
         let registry = Registry()
         let owner = Registry.Owner(workspaceID: UUID(), binding: .init(tabID: UUID(), sessionID: UUID()))
@@ -60,8 +70,14 @@ final class OracleBackgroundRuntimeTests: XCTestCase {
         XCTAssertTrue(registry.isDrained(owner))
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testDeletionFenceBlocksBackgroundInvocationStart() async {
+        await performtestDeletionFenceBlocksBackgroundInvocationStart()
+    }
+
+    @MainActor private func performtestDeletionFenceBlocksBackgroundInvocationStart() async {
         let sessionID = UUID()
         let registry = OracleBackgroundInvocationRegistry(
             deletionFence: .init(

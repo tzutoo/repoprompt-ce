@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 @testable import RepoPromptDomainRuntime
 import XCTest
@@ -270,7 +274,8 @@ final class DomainUnavailableDocumentProofTests: XCTestCase {
         let home = fixture.root.appendingPathComponent("home", isDirectory: true)
         let debugAppSupport = home.appendingPathComponent("Library/Application Support/RepoPrompt CE Debug", isDirectory: true)
         let debugWorkspaces = debugAppSupport.appendingPathComponent("Workspaces", isDirectory: true)
-        let releaseStateRoot = home.appendingPathComponent("Library/Application Support/RepoPrompt CE", isDirectory: true)
+        // The protected default root is flavor/platform-derived by the SUT
+        // (see policy.locations below); it is captured once the policy exists.
         let customReleaseRoot = fixture.root.appendingPathComponent("release-custom", isDirectory: true)
         try fm.createDirectory(at: debugWorkspaces, withIntermediateDirectories: true)
 
@@ -288,6 +293,7 @@ final class DomainUnavailableDocumentProofTests: XCTestCase {
             releaseCustomStorageRoots: [customReleaseRoot]
         )
         let policy = try XCTUnwrap(debugConfig.metadataPathPolicy)
+        let releaseStateRoot = try XCTUnwrap(policy.locations.releaseStateRoots.first)
         // Real reads/writes still enforce outsideOwnedRoot on temporary paths.
         XCTAssertThrowsError(try policy.validate(document.fileURL)) { error in
             XCTAssertTrue(String(describing: error).contains("outsideOwnedRoot"), "\(error)")
@@ -415,7 +421,11 @@ final class DomainUnavailableDocumentProofTests: XCTestCase {
         try FileManager.default.createDirectory(at: fixture.storage, withIntermediateDirectories: true)
         let persistence = fixture.persistence()
         let unique = UUID().uuidString
-        var roots = ["/tmp", "/private/tmp"]
+        #if os(macOS)
+            var roots = ["/tmp", "/private/tmp"]
+        #else
+            var roots = ["/tmp"]
+        #endif
         // /var/folders itself may be searchable but not readable. Probe below the existing fixture instead.
         let parent = fixture.root.path
         let alias = parent.hasPrefix("/private/") ? String(parent.dropFirst("/private".count)) : parent

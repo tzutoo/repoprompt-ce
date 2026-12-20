@@ -6,6 +6,7 @@ import XCTest
 
 final class CodexRuntimePoliciesTests: XCTestCase {
     func testComposeGoalObjectiveWithoutAndWithWorkflow() {
+        MainActor.assumeIsolated {
         let plain = CodexGoalSlashPolicy.composeGoalObjective(
             rawObjective: "  ship release  ",
             selectedWorkflow: nil,
@@ -42,9 +43,12 @@ final class CodexRuntimePoliciesTests: XCTestCase {
         guard case .failure = rejected else {
             return XCTFail("Expected length validation failure")
         }
+        }
     }
 
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testDispatchSerialGatePreservesFIFOAndHandlesCancellation() async {
         let gate = CodexDispatchSerialGate()
         let first = gate.issueTicket()
@@ -78,6 +82,7 @@ final class CodexRuntimePoliciesTests: XCTestCase {
     }
 
     func testWatchdogConfigurationNormalization() {
+        MainActor.assumeIsolated {
         let clamped = CodexWatchdogConfiguration(
             leaseRoutingTimeoutMs: 10,
             idleShutdownDelayNanos: 1,
@@ -102,9 +107,11 @@ final class CodexRuntimePoliciesTests: XCTestCase {
         )
         XCTAssertEqual(disabled.stallWatchdogProbeThreshold, 0)
         XCTAssertEqual(disabled.stallWatchdogRecoveryThreshold, 0)
+        }
     }
 
     func testWatchdogPolicyClassificationAndTerminalStatusRewrite() {
+        MainActor.assumeIsolated {
         XCTAssertTrue(CodexWatchdogPolicy.isCapacityRetryError(
             additionalDetails: "Selected model is at capacity. Retrying.",
             codexErrorInfo: nil
@@ -157,9 +164,11 @@ final class CodexRuntimePoliciesTests: XCTestCase {
         XCTAssertEqual(json?["processId"] as? String, "p1")
         XCTAssertNil(json?["process_id"])
         XCTAssertEqual(json?["exitCode"] as? Int, 0)
+        }
     }
 
     func testCodexApprovalPolicyAndPreferences() {
+        MainActor.assumeIsolated {
         XCTAssertFalse(CodexApprovalPolicy.computerUseAllowsDecision(.acceptForSession, computerUseEnabled: true))
         XCTAssertTrue(CodexApprovalPolicy.computerUseAllowsDecision(.accept, computerUseEnabled: true))
         XCTAssertTrue(CodexApprovalPolicy.computerUseAllowsDecision(.acceptForSession, computerUseEnabled: false))
@@ -223,9 +232,11 @@ final class CodexRuntimePoliciesTests: XCTestCase {
         XCTAssertFalse(CodexMemories.isEnabled(defaults: defaults))
         CodexMemories.setEnabled(true, defaults: defaults)
         XCTAssertTrue(CodexMemories.isEnabled(defaults: defaults))
+        }
     }
 
     func testLiveBashRunningApplyResultMerge() {
+        MainActor.assumeIsolated {
         var result: CodexLiveBashRunningApplyResult = .noChange
         XCTAssertFalse(result.didChange)
         result.merge(.liveStateOnly)
@@ -235,5 +246,6 @@ final class CodexRuntimePoliciesTests: XCTestCase {
         XCTAssertEqual(result, .materializedTranscript)
         result.merge(.noChange)
         XCTAssertEqual(result, .materializedTranscript)
+        }
     }
 }

@@ -1,11 +1,16 @@
 import Foundation
+import RepoPromptPlatform
+#if canImport(OSLog)
+#if canImport(OSLog)
 import OSLog
+#endif
+#endif
 import RepoPromptACPProviders
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
 
-private let quietWakeLogger = Logger(subsystem: "com.repoprompt.agents", category: "AntigravityQuietWake")
+private let quietWakeLogger = PlatformLogger(subsystem: "com.repoprompt.agents", category: "AntigravityQuietWake")
 
 package extension AgentTabSession {
     /// Claude can signal the next turn while the previous one is still publishing.
@@ -307,7 +312,7 @@ package extension AgentTabSession {
                let evidence = quietLedger.tokenEvidenceSummary(owner: owner)
             {
                 let inventory = acpController?.antigravityToolInventory
-                quietWakeLogger.notice("Uncertified token \(evidence, privacy: .public) inventoryPresent=\(inventory != nil) inventoryEmpty=\(inventory == .empty) inventoryUncertain=\(inventory == .uncertain) normal=\(normal) successor=\(hasSuccessor)")
+                quietWakeLogger.notice("Uncertified token \(evidence) inventoryPresent=\(inventory != nil) inventoryEmpty=\(inventory == .empty) inventoryUncertain=\(inventory == .uncertain) normal=\(normal) successor=\(hasSuccessor)")
             }
             quietLedger.settle(
                 owner: owner, terminalState: terminalState, classifiesQuietCheckIn: false,

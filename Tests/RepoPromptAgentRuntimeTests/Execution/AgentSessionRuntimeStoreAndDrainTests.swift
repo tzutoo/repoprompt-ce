@@ -1,4 +1,8 @@
-import Combine
+#if canImport(Combine)
+    import Combine
+#else
+    import RepoPromptPlatform
+#endif
 import Foundation
 import RepoPromptAgentRuntime
 import RepoPromptDomainRuntime
@@ -54,14 +58,13 @@ private func controlWriterIdentity(
     return writer.identity
 }
 
-@MainActor
 private func waitUntil(
     _ description: String,
     timeout: Duration = .seconds(5),
     condition: @MainActor () -> Bool
 ) async throws {
     let deadline = ContinuousClock.now.advanced(by: timeout)
-    while !condition() {
+    while !(await condition()) {
         if ContinuousClock.now >= deadline {
             throw NSError(domain: "Timed out waiting for \(description)", code: 1)
         }
@@ -69,10 +72,15 @@ private func waitUntil(
     }
 }
 
+#if canImport(Darwin)
 @MainActor
+#endif
 final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
     func testWriterRunStateFollowsOnlyUniqueLiveCarrier() throws {
+        try MainActor.assumeIsolated {
+        #if canImport(Darwin)
         @MainActor
+        #endif
         final class Deletion {
             var status: AgentSessionDeletionStatus = .live
         }
@@ -86,6 +94,7 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
         session.installPersistentSessionBinding(binding)
         session.runState = .running
         scope.replaceSessions([tab: session])
+        @MainActor
         func read() -> AgentSessionRuntimeStore.WriterRunState? {
             store.writerRunState(workspaceID: workspace, tabID: tab, sessionID: id)
         }
@@ -120,9 +129,14 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
         XCTAssertNotEqual(try XCTUnwrap(read()).identity, initial.identity)
         scope.beginRetirement()
         XCTAssertNil(read())
+        }
     }
 
     func testWriterRunStateInvalidatesOnInstallTransitionAndRemoval() async throws {
+        try await performtestWriterRunStateInvalidatesOnInstallTransitionAndRemoval()
+    }
+
+    @MainActor private func performtestWriterRunStateInvalidatesOnInstallTransitionAndRemoval() async throws {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let scope = store.makeScope()
         let tab = UUID(), id = UUID(), workspace = UUID()
@@ -155,6 +169,10 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
     }
 
     func testMissingManagedOrSelfCompactJoinCapabilityRetainsWithoutProbeOrRelease() async {
+        await performtestMissingManagedOrSelfCompactJoinCapabilityRetainsWithoutProbeOrRelease()
+    }
+
+    @MainActor private func performtestMissingManagedOrSelfCompactJoinCapabilityRetainsWithoutProbeOrRelease() async {
         for missingSelfCompact in [false, true] {
             let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
             let scope = store.makeScope()
@@ -185,6 +203,10 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
     }
 
     func testManagedAndSelfCompactEffectJoinsRemainPendingAfterVisibleStateDisappears() async {
+        await performtestManagedAndSelfCompactEffectJoinsRemainPendingAfterVisibleStateDisappears()
+    }
+
+    @MainActor private func performtestManagedAndSelfCompactEffectJoinsRemainPendingAfterVisibleStateDisappears() async {
         for selfCompact in [false, true] {
             let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
             let scope = store.makeScope()
@@ -215,7 +237,11 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
             XCTAssertTrue(scope.settlement(for: session).blockers.contains(.effects))
             XCTAssertFalse(scope.releaseWriterClaim(for: session), "Phase disappearance is not an entered producer receipt")
             drain.attemptRecovery()
+            #if os(Linux)
+            await waitForFulfillment(of: [entered], timeout: 5)
+            #else
             await fulfillment(of: [entered], timeout: 5)
+            #endif
             let before = await drain.wait(until: .now)
             XCTAssertEqual(before, .timedOut)
             XCTAssertTrue(pending)
@@ -229,6 +255,7 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
     }
 
     func testLegacyPreparedReleaseDoesNotAdoptDormantHostPolicyOrRequireWakeups() {
+        MainActor.assumeIsolated {
         let scope = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in }).makeScope()
         let session = scope.makeSession(tabID: UUID())
         scope.replaceSessions([session.tabID: session])
@@ -241,9 +268,14 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
         XCTAssertFalse(scope.releaseWriterClaimsAfterHostDrain(), "Full host policy cannot discard queued work")
         XCTAssertTrue(scope.settlementObservers.isEmpty, "Legacy caller installs no new subscription")
         XCTAssertTrue(scope.releaseWriterClaimsAfterDrain(), "Existing prepared-owner policy stays compatible until composition cutover")
+        }
     }
 
     func testExplicitRecoveryRechecksUnpublishedBlockerAndReusesRetainedOwner() async throws {
+        try await performtestExplicitRecoveryRechecksUnpublishedBlockerAndReusesRetainedOwner()
+    }
+
+    @MainActor private func performtestExplicitRecoveryRechecksUnpublishedBlockerAndReusesRetainedOwner() async throws {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let scope = store.makeScope()
         let session = scope.makeSession(tabID: UUID())
@@ -274,6 +306,10 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
     }
 
     func testAcknowledgedDrainCanDeallocateScopeAndSessionGraph() async {
+        await performtestAcknowledgedDrainCanDeallocateScopeAndSessionGraph()
+    }
+
+    @MainActor private func performtestAcknowledgedDrainCanDeallocateScopeAndSessionGraph() async {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         weak var weakScope: AgentSessionRuntimeStore.Scope?
         weak var weakSession: AgentTabSession?
@@ -303,6 +339,10 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
     }
 
     func testDrainRejectsStaleProbeAndRecoveryCannotAdoptReacquiredClaim() async throws {
+        try await performtestDrainRejectsStaleProbeAndRecoveryCannotAdoptReacquiredClaim()
+    }
+
+    @MainActor private func performtestDrainRejectsStaleProbeAndRecoveryCannotAdoptReacquiredClaim() async throws {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let scope = store.makeScope()
         let session = scope.makeSession(tabID: UUID())
@@ -329,7 +369,11 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
             }
         ))
         drain.attemptRecovery()
+        #if os(Linux)
+        await waitForFulfillment(of: [entered], timeout: 5)
+        #else
         await fulfillment(of: [entered], timeout: 5)
+        #endif
         scope.replaceSessions([:])
         scope.replaceSessions([session.tabID: session])
         gate.finish(true)
@@ -347,6 +391,10 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
     }
 
     func testDrainRetainsWithoutJoiningStopWhenRunChangesDuringSendJoin() async {
+        await performtestDrainRetainsWithoutJoiningStopWhenRunChangesDuringSendJoin()
+    }
+
+    @MainActor private func performtestDrainRetainsWithoutJoiningStopWhenRunChangesDuringSendJoin() async {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let scope = store.makeScope()
         let session = scope.makeSession(tabID: UUID())
@@ -382,6 +430,10 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
     }
 
     func testDrainRecoveryKeepsCapturedProviderReceiptInsteadOfAdoptingNewRun() async {
+        await performtestDrainRecoveryKeepsCapturedProviderReceiptInsteadOfAdoptingNewRun()
+    }
+
+    @MainActor private func performtestDrainRecoveryKeepsCapturedProviderReceiptInsteadOfAdoptingNewRun() async {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let scope = store.makeScope()
         let session = scope.makeSession(tabID: UUID())
@@ -411,6 +463,10 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
     }
 
     func testDrainWaiterCancellationDoesNotDrainAndSiblingCanRelease() async {
+        await performtestDrainWaiterCancellationDoesNotDrainAndSiblingCanRelease()
+    }
+
+    @MainActor private func performtestDrainWaiterCancellationDoesNotDrainAndSiblingCanRelease() async {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let scope = store.makeScope()
         let blocked = scope.makeSession(tabID: UUID()), sibling = scope.makeSession(tabID: UUID())
@@ -429,7 +485,11 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
         ))
         drain.attemptRecovery()
         let observer = Task { await drain.wait(until: .now.advanced(by: .seconds(30))) }
+        #if os(Linux)
+        await waitForFulfillment(of: [entered, siblingReleased], timeout: 5)
+        #else
         await fulfillment(of: [entered, siblingReleased], timeout: 5)
+        #endif
         observer.cancel()
         let cancelled = await observer.value
         XCTAssertEqual(cancelled, .cancelled)
@@ -443,6 +503,10 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
     }
 
     func testAggregateManagedAndSelfCompactJoinsProtectRemovedObjectEffects() async {
+        await performtestAggregateManagedAndSelfCompactJoinsProtectRemovedObjectEffects()
+    }
+
+    @MainActor private func performtestAggregateManagedAndSelfCompactJoinsProtectRemovedObjectEffects() async {
         for selfCompact in [false, true] {
             let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
             let scope = store.makeScope()
@@ -477,6 +541,10 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
     }
 
     func testDrainWakesWhenNonterminalContinuationProducerFinishes() async {
+        await performtestDrainWakesWhenNonterminalContinuationProducerFinishes()
+    }
+
+    @MainActor private func performtestDrainWakesWhenNonterminalContinuationProducerFinishes() async {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let scope = store.makeScope()
         let session = scope.makeSession(tabID: UUID())
@@ -488,7 +556,11 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
             await gate.value()
         }
         scope.continuation.scheduleTypedACPFollowUp(session: session, instruction: .providerOnly("unstarted"), launch: nil)
+        #if os(Linux)
+        await waitForFulfillment(of: [entered], timeout: 5)
+        #else
         await fulfillment(of: [entered], timeout: 5)
+        #endif
         let drain = AgentSessionHostDrainRuntime.begin(scope: scope, owner: AgentSessionHostDrainTestOwner(), adapters: .init(
             managedInput: AgentSessionHostDrainTestEffects.empty, selfCompact: AgentSessionHostDrainTestEffects.empty,
             finishProvider: { _ in }, probe: { _, current in current() }
@@ -504,6 +576,10 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
     }
 
     func testShutdownUsesOneDeadlineAndRetainsAllTimedOutOwners() async {
+        await performtestShutdownUsesOneDeadlineAndRetainsAllTimedOutOwners()
+    }
+
+    @MainActor private func performtestShutdownUsesOneDeadlineAndRetainsAllTimedOutOwners() async {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let gate = AgentSessionLinkStopSignal<Void>()
         let preparationGate = AgentSessionLinkStopSignal<Void>()
@@ -544,7 +620,11 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
         XCTAssertEqual(preparationCount, 2)
         XCTAssertEqual(captureCount, 0, "A timeout is not original producer completion or permission to capture halfway through teardown")
         preparationGate.finish(())
+        #if os(Linux)
+        await waitForFulfillment(of: [captured], timeout: 5)
+        #else
         await fulfillment(of: [captured], timeout: 5)
+        #endif
         gate.finish(())
         for drain in drains {
             let result = await drain.wait(until: .now.advanced(by: .seconds(5)))
@@ -554,6 +634,7 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
     }
 
     func testPersistentWriterReceiptCannotRetainOrAdoptAnOwner() throws {
+        try MainActor.assumeIsolated {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let sessionID = UUID(), workspaceID = UUID()
         weak var weakScope: AgentSessionRuntimeStore.Scope?
@@ -586,9 +667,11 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
         XCTAssertNil(weakScope, "A persistent task's receipt must not retain scope -> session -> task")
         XCTAssertNil(weakSession, "The value identity must not retain the session either")
         XCTAssertEqual(receipt.disposition(for: AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })), .claimLost)
+        }
     }
 
     func testBindingChangesAndDuplicateClaimsStayIndexedWithoutPresentation() {
+        MainActor.assumeIsolated {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in }).makeScope()
         let first = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
         let second = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
@@ -607,9 +690,11 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
         store.replaceSessions([first.tabID: first])
         XCTAssertTrue(store.liveSessionTabIDs(for: original).isEmpty)
         XCTAssertNil(second.persistentSessionBindingDidChange)
+        }
     }
 
     func testMembershipTracksUnboundIncarnationsWithoutAdmittingAPersistentWriter() throws {
+        try MainActor.assumeIsolated {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let scope = store.makeScope()
         let session = scope.makeSession(tabID: UUID())
@@ -648,9 +733,11 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
         XCTAssertFalse(unscoped.isCurrent)
         XCTAssertNil(scope.membership(of: session))
         XCTAssertTrue(scope.liveSessionTabIDs(for: sessionID).isEmpty)
+        }
     }
 
     func testMembershipRefusesConflictsWithoutLosingItsOriginatingCleanupReceipt() throws {
+        try MainActor.assumeIsolated {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let scope = store.makeScope(), competing = store.makeScope()
         let session = scope.makeSession(tabID: UUID())
@@ -675,9 +762,11 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
         XCTAssertTrue(bound.permitsBindingPreparation, "Preparation suspends commands, not its own structural receipt")
         session.finishPersistentBindingTransition(generation: generation)
         XCTAssertTrue(bound.isCurrent)
+        }
     }
 
     func testRetiredCallbackCannotChangeReplacementIndex() throws {
+        try MainActor.assumeIsolated {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in }).makeScope()
         let tabID = UUID(), oldID = UUID(), newID = UUID()
         let old = AgentTabSession(tabID: tabID, reconcileContextWindow: { _ in })
@@ -699,9 +788,11 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
         replacement.installPersistentSessionBinding(.init(tabID: tabID, sessionID: oldID))
         XCTAssertEqual(store.liveSessionTabIDs(for: oldID), [tabID])
         XCTAssertTrue(store.liveSessionTabIDs(for: newID).isEmpty)
+        }
     }
 
     func testBindingCallbackDoesNotRetainStoreOrSession() throws {
+        try MainActor.assumeIsolated {
         var store: AgentSessionRuntimeStore.Scope? = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in }).makeScope()
         var session: AgentTabSession? = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
         weak let weakStore = store
@@ -714,9 +805,11 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
         XCTAssertNil(weakStore)
         XCTAssertNil(weakSession, "The derived-index callback must not form a retain cycle.")
         callback?(false)
+        }
     }
 
     func testWriterResolutionPinsWorkspaceObjectAndIncarnation() {
+        MainActor.assumeIsolated {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let scope = store.makeScope()
         let workspaceID = UUID(), sessionID = UUID()
@@ -740,9 +833,11 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
         guard case .unavailable(.bindingTransition) = store.resolveWriter(workspaceID: workspaceID, sessionID: sessionID) else {
             return XCTFail("An in-flight rebind is not an admitted writer")
         }
+        }
     }
 
     func testUnscopedBindingCannotAdmitWriterAndLeaseRetainsScope() throws {
+        try MainActor.assumeIsolated {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         var scope: AgentSessionRuntimeStore.Scope? = store.makeScope()
         weak let retainedScope = scope
@@ -766,9 +861,11 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
         guard case .unavailable(.absent) = store.resolveWriter(workspaceID: workspaceID, sessionID: sessionID) else {
             return XCTFail("A completed command leaves no phantom writer after its scope retires")
         }
+        }
     }
 
     func testConflictingScopesAreNotElectedAndRetiredScopesDoNotLeaveClaims() {
+        MainActor.assumeIsolated {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let first = store.makeScope()
         var second: AgentSessionRuntimeStore.Scope? = store.makeScope()
@@ -790,12 +887,17 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
         XCTAssertTrue(writer.session === a)
         first.replaceSessions([:])
         XCTAssertFalse(writer.isCurrent)
+        }
     }
 
     func testCommandCapabilityRejectsConflictsAndSameIdentityRebind() throws {
+        try MainActor.assumeIsolated {
         let workspaceID = UUID()
         let claim = AgentSessionCreationClaim(workspaceID: workspaceID)
-        @MainActor final class Deletion { var inProgress = false }
+        #if canImport(Darwin)
+        @MainActor
+        #endif
+        final class Deletion { var inProgress = false }
         let deletion = Deletion()
         let store = AgentSessionRuntimeStore(
             deletionStatus: { sessionID in
@@ -853,9 +955,11 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
             return XCTFail("Expected a newly admitted claim")
         }
         XCTAssertNotEqual(reacquired.identity.incarnationID, replaced.identity.incarnationID)
+        }
     }
 
     func testSameObjectInTwoScopesRemainsConflictingAcrossRebind() {
+        MainActor.assumeIsolated {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let first = store.makeScope(), second = store.makeScope()
         let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
@@ -871,9 +975,11 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
         XCTAssertNotNil(session.persistentSessionBindingDidChange)
         session.installPersistentSessionBinding(.init(tabID: session.tabID, sessionID: oldID, workspaceID: workspaceID))
         XCTAssertEqual(second.liveSessionTabIDs(for: oldID), [session.tabID])
+        }
     }
 
     func testRetirementBlocksSuccessorButPreservesOriginatingWriterUntilAcknowledgedDrain() {
+        MainActor.assumeIsolated {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let scope = store.makeScope(), successor = store.makeScope()
         let workspaceID = UUID(), sessionID = UUID()
@@ -911,9 +1017,11 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
         XCTAssertTrue(successor.permitsBinding(sessionID, on: replacement))
         scope.replaceSessions([session.tabID: session])
         XCTAssertTrue(scope.sessions.isEmpty, "A released scope cannot resurrect its old writer")
+        }
     }
 
     func testPerSessionReleaseRequiresRetirementAndPreservesBusySiblingIdentity() throws {
+        try MainActor.assumeIsolated {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let scope = store.makeScope()
         let workspaceID = UUID()
@@ -947,9 +1055,14 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
         _ = scope.saveQueue.finish(sessionID: siblingID)
         XCTAssertTrue(scope.releaseWriterClaim(for: sibling))
         XCTAssertTrue(scope.releaseWriterClaimsAfterDrain())
+        }
     }
 
     func testSessionKeyedContinuationDrainCannotBeAcknowledgedByCancellingWaiter() async {
+        await performtestSessionKeyedContinuationDrainCannotBeAcknowledgedByCancellingWaiter()
+    }
+
+    @MainActor private func performtestSessionKeyedContinuationDrainCannotBeAcknowledgedByCancellingWaiter() async {
         let scope = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in }).makeScope()
         let first = scope.makeSession(tabID: UUID()), sibling = scope.makeSession(tabID: UUID())
         scope.replaceSessions([first.tabID: first, sibling.tabID: sibling])
@@ -963,7 +1076,11 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
             }
         }
         scope.continuation.scheduleTypedACPFollowUp(session: sibling, instruction: .providerOnly("held sibling"), launch: launch)
+        #if os(Linux)
+        await waitForFulfillment(of: [entered], timeout: 2)
+        #else
         await fulfillment(of: [entered], timeout: 2)
+        #endif
         scope.continuation.scheduleTypedACPFollowUp(session: first, instruction: .providerOnly("independent"), launch: launch)
         await scope.continuation.drainPendingStarts(for: first)
         XCTAssertFalse(scope.continuation.hasPendingStarts(for: first))
@@ -983,7 +1100,11 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
             await scope.continuation.drainPendingStarts(for: sibling)
             drained = true
         }
+        #if os(Linux)
+        await waitForFulfillment(of: [joining], timeout: 2)
+        #else
         await fulfillment(of: [joining], timeout: 2)
+        #endif
         drain.cancel()
         XCTAssertFalse(drained)
         release?.resume()
@@ -996,6 +1117,7 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
     }
 
     func testSettlementSeparatesLiveWorkDrainEffectsAndDurability() {
+        MainActor.assumeIsolated {
         let scope = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in }).makeScope()
         let session = scope.makeSession(tabID: UUID())
         let sessionID = UUID()
@@ -1037,9 +1159,14 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
         XCTAssertTrue(scope.settlement(for: session).isSettled)
         scope.replaceSessions([session.tabID: AgentTabSession(tabID: session.tabID, reconcileContextWindow: { _ in })])
         XCTAssertEqual(scope.settlement(for: session).blockers, [.notInstalled])
+        }
     }
 
     func testTypedScopeAppDelegateBlocksSettlementAndDrainsWithoutClosureBag() async {
+        await performtestTypedScopeAppDelegateBlocksSettlementAndDrainsWithoutClosureBag()
+    }
+
+    @MainActor private func performtestTypedScopeAppDelegateBlocksSettlementAndDrainsWithoutClosureBag() async {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let scope = store.makeScope()
         let delegate = AgentSessionScopeAppDelegateSpy()
@@ -1064,3 +1191,30 @@ final class AgentSessionRuntimeStoreAndDrainTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(delegate.drainedWorktrees, 1)
     }
 }
+
+#if os(Linux)
+    /// corelibs XCTest's `fulfillment(of:timeout:)` is nonisolated, so it
+    /// cannot be called from @MainActor test contexts without sending `self`.
+    /// Wait on a global dispatch queue instead (a synchronous context where
+    /// `XCTWaiter.wait` is available); the fulfilling work runs on the
+    /// main-actor executor and is not blocked by this wait.
+    private final class FulfillmentWaiterResultBox: @unchecked Sendable {
+        var result: XCTWaiter.Result = .incorrectOrder
+    }
+
+    private func waitForFulfillment(of expectations: [XCTestExpectation], timeout: TimeInterval) async {
+        let box = FulfillmentWaiterResultBox()
+        let semaphore = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            box.result = XCTWaiter().wait(for: expectations, timeout: timeout)
+            semaphore.signal()
+        }
+        let result = await withCheckedContinuation { (continuation: CheckedContinuation<XCTWaiter.Result, Never>) in
+            DispatchQueue.global().async {
+                semaphore.wait()
+                continuation.resume(returning: box.result)
+            }
+        }
+        XCTAssertEqual(result, .completed, "Expectations not fulfilled within \(timeout)s")
+    }
+#endif

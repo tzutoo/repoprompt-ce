@@ -6,8 +6,11 @@ import RepoPromptDomainRuntime
 import XCTest
 
 final class AgentSessionOversightStateTests: XCTestCase {
+    #if canImport(Darwin)
     @MainActor
+    #endif
     func testSessionReleaseCancelsRearmedOversightDeadlines() {
+        MainActor.assumeIsolated {
         // The tasks cannot run until this synchronous actor turn returns.
         let previous = Task { @MainActor in }
         let snooze = Task { @MainActor in }
@@ -25,9 +28,11 @@ final class AgentSessionOversightStateTests: XCTestCase {
 
         XCTAssertTrue(snooze.isCancelled)
         XCTAssertTrue(periodic.isCancelled)
+        }
     }
 
     func testClaudeContextAutoWakeHoldBlocksMatchingProviderAndConversation() {
+        MainActor.assumeIsolated {
         let hold = ClaudeContextAutoWakeHold(
             provider: .claudeCode,
             failure: ClaudeTurnSizeFailure(
@@ -41,9 +46,11 @@ final class AgentSessionOversightStateTests: XCTestCase {
         XCTAssertTrue(hold.blocks(provider: .claudeCode, conversationID: nil))
         XCTAssertFalse(hold.blocks(provider: .claudeCode, conversationID: "conv-2"))
         XCTAssertFalse(hold.blocks(provider: .codexExec, conversationID: "conv-1"))
+        }
     }
 
     func testOversightStateRetireSnoozeClearsRecordsAndLastDispatch() {
+        MainActor.assumeIsolated {
         let endpoint = DomainAgentSessionLinkEndpointIdentity(
             windowID: 1,
             workspaceID: UUID(),
@@ -62,10 +69,13 @@ final class AgentSessionOversightStateTests: XCTestCase {
         state.retireSnoozeState()
         XCTAssertNil(state.lastOversightWakeDispatch)
         XCTAssertNil(state.routineWakeIntervalDeadline(observerEndpoint: endpoint))
+        }
     }
 
     func testOverseerBootstrapRefusalClassifiesPermanentAndTransientStates() {
+        MainActor.assumeIsolated {
         XCTAssertTrue(AgentSessionOverseerBootstrapRefusal.classify(candidate: nil, isOverseerLane: true).isPermanent)
         XCTAssertFalse(AgentSessionOverseerBootstrapRefusal.classify(candidate: nil, isOverseerLane: false).isPermanent)
+        }
     }
 }

@@ -2,9 +2,12 @@ import Foundation
 @testable import RepoPromptSettingsCore
 import XCTest
 
+#if canImport(Darwin)
 @MainActor
+#endif
 final class AgentRepromptSchemaTests: XCTestCase {
     func testModeHistoryFeatureFenceAndUnknownSelectionsRemainExplicit() throws {
+        try MainActor.assumeIsolated {
         let profile = try JSONDecoder().decode(AgentModelsSettingsProfile.self, from: Data(#"{"planningModelRaw":"chosen-oracle","agentRepromptModelRaw":"future-selection","agentRepromptMode":"future-mode"}"#.utf8))
         XCTAssertEqual(profile.agentRepromptModelRaw, "future-selection")
         XCTAssertEqual(profile.agentRepromptMode, .review, "Unknown modes never authorize auto-send")
@@ -12,9 +15,11 @@ final class AgentRepromptSchemaTests: XCTestCase {
         XCTAssertEqual(GlobalSettingsDocument(scalarPreferences: .init(modelSelection: .init(agentRepromptIncludesRecentChat: false))).requiredSchemaVersion, 13)
         let scoped = GlobalSettingsDocument(agentModelsSettings: [UUID(): .init(inheritanceMode: .useGlobalSettings, profile: .init(agentRepromptMode: .sendAutomatically, agentRepromptIncludesRecentChat: false))])
         XCTAssertEqual(scoped.requiredSchemaVersion, 13)
+        }
     }
 
     func testWorkspaceActivationPersistsIndependentlyOfProfileInheritance() throws {
+        try MainActor.assumeIsolated {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -45,9 +50,11 @@ final class AgentRepromptSchemaTests: XCTestCase {
         XCTAssertEqual(GlobalSettingsFileStore.preservationBlockReason(
             schemaVersion: 14, schemaLineage: activated.schemaLineage, supportedVersion: 13
         ), .unsupportedFutureSchema(onDiskVersion: 14, supportedVersion: 13))
+        }
     }
 
     func testOldDecodeAndFeatureFence() throws {
+        try MainActor.assumeIsolated {
         let profile = try JSONDecoder().decode(AgentModelsSettingsProfile.self, from: Data("{}".utf8))
         XCTAssertNil(profile.agentRepromptGuidance)
         XCTAssertNil(profile.agentRepromptModelRaw)
@@ -63,9 +70,11 @@ final class AgentRepromptSchemaTests: XCTestCase {
         XCTAssertEqual(GlobalSettingsFileStore.preservationBlockReason(
             schemaVersion: 13, schemaLineage: retained.schemaLineage, supportedVersion: 12
         ), .unsupportedFutureSchema(onDiskVersion: 13, supportedVersion: 12))
+        }
     }
 
     func testRealStoreRoundTripCopiesResetAndUnrelatedWrites() throws {
+        try MainActor.assumeIsolated {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -108,5 +117,6 @@ final class AgentRepromptSchemaTests: XCTestCase {
         let reloaded = GlobalSettingsStore(defaults: defaults, fileStore: GlobalSettingsFileStore(fileURL: url))
         XCTAssertNil(reloaded.workspaceAgentModelsProfile(for: workspaceID)?.agentRepromptGuidance)
         XCTAssertNil(reloaded.workspaceAgentModelsProfile(for: workspaceID)?.agentRepromptModelRaw)
+        }
     }
 }

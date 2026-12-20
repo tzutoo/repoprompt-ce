@@ -489,7 +489,12 @@ package class OpenAIProvider: AIProvider {
                         }
                     }
                     if sawDoneMarker {
-                        bytes.task.cancel()
+                        #if canImport(FoundationNetworking)
+                            // The compat byte stream cancels its underlying
+                            // task when iteration terminates (onTermination).
+                        #else
+                            bytes.task.cancel()
+                        #endif
                     }
                     switch observedCompletionOutcome {
                     case .completed:

@@ -16,7 +16,9 @@ package enum ProcessDebugLogging {
             guard enabled else { return }
             print("[\(prefix)] \(message())")
             if flushStdout {
-                fflush(stdout)
+                #if canImport(Darwin)
+                    fflush(stdout)
+                #endif
             }
         #endif
     }

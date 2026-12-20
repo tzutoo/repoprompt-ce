@@ -3,8 +3,11 @@ import RepoPromptAgentRuntime
 import RepoPromptDomainRuntime
 import XCTest
 
+#if canImport(Darwin)
 @MainActor
+#endif
 final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
+    @MainActor
     private func boundFixture() -> (AgentSessionRuntimeStore.Scope, AgentTabSession, AgentSessionRuntimeStore.Command) {
         let scope = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in }).makeScope()
         let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
@@ -17,10 +20,12 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
         return (scope, session, command)
     }
 
+    @MainActor
     private func attempt(_ target: AgentComposerSubmitTarget) -> AgentComposerSubmitAttempt {
         .init(id: UUID(), target: target, inputRevision: 0, noticeRevision: 0, rawDraftSnapshot: "")
     }
 
+    @MainActor
     private func firstSendTarget(_ source: AgentTabSession) -> AgentComposerSubmitTarget {
         .init(
             tabID: source.tabID, route: .createAgentSessionFromSourceTab,
@@ -32,6 +37,7 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
     }
 
     func testAdmittedComposerIgnoresPresenterDepartureAndStillHonorsStop() throws {
+        try MainActor.assumeIsolated {
         let (scope, session, command) = boundFixture()
         let target = try XCTUnwrap(scope.submissions.programmaticTarget(command))
         guard case let .claimed(claim) = scope.submissions.claim(attempt(target), command: command) else {
@@ -45,9 +51,11 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
         XCTAssertTrue(fence.permitsStart(of: session))
         XCTAssertTrue(claim.cancellation.withdraw(on: session))
         XCTAssertFalse(fence.permitsStart(of: session))
+        }
     }
 
     func testPendingCapabilityPrecedesPublicationAndNeverManufacturesAnAttempt() throws {
+        try MainActor.assumeIsolated {
         let (scope, session, command) = boundFixture()
         let target = try XCTUnwrap(scope.submissions.programmaticTarget(command))
         var published = false
@@ -76,9 +84,11 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
         XCTAssertNil(session.activeComposerSubmitAttempt)
         XCTAssertNil(session.composerStartCancellation)
         XCTAssertFalse(session.blocksOwnedSubagentCleanup)
+        }
     }
 
     func testLifecycleMutationClaimIsNotAnAdvertisedPendingInput() throws {
+        try MainActor.assumeIsolated {
         let (scope, session, command) = boundFixture()
         let target = try XCTUnwrap(scope.submissions.programmaticTarget(command))
         guard case let .claimed(claim) = scope.submissions.claim(attempt(target), command: command, allowsPendingStartWithdrawal: false) else { return XCTFail("Expected mutation claim") }
@@ -91,9 +101,14 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
         XCTAssertTrue(scope.submissions.release(claim))
         XCTAssertTrue(claim.cancellation.isFinalized)
         XCTAssertNil(session.composerStartCancellation)
+        }
     }
 
     func testWithdrawRestoresOnceAboveNewTypingButJoinsTheRealProducer() async throws {
+        try await performtestWithdrawRestoresOnceAboveNewTypingButJoinsTheRealProducer()
+    }
+
+    @MainActor private func performtestWithdrawRestoresOnceAboveNewTypingButJoinsTheRealProducer() async throws {
         let (scope, session, command) = boundFixture()
         let target = try XCTUnwrap(scope.submissions.programmaticTarget(command))
         let submission = AgentComposerSubmitAttempt(id: UUID(), target: target, inputRevision: 0, noticeRevision: 0, rawDraftSnapshot: "original")
@@ -143,6 +158,7 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
     }
 
     func testPresentationDepartureWithdrawsUnsentSteerWithoutStoppingItsOriginalRun() throws {
+        try MainActor.assumeIsolated {
         let (scope, session, command) = boundFixture()
         let runID = UUID()
         session.installRunID(runID)
@@ -164,9 +180,11 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
         XCTAssertEqual(session.activeRunAttemptID, attemptID)
         XCTAssertTrue(session.runState.isActive)
         XCTAssertTrue(stopFence.permitsStart(of: session))
+        }
     }
 
     func testInitialPreparationCapabilityDoesNotAuthorizeGenericLocationChanges() throws {
+        try MainActor.assumeIsolated {
         let (scope, session, command) = boundFixture()
         let target = try XCTUnwrap(scope.submissions.programmaticTarget(command))
         guard case let .claimed(claim) = scope.submissions.claim(attempt(target), command: command) else { return XCTFail("Expected claim") }
@@ -182,9 +200,11 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
         )), .blocked(.targetBusy))
         session.isChangingExecutionLocation = false
         session.isPreparingInitialWorktree = false
+        }
     }
 
     func testRunPrologueUpgradesComposerStopWithoutRestoringSentInput() throws {
+        try MainActor.assumeIsolated {
         let (scope, session, command) = boundFixture()
         let target = try XCTUnwrap(scope.submissions.programmaticTarget(command))
         guard case let .claimed(claim) = scope.submissions.claim(attempt(target), command: command) else { return XCTFail("Expected claim") }
@@ -207,9 +227,11 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
         claim.cancellation.releaseProducer()
         XCTAssertEqual(session.draftText, "")
         session.runState = .cancelled
+        }
     }
 
     func testActiveRunAdmittedProducerRetainsClaimUntilLaunchOrRelease() throws {
+        try MainActor.assumeIsolated {
         let (scope, session, command) = boundFixture()
         let attemptID = session.beginRunAttempt(source: "active-run-producer-test")
         session.installRunID(UUID())
@@ -256,9 +278,11 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
             return XCTFail("Releasing the retained producer must allow a successor claim")
         }
         XCTAssertTrue(scope.submissions.release(next))
+        }
     }
 
     func testDestinationAliasWithdrawsSourceAndRebindingFailsClosed() throws {
+        try MainActor.assumeIsolated {
         let scope = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in }).makeScope()
         let source = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
         let destination = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
@@ -296,9 +320,11 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
         XCTAssertNil(scope.submissions.dispatchCommand(for: next, on: destination))
         XCTAssertFalse(next.cancellation.canWithdraw(on: source))
         XCTAssertFalse(next.cancellation.withdraw(on: source))
+        }
     }
 
     func testOldPendingAdmissionCannotWithdrawSuccessorClaim() throws {
+        try MainActor.assumeIsolated {
         let (scope, session, command) = boundFixture()
         let target = try XCTUnwrap(scope.submissions.programmaticTarget(command))
         guard case let .claimed(first) = scope.submissions.claim(attempt(target), command: command) else { return XCTFail("Expected claim") }
@@ -314,9 +340,11 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
         XCTAssertFalse(admission.claim(for: session))
         XCTAssertFalse(first.cancellation.withdraw(on: session))
         XCTAssertTrue(scope.submissions.isCurrent(next))
+        }
     }
 
     func testBlockedSteerRecoveryIsNotGatedByStopAdmissionOrWriterRetirement() throws {
+        try MainActor.assumeIsolated {
         let (scope, session, command) = boundFixture()
         _ = session.beginRunAttempt(source: "existing-run")
         session.installRunID(UUID())
@@ -332,9 +360,11 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
         claim.cancellation.restoreOwedDraftIfNeeded(message: "Late duplicate")
         XCTAssertEqual(session.draftText, "blocked steer\nnew text")
         session.runState = .cancelled
+        }
     }
 
     func testUnrelatedPrologueCannotDiscardBlockedComposerRecovery() throws {
+        try MainActor.assumeIsolated {
         let (scope, session, command) = boundFixture()
         let target = try XCTUnwrap(scope.submissions.programmaticTarget(command))
         guard case let .claimed(claim) = scope.submissions.claim(attempt(target), command: command) else { return XCTFail("Expected claim") }
@@ -343,9 +373,11 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
         _ = session.beginRunAttempt(source: "unrelated-follow-up")
         claim.cancellation.restoreOwedDraftIfNeeded(message: "The composer target changed.")
         XCTAssertEqual(session.draftText, "not sent")
+        }
     }
 
     func testTerminalOnlyBookkeepingCannotUpgradeOrReleaseAPendingProducer() throws {
+        try MainActor.assumeIsolated {
         let (scope, session, command) = boundFixture()
         let target = try XCTUnwrap(scope.submissions.programmaticTarget(command))
         guard case let .claimed(claim) = scope.submissions.claim(attempt(target), command: command) else { return XCTFail("Expected claim") }
@@ -357,9 +389,11 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
         XCTAssertTrue(session.isComposerSubmissionInFlight)
         claim.cancellation.releaseProducer()
         XCTAssertTrue(claim.cancellation.isFinalized)
+        }
     }
 
     func testInternalPreparationCancellationDoesNotPoisonTheFinalStartFence() throws {
+        try MainActor.assumeIsolated {
         let (scope, session, command) = boundFixture()
         let target = try XCTUnwrap(scope.submissions.programmaticTarget(command))
         guard case let .claimed(claim) = scope.submissions.claim(attempt(target), command: command) else { return XCTFail("Expected claim") }
@@ -373,9 +407,12 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
         XCTAssertTrue(claim.cancellation.withdraw(on: session))
         XCTAssertFalse(handedOff.permitsStart(of: session))
         XCTAssertNil(claim.cancellation.pendingStartFence(for: session), "Stop may not refresh a deferred producer's fence")
+        }
     }
 
     func testDestinationCapabilitySurvivesSourceRemovalThenCleansUpIndependently() throws {
+        try MainActor.assumeIsolated {
+        @MainActor
         func prepare() throws -> (AgentSessionRuntimeStore.Scope, AgentTabSession, AgentComposerStartCancellation) {
             let scope = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in }).makeScope()
             let source = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
@@ -401,9 +438,11 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
         XCTAssertNil(destination.composerStartCancellation)
         XCTAssertFalse(destination.isComposerSubmissionInFlight)
         withExtendedLifetime(scope) {}
+        }
     }
 
     func testProgrammaticClaimWithoutPresentationRotatesTokenAndNeverTouchesDraft() throws {
+        try MainActor.assumeIsolated {
         let (scope, session, command) = boundFixture()
         session.draftText = "local draft"
         let generation = session.draftMutationGeneration
@@ -419,9 +458,11 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
         XCTAssertTrue(scope.submissions.release(claim))
         guard case let .rejected(reason) = scope.submissions.claim(submission, command: command) else { return XCTFail("Stale token accepted") }
         XCTAssertEqual(reason, .targetRejected(reason: "submission_token_mismatch"))
+        }
     }
 
     func testClaimPinsWriterButCleanupSurvivesRetirementAndCannotClearSuccessor() throws {
+        try MainActor.assumeIsolated {
         let (scope, session, command) = boundFixture()
         let target = try XCTUnwrap(scope.submissions.programmaticTarget(command))
         guard case let .claimed(claim) = scope.submissions.claim(attempt(target), command: command) else { return XCTFail("Expected claim") }
@@ -435,9 +476,11 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
         XCTAssertFalse(scope.submissions.release(claim))
         XCTAssertEqual(session.activeComposerSubmitAttempt?.id, successor.id)
         session.activeComposerSubmitAttempt = nil
+        }
     }
 
     func testReacquiredBindingRejectsOldTargetAndOldClaimCannotClearReplacementObject() throws {
+        try MainActor.assumeIsolated {
         let (scope, session, command) = boundFixture()
         let target = try XCTUnwrap(scope.submissions.programmaticTarget(command))
         scope.replaceSessions([:])
@@ -460,9 +503,11 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
         XCTAssertNil(session.activeComposerSubmitAttempt)
         XCTAssertEqual(replacement.activeComposerSubmitAttempt?.id, replacementAttempt.id)
         replacement.activeComposerSubmitAttempt = nil
+        }
     }
 
     func testLocalUnboundClaimFollowsOnlyItsAdmittedCreationWriter() throws {
+        try MainActor.assumeIsolated {
         let scope = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in }).makeScope()
         let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
         scope.replaceSessions([session.tabID: session])
@@ -483,5 +528,6 @@ final class AgentSessionComposerSubmitRuntimeTests: XCTestCase {
         XCTAssertTrue(scope.submissions.isCurrent(claim))
         XCTAssertThrowsError(try scope.admit(session: session), "Ordinary input still requires the first configured save")
         XCTAssertTrue(scope.submissions.release(claim))
+        }
     }
 }

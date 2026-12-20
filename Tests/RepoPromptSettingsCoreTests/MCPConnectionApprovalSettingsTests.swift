@@ -2,9 +2,12 @@ import Foundation
 @testable import RepoPromptSettingsCore
 import XCTest
 
+#if canImport(Darwin)
 @MainActor
+#endif
 final class MCPConnectionApprovalSettingsTests: XCTestCase {
     func testStrictApprovalDefaultsOffAndPersistsBothChoicesWithoutChangingSiblingSettings() throws {
+        try MainActor.assumeIsolated {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -21,9 +24,11 @@ final class MCPConnectionApprovalSettingsTests: XCTestCase {
             XCTAssertEqual(reloaded.mcpStrictConnectionApproval(), strict)
             XCTAssertTrue(reloaded.mcpAutoStart())
         }
+        }
     }
 
     func testSettingsFilesWithoutStrictKeyDecodeWithAlwaysAllowDefault() throws {
+        try MainActor.assumeIsolated {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -52,13 +57,16 @@ final class MCPConnectionApprovalSettingsTests: XCTestCase {
             XCTAssertFalse(store.mcpStrictConnectionApproval(), "v\(version)")
             XCTAssertTrue(store.mcpAutoStart(), "v\(version)")
         }
+        }
     }
 
     func testStrictSettingDoesNotRaiseRequiredSchemaVersion() {
+        MainActor.assumeIsolated {
         let base = GlobalSettingsDocument(scalarPreferences: GlobalScalarPreferences(mcp: .init(autoStart: true)))
         let strict = GlobalSettingsDocument(
             scalarPreferences: GlobalScalarPreferences(mcp: .init(autoStart: true, strictConnectionApproval: true))
         )
         XCTAssertEqual(strict.requiredSchemaVersion, base.requiredSchemaVersion)
+        }
     }
 }

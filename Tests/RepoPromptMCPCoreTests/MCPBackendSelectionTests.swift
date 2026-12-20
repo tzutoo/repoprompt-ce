@@ -1,7 +1,17 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 @testable import RepoPromptMCPCore
 import XCTest
+
+#if canImport(Darwin)
+    private let socketStreamType: Int32 = SOCK_STREAM
+#else
+    private let socketStreamType: Int32 = Int32(SOCK_STREAM.rawValue)
+#endif
 
 final class MCPBackendSelectionTests: XCTestCase {
     func testAvailabilityProbeRequiresPrivateDirectoryAndSocket() throws {
@@ -9,9 +19,9 @@ final class MCPBackendSelectionTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: directory) }
         let socketURL = directory.appendingPathComponent("probe.sock")
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        let fd = socket(AF_UNIX, socketStreamType, 0)
         XCTAssertGreaterThanOrEqual(fd, 0)
-        defer { Darwin.close(fd) }
+        defer { close(fd) }
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         let bytes = socketURL.path.utf8CString
@@ -24,7 +34,11 @@ final class MCPBackendSelectionTests: XCTestCase {
         }
         let result = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                #if canImport(Darwin)
+                    Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                #else
+                    Glibc.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                #endif
             }
         }
         XCTAssertEqual(result, 0)

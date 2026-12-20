@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(OSLog)
+#if canImport(OSLog)
 import OSLog
+#endif
+#endif
 import RepoPromptCodeMapCore
 import RepoPromptFileSystem
 import RepoPromptFoundation

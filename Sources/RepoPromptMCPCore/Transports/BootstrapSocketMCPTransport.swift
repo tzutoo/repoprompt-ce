@@ -15,6 +15,7 @@ import RepoPromptShared
 import SystemPackage
 
 #if canImport(Darwin)
+
     import Darwin
 #elseif canImport(Glibc)
     import Glibc
@@ -22,6 +23,13 @@ import SystemPackage
 
 /// A bounded receive queue cannot recover after losing a protocol frame. Seal
 /// ingress synchronously on the reader queue, before actor teardown is scheduled.
+#if !canImport(os)
+    // DispatchSerialQueue (Apple `os` module) is a serial DispatchQueue;
+    // Linux/Windows Dispatch has no such type, and a default DispatchQueue
+    // is already serial.
+    typealias DispatchSerialQueue = DispatchQueue
+#endif
+
 struct BootstrapSocketReceiveBufferOverflowError: Error, Equatable, LocalizedError {
     let capacity: Int
 

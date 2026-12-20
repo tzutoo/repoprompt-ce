@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptPlatform
 
 /// Durable, non-secret admission metadata. Conservative rolling-day caps survive relaunches.
 /// A corrupt/unwritable record denies background work; manual refresh remains independent.
@@ -62,7 +63,9 @@ package actor ProviderUsageRefreshBudget {
             guard FileManager.default.createFile(atPath: temporaryPath, contents: data, attributes: fileAttributes) else { return false }
             defer { try? FileManager.default.removeItem(at: temporary) }
             if FileManager.default.fileExists(atPath: urlPath) {
-                _ = try FileManager.default.replaceItemAt(url, withItemAt: temporary)
+                // Atomically replaces the destination with the 0o600 temporary
+                // inode (corelibs replaceItemAt is unreliable off-Darwin).
+                try PlatformFileIO.atomicRename(from: temporary, to: url)
             } else { try FileManager.default.moveItem(at: temporary, to: url) }
             records = next
             return true

@@ -1,9 +1,12 @@
-import CoreGraphics
 import Foundation
-import ImageIO
 import RepoPromptDomainRuntime
-import UniformTypeIdentifiers
 import XCTest
+
+#if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+    import CoreGraphics
+    import ImageIO
+    import UniformTypeIdentifiers
+#endif
 
 final class AgentSessionAttachmentStoreTests: XCTestCase {
     private var baseURL: URL!
@@ -51,6 +54,7 @@ final class AgentSessionAttachmentStoreTests: XCTestCase {
         XCTAssertEqual(result.evictedPaths, [])
     }
 
+#if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
     func testGenericFileFactsSurviveRetentionRepairAndHandoffWithoutImageConversion() throws {
         let limits = AgentSessionAttachmentStore.Limits(
             maxRetainedImageBytes: 1, downscaledLongEdgePixels: 1, maxSessionFolderBytes: .max
@@ -79,6 +83,7 @@ final class AgentSessionAttachmentStoreTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), bytes)
         }
     }
+#endif
 
     func testRetainNeverMovesFilesOutsideTheTemporaryRoot() throws {
         let store = AgentSessionAttachmentStore(agentSessionsFolder: agentSessionsFolder)
@@ -321,6 +326,7 @@ final class AgentSessionAttachmentStoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: temporary.path))
     }
 
+#if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
     func testOversizedImageIsKeptAsDownscaledCopy() throws {
         let limits = AgentSessionAttachmentStore.Limits(
             maxRetainedImageBytes: 1024,
@@ -346,6 +352,7 @@ final class AgentSessionAttachmentStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: temporaryFile.path))
         XCTAssertTrue(store.isRetainedPath(path, sessionID: sessionID))
     }
+#endif
 
     func testSessionCapEvictsOldestImagesFirst() throws {
         let limits = AgentSessionAttachmentStore.Limits(
@@ -539,6 +546,7 @@ final class AgentSessionAttachmentStoreTests: XCTestCase {
         try (FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value
     }
 
+#if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
     private func pixelSize(of url: URL) -> CGSize? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -547,8 +555,10 @@ final class AgentSessionAttachmentStoreTests: XCTestCase {
         else { return nil }
         return CGSize(width: width, height: height)
     }
+#endif
 
     /// Writes a noisy (poorly compressible) opaque PNG so its size exceeds a small byte limit.
+#if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
     private func writeNoisePNG(to url: URL, width: Int, height: Int) throws {
         let bytesPerRow = width * 4
         var pixels = [UInt8](repeating: 255, count: bytesPerRow * height)
@@ -575,4 +585,5 @@ final class AgentSessionAttachmentStoreTests: XCTestCase {
         CGImageDestinationAddImage(destination, cgImage, nil)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
     }
+#endif
 }
