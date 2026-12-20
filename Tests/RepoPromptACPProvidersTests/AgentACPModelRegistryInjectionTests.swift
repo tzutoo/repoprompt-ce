@@ -36,7 +36,7 @@ final class AgentACPModelRegistryInjectionTests: XCTestCase {
     }
 
     #if canImport(Darwin)
-    @MainActor
+        @MainActor
     #endif
     func testSharedWarmKeepsLiveSnapshotAndInvalidatesOnlyOnce() async {
         let store = ACPRegistryMemoryStore()
@@ -138,7 +138,7 @@ final class AgentACPModelRegistryInjectionTests: XCTestCase {
     }
 
     #if canImport(Darwin)
-    @MainActor
+        @MainActor
     #endif
     func testResetGenerationRejectsParkedWarmCompletion() async {
         let store = ACPRegistryMemoryStore()

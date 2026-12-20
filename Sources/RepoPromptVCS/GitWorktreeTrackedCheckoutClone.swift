@@ -207,32 +207,32 @@ package enum GitWorktreeTrackedCheckoutClone {
             sourceRoot: URL,
             destination: URL
         ) -> Result<VolumeProbe, GitWorktreeTrackedCloneIneligibility> {
-        var sourceStatus = statfs()
-        guard statfs(sourceRoot.path, &sourceStatus) == 0,
-              let anchor = nearestExistingAncestor(of: destination)
-        else { return .failure(.volumeUnavailable) }
-        var destinationStatus = statfs()
-        guard statfs(anchor.path, &destinationStatus) == 0 else { return .failure(.volumeUnavailable) }
-        guard fileSystemTypeName(sourceStatus) == "apfs",
-              fileSystemTypeName(destinationStatus) == "apfs"
-        else { return .failure(.volumeNotAPFS) }
-        guard sourceStatus.f_fsid.val.0 == destinationStatus.f_fsid.val.0,
-              sourceStatus.f_fsid.val.1 == destinationStatus.f_fsid.val.1
-        else { return .failure(.differentVolume) }
-        let values = try? sourceRoot.resourceValues(forKeys: [
-            .volumeSupportsFileCloningKey,
-            .volumeSupportsCaseSensitiveNamesKey
-        ])
-        guard values?.volumeSupportsFileCloning == true else { return .failure(.volumeCloningUnsupported) }
-        return .success(VolumeProbe(caseSensitive: values?.volumeSupportsCaseSensitiveNames == true))
-    }
-
-    private static func fileSystemTypeName(_ status: statfs) -> String {
-        var name = status.f_fstypename
-        return withUnsafeBytes(of: &name) { buffer in
-            String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
+            var sourceStatus = statfs()
+            guard statfs(sourceRoot.path, &sourceStatus) == 0,
+                  let anchor = nearestExistingAncestor(of: destination)
+            else { return .failure(.volumeUnavailable) }
+            var destinationStatus = statfs()
+            guard statfs(anchor.path, &destinationStatus) == 0 else { return .failure(.volumeUnavailable) }
+            guard fileSystemTypeName(sourceStatus) == "apfs",
+                  fileSystemTypeName(destinationStatus) == "apfs"
+            else { return .failure(.volumeNotAPFS) }
+            guard sourceStatus.f_fsid.val.0 == destinationStatus.f_fsid.val.0,
+                  sourceStatus.f_fsid.val.1 == destinationStatus.f_fsid.val.1
+            else { return .failure(.differentVolume) }
+            let values = try? sourceRoot.resourceValues(forKeys: [
+                .volumeSupportsFileCloningKey,
+                .volumeSupportsCaseSensitiveNamesKey
+            ])
+            guard values?.volumeSupportsFileCloning == true else { return .failure(.volumeCloningUnsupported) }
+            return .success(VolumeProbe(caseSensitive: values?.volumeSupportsCaseSensitiveNames == true))
         }
-    }
+
+        private static func fileSystemTypeName(_ status: statfs) -> String {
+            var name = status.f_fstypename
+            return withUnsafeBytes(of: &name) { buffer in
+                String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
+            }
+        }
     #endif
 
     private static func nearestExistingAncestor(of url: URL) -> URL? {

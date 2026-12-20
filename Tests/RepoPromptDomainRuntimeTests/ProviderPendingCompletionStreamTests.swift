@@ -4,7 +4,7 @@ import RepoPromptDomainRuntime
 import XCTest
 
 #if canImport(Darwin)
-@MainActor
+    @MainActor
 #endif
 final class ProviderPendingCompletionStreamTests: XCTestCase {
     func testPendingCompletionReportsLivenessUntilSettledThenDeliversAnswer() async throws {

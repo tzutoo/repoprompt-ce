@@ -3,14 +3,14 @@ import Foundation
 @testable import RepoPromptSettingsCore
 import XCTest
 
-/// Credential transitions for the Codex usage transport.
-///
-/// The fake models the upstream property that matters: an app-server process reads managed
-/// credentials once when it starts and does not pick up a sign-in or restored access that
-/// happens in another process. Recovery must therefore come from replacing the owned
-/// transport, never from asking the same process again.
+// Credential transitions for the Codex usage transport.
+//
+// The fake models the upstream property that matters: an app-server process reads managed
+// credentials once when it starts and does not pick up a sign-in or restored access that
+// happens in another process. Recovery must therefore come from replacing the owned
+// transport, never from asking the same process again.
 #if canImport(Darwin)
-@MainActor
+    @MainActor
 #endif
 final class CodexQuotaCredentialTransitionTests: XCTestCase {
     // MARK: - Test doubles

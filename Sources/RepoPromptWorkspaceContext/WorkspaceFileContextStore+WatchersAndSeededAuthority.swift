@@ -6,16 +6,17 @@
 #endif
 import Dispatch
 import Foundation
-import RepoPromptPlatform
 import RepoPromptCodeMapCore
 import RepoPromptDomainRuntime
 import RepoPromptFileSystem
 import RepoPromptFoundation
 import RepoPromptInstrumentation
+import RepoPromptPlatform
 import RepoPromptSettingsCore
 import RepoPromptShared
 import RepoPromptVCS
 import RepoPromptWorkspaceCore
+
 #if DEBUG
     #if canImport(CryptoKit)
         import CryptoKit

@@ -134,7 +134,7 @@ package final class DaemonFileSecurePlainStringStore: SecurePlainStringStoring, 
 
 // MARK: - Selection, CodeMap & Workspace Records
 
-package struct DaemonLineSlice: Codable, Sendable, Equatable {
+package struct DaemonLineSlice: Codable, Equatable {
     package let startLine: Int
     package let endLine: Int
 
@@ -144,14 +144,14 @@ package struct DaemonLineSlice: Codable, Sendable, Equatable {
     }
 }
 
-package enum DaemonSelectionMode: String, Codable, Sendable {
+package enum DaemonSelectionMode: String, Codable {
     case full
     case slice
     case codemap
     case autoMap = "auto_map"
 }
 
-package struct DaemonWorkspaceSelectionEntry: Codable, Sendable, Equatable {
+package struct DaemonWorkspaceSelectionEntry: Codable, Equatable {
     package var path: String
     package var mode: DaemonSelectionMode
     package var slices: [DaemonLineSlice]
@@ -167,7 +167,7 @@ package struct DaemonWorkspaceSelectionEntry: Codable, Sendable, Equatable {
     }
 }
 
-package struct DaemonWorkspaceRecord: Codable, Sendable, Equatable {
+package struct DaemonWorkspaceRecord: Codable, Equatable {
     package let id: String
     package let catalogUUID: UUID
     package var name: String
@@ -182,7 +182,7 @@ package struct DaemonWorkspaceRecord: Codable, Sendable, Equatable {
     }
 }
 
-package struct DaemonCodeMapRootStatus: Codable, Sendable, Equatable {
+package struct DaemonCodeMapRootStatus: Codable, Equatable {
     package var rootPath: String
     package var state: String // "idle" | "indexing" | "ready" | "paused" | "error"
     package var indexedFiles: Int
@@ -191,7 +191,7 @@ package struct DaemonCodeMapRootStatus: Codable, Sendable, Equatable {
     package var lastError: String?
 }
 
-package struct DaemonCodeMapFileStructure: Codable, Sendable, Equatable {
+package struct DaemonCodeMapFileStructure: Codable, Equatable {
     package let path: String
     package let language: String
     package let apiDescription: String
@@ -199,7 +199,7 @@ package struct DaemonCodeMapFileStructure: Codable, Sendable, Equatable {
     package let tokenCount: Int
 }
 
-package struct DaemonOverseerRecord: Codable, Sendable, Equatable {
+package struct DaemonOverseerRecord: Codable, Equatable {
     package let id: String
     package let overseerSessionId: String
     package let targetSessionId: String
@@ -208,13 +208,13 @@ package struct DaemonOverseerRecord: Codable, Sendable, Equatable {
     package var lastWakeISO8601: String?
 }
 
-package struct DaemonMCPToolPolicyEntry: Codable, Sendable, Equatable {
+package struct DaemonMCPToolPolicyEntry: Codable, Equatable {
     package let name: String
     package var enabled: Bool
     package var policy: String // "allow" | "ask" | "deny"
 }
 
-package enum DaemonEngineError: Error, Sendable {
+package enum DaemonEngineError: Error {
     case invalidParams(String)
     case noWorkspace
     case workspaceNotFound(String)
@@ -231,7 +231,7 @@ package enum DaemonEngineError: Error, Sendable {
 /// Composes the real cross-platform first-party RepoPrompt CE engines once per resident daemon
 /// instance, isolated cleanly to the daemon's profile/state directory.
 package actor DaemonEngineContainer {
-    package struct StorageLayout: Sendable {
+    package struct StorageLayout {
         package let stateDirectory: URL
         package let settingsFileURL: URL
         package let daemonSettingsURL: URL
@@ -271,7 +271,7 @@ package actor DaemonEngineContainer {
         }
     }
 
-    package struct CredentialSpec: Sendable {
+    package struct CredentialSpec {
         package let id: String
         package let label: String
         package let envKeys: [String]
@@ -2261,7 +2261,7 @@ package actor DaemonEngineContainer {
         codeMapCache[fileURL.path] = structure
         // Update indexed count on owning root status if tracked.
         for (root, var status) in codeMapStatuses where fileURL.path.hasPrefix(root) {
-            status.indexedFiles = min(status.totalSupportedFiles, max(status.indexedFiles, codeMapCache.keys.filter { $0.hasPrefix(root) }.count))
+            status.indexedFiles = min(status.totalSupportedFiles, max(status.indexedFiles, codeMapCache.keys.count(where: { $0.hasPrefix(root) })))
             codeMapStatuses[root] = status
         }
         return structure

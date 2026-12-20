@@ -57,7 +57,7 @@ package final class FileHandleChunkChannel: @unchecked Sendable {
                         break
                     }
                     if let self {
-                        self.yield(chunk)
+                        yield(chunk)
                     } else {
                         continuation.yield(chunk)
                     }

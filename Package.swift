@@ -195,18 +195,17 @@ let testTargetSwiftSettings: [SwiftSetting]
     testTargetSwiftSettings = []
 #endif
 
-// The Sparkle XCFramework binary target cannot map artifacts on
-// Linux/Windows ("binary target 'Sparkle' could not be mapped"), which fails
-// graph loading for every target. On non-macOS hosts, substitute a stub
-// target with the same module name; the consuming app target is macOS-only
-// and is never built there.
+/// The Sparkle XCFramework binary target cannot map artifacts on
+/// Linux/Windows ("binary target 'Sparkle' could not be mapped"), which fails
+/// graph loading for every target. On non-macOS hosts, substitute a stub
+/// target with the same module name; the consuming app target is macOS-only
+/// and is never built there.
 let sparkleTarget: Target
 #if os(macOS)
     sparkleTarget = .binaryTarget(name: "Sparkle", path: "Vendor/Sparkle/Sparkle.xcframework")
 #else
     sparkleTarget = .target(name: "Sparkle", path: "Vendor/SparkleStub")
 #endif
-
 
 /// Products on every host. The macOS app and Iroh spike products are
 /// appended on macOS hosts only (their targets do not exist elsewhere).
@@ -227,704 +226,703 @@ var packageProducts: [Product] = [
 /// build the whole package graph) do not try to build SwiftUI/AppKit
 /// or the Rust-FFI Iroh transport there.
 var packageTargets: [Target] = [
-        // The app and nested provider package compile the same provider source.
-        .target(
-            name: "RepoPromptClaudeCompatibleProvider",
-            path: "Packages/RepoPromptAgentProviders/Sources/RepoPromptClaudeCompatibleProvider",
-            swiftSettings: [.define("DEBUG", .when(configuration: .debug)), .swiftLanguageMode(.v5)]
-        ),
-        .target(
-            name: "RepoPromptPiProvider",
-            path: "Packages/RepoPromptAgentProviders/Sources/RepoPromptPiProvider",
-            swiftSettings: [.define("DEBUG", .when(configuration: .debug)), .swiftLanguageMode(.v5)]
-        ),
-        .target(
-            name: "RepoPromptClaudeProvider",
-            dependencies: [
-                "RepoPromptAgentProviderContracts",
-                "RepoPromptAIContracts",
-                "RepoPromptDomainRuntime",
-                "RepoPromptFoundation",
-                "RepoPromptPlatform",
-                "RepoPromptProcess",
-                "RepoPromptProviderQuota",
-                "RepoPromptClaudeCompatibleProvider"
-            ],
-            path: "Sources/RepoPromptClaudeProvider"
-        ),
-        .testTarget(
-            name: "RepoPromptClaudeProviderTests",
-            dependencies: ["RepoPromptClaudeProvider", "RepoPromptAgentProviderContracts", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptPlatform", "RepoPromptProcess"],
-            path: "Tests/RepoPromptClaudeProviderTests"
-        ),
-        .target(
-            name: "RepoPromptPiRuntime",
-            dependencies: [
-                "RepoPromptAgentProviderContracts",
-                "RepoPromptAIContracts",
-                "RepoPromptDomainRuntime",
-                "RepoPromptFoundation",
-                "RepoPromptMCPCore",
-                "RepoPromptPlatform",
-                "RepoPromptProcess",
-                "RepoPromptSecureStorage",
-                "RepoPromptSettingsCore",
-                "RepoPromptShared",
-                "RepoPromptPiProvider"
-            ],
-            path: "Sources/RepoPromptPiRuntime",
-            swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
-        ),
-        .testTarget(
-            name: "RepoPromptPiRuntimeTests",
-            dependencies: [
-                "RepoPromptPiRuntime",
-                "RepoPromptAgentProviderContracts",
-                "RepoPromptAIContracts",
-                "RepoPromptDomainRuntime",
-                "RepoPromptPlatform",
-                "RepoPromptProcess",
-                "RepoPromptSecureStorage",
-                "RepoPromptSettingsCore",
-                "RepoPromptShared"
-            ],
-            path: "Tests/RepoPromptPiRuntimeTests",
-            swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
-        ),
-        .target(
-            name: "RepoPromptAgentProviderContracts",
-            dependencies: ["RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptProviderQuota"],
-            path: "Sources/RepoPromptAgentProviderContracts",
-            swiftSettings: swift6LanguageMode
-        ),
-        .testTarget(
-            name: "RepoPromptAgentProviderContractsTests",
-            dependencies: ["RepoPromptAgentProviderContracts", "RepoPromptAIContracts", "RepoPromptDomainRuntime"],
-            path: "Tests/RepoPromptAgentProviderContractsTests",
-            swiftSettings: testTargetSwiftSettings
-        ),
-        .target(
-            name: "RepoPromptHTTPProviders",
-            dependencies: [
-                "RepoPromptAgentProviderContracts", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptFoundation", "RepoPromptPlatform",
-                .product(name: "SwiftOpenAI", package: "SwiftOpenAI"),
-                .product(name: "SwiftAnthropic", package: "SwiftAnthropic")
-            ],
-            path: "Sources/RepoPromptHTTPProviders"
-        ),
-        .testTarget(
-            name: "RepoPromptHTTPProvidersTests",
-            dependencies: [
-                "RepoPromptHTTPProviders", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptFoundation",
-                .product(name: "SwiftOpenAI", package: "SwiftOpenAI"),
-                .product(name: "SwiftAnthropic", package: "SwiftAnthropic")
-            ],
-            path: "Tests/RepoPromptHTTPProvidersTests"
-        ),
-        .target(
-            name: "RepoPromptCodexProvider",
-            dependencies: ["CCodexZstdDecoder", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptMCPCore", "RepoPromptPlatform", "RepoPromptProcess", "RepoPromptProviderQuota", "RepoPromptShared", "RepoPromptAgentProviderContracts", "RepoPromptFoundation", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))],
-            path: "Sources/RepoPromptCodexProvider",
-            swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
-        ),
-        .testTarget(
-            name: "RepoPromptCodexProviderTests",
-            dependencies: ["RepoPromptCodexProvider", "RepoPromptAIContracts", "RepoPromptPlatform", "RepoPromptShared", "RepoPromptDomainRuntime", "RepoPromptProcess", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))],
-            path: "Tests/RepoPromptCodexProviderTests"
-        ),
-        .target(
-            name: "RepoPromptACPProviders",
-            dependencies: [
-                "RepoPromptAgentProviderContracts",
-                "RepoPromptAIContracts",
-                "RepoPromptDomainRuntime",
-                "RepoPromptFoundation",
-                "RepoPromptMCPCore",
-                "RepoPromptPlatform",
-                "RepoPromptProcess",
-                "RepoPromptSecureStorage",
-                "RepoPromptSettingsCore",
-                "RepoPromptShared"
-            ],
-            path: "Sources/RepoPromptACPProviders",
-            swiftSettings: [.define("DEBUG", .when(configuration: .debug)), .enableUpcomingFeature("BareSlashRegexLiterals")]
-        ),
-        .testTarget(
-            name: "RepoPromptACPProvidersTests",
-            dependencies: [
-                "RepoPromptACPProviders",
-                "RepoPromptAgentProviderContracts",
-                "RepoPromptAIContracts",
-                "RepoPromptDomainRuntime",
-                "RepoPromptFileSystem",
-                "RepoPromptFoundation",
-                "RepoPromptPlatform",
-                "RepoPromptProcess",
-                "RepoPromptSecureStorage",
-                "RepoPromptSettingsCore"
-            ],
-            path: "Tests/RepoPromptACPProvidersTests"
-        ),
-        .target(
-            name: "RepoPromptAIContracts",
-            dependencies: [],
-            path: "Sources/RepoPromptAIContracts",
-            swiftSettings: swift6LanguageMode
-        ),
-        .testTarget(
-            name: "RepoPromptAIContractsTests",
-            dependencies: ["RepoPromptAIContracts"],
-            path: "Tests/RepoPromptAIContractsTests",
-            swiftSettings: testTargetSwiftSettings
-        ),
-        .target(
-            name: "RepoPromptProviderQuota",
-            dependencies: ["RepoPromptPlatform"],
-            path: "Sources/RepoPromptProviderQuota",
-            swiftSettings: swift6LanguageMode
-        ),
-        .testTarget(
-            name: "RepoPromptProviderQuotaTests",
-            dependencies: ["RepoPromptProviderQuota"],
-            path: "Tests/RepoPromptProviderQuotaTests",
-            swiftSettings: testTargetSwiftSettings
-        ),
-        .target(
-            name: "RepoPromptAgentRuntime",
-            dependencies: [
-                "RepoPromptACPProviders",
-                "RepoPromptAgentProviderContracts",
-                "RepoPromptAIContracts",
-                "RepoPromptCodexProvider",
-                "RepoPromptDomainRuntime",
-                "RepoPromptFoundation",
-                "RepoPromptInstrumentation",
-                "RepoPromptPersistence",
-                "RepoPromptPlatform",
-                "RepoPromptSettingsCore",
-                "RepoPromptShared",
-                "RepoPromptVCS",
-                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))
-            ],
-            path: "Sources/RepoPromptAgentRuntime",
-            swiftSettings: swift6LanguageMode + [.define("DEBUG", .when(configuration: .debug))]
-        ),
-        .testTarget(
-            name: "RepoPromptAgentRuntimeTests",
-            dependencies: [
-                "RepoPromptACPProviders",
-                "RepoPromptAgentProviderContracts",
-                "RepoPromptAgentRuntime",
-                "RepoPromptAIContracts",
-                "RepoPromptCodexProvider",
-                "RepoPromptDomainRuntime",
-                "RepoPromptInstrumentation",
-                "RepoPromptPersistence",
-                "RepoPromptSettingsCore",
-                "RepoPromptShared",
-                "RepoPromptVCS",
-                "RepoPromptPlatform",
-                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))
-            ],
-            path: "Tests/RepoPromptAgentRuntimeTests",
-            swiftSettings: testTargetSwiftSettings
-        ),
-        .target(
-            name: "RepoPromptDomainRuntime",
-            dependencies: [
-                "RepoPromptAIContracts",
-                "RepoPromptShared",
-                "RepoPromptWorkspaceCore",
-                "RepoPromptC",
-                "RepoPromptCodeMapCore",
-                "RepoPromptPlatform",
-                .product(name: "Logging", package: "swift-log"),
-                .product(name: "MCP", package: "swift-sdk")
-            ],
-            path: "Sources/RepoPromptDomainRuntime",
-            swiftSettings: swift6LanguageMode + [
-                .define("DEBUG", .when(configuration: .debug))
-            ]
-        ),
-        .target(
-            name: "RepoPromptFoundation",
-            dependencies: [
-                "RepoPromptPlatform",
-                "RepoPromptWorkspaceCore",
-                "RepoPromptCodeMapCore"
-            ],
-            path: "Sources/RepoPromptFoundation",
-            swiftSettings: swift6LanguageMode + [
-                .define("DEBUG", .when(configuration: .debug))
-            ]
-        ),
-        .target(
-            name: "RepoPromptProcess",
-            dependencies: ["RepoPromptC", "RepoPromptFoundation", "RepoPromptPlatform", "RepoPromptShared"],
-            path: "Sources/RepoPromptProcess",
-            swiftSettings: swift6LanguageMode + [
-                .define("DEBUG", .when(configuration: .debug))
-            ]
-        ),
-        .testTarget(
-            name: "RepoPromptFileSystemTests",
-            dependencies: ["RepoPromptFileSystem", "RepoPromptPlatform"],
-            path: "Tests/RepoPromptFileSystemTests",
-            swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
-        ),
-        .target(
-            name: "Cuchardet",
-            path: "Vendor/UniversalCharsetDetection/Sources/Cuchardet",
-            publicHeadersPath: "include"
-        ),
-        .target(
-            name: "UniversalCharsetDetection",
-            dependencies: ["Cuchardet"],
-            path: "Vendor/UniversalCharsetDetection/Sources/UniversalCharsetDetection",
-            swiftSettings: [.swiftLanguageMode(.v5)]
-        ),
-        .target(
-            name: "RepoPromptFileSystem",
-            dependencies: ["RepoPromptFoundation", "RepoPromptDomainRuntime", "RepoPromptPlatform", "RepoPromptWorkspaceCore", "RepoPromptC", "UniversalCharsetDetection", "Cuchardet"],
-            path: "Sources/RepoPromptFileSystem",
-            swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
-        ),
-        .testTarget(
-            name: "RepoPromptVCSTests",
-            dependencies: [
-                "RepoPromptC",
-                "RepoPromptVCS",
-                "RepoPromptDomainRuntime",
-                "RepoPromptFileSystem",
-                "RepoPromptSettingsCore",
-                "RepoPromptShared",
-                "RepoPromptPlatform",
-                "RepoPromptTestSupport",
-                "RepoPromptWorkspaceCore"
-            ],
-            path: "Tests/RepoPromptVCSTests",
-            swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
-        ),
-        .target(
-            name: "RepoPromptVCS",
-            dependencies: [
-                "RepoPromptC",
-                "RepoPromptFoundation",
-                "RepoPromptPlatform",
-                "RepoPromptProcess",
-                "RepoPromptInstrumentation",
-                "RepoPromptDomainRuntime",
-                "RepoPromptFileSystem",
-                "RepoPromptSettingsCore",
-                "RepoPromptShared",
-                "RepoPromptWorkspaceCore",
-                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))
-            ],
-            path: "Sources/RepoPromptVCS",
-            swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
-        ),
-        .testTarget(
-            name: "RepoPromptPersistenceTests",
-            dependencies: ["RepoPromptPersistence", "RepoPromptCodeMapCore", "RepoPromptFoundation", "RepoPromptFileSystem", "RepoPromptVCS", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))],
-            path: "Tests/RepoPromptPersistenceTests",
-            swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
-        ),
-        .target(
-            name: "RepoPromptPersistence",
-            dependencies: ["RepoPromptCodeMapCore", "RepoPromptFileSystem", "RepoPromptPlatform", "RepoPromptVCS", "RepoPromptShared", "RepoPromptC"],
-            path: "Sources/RepoPromptPersistence",
-            swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
-        ),
-        .testTarget(
-            name: "RepoPromptSettingsCoreTests",
-            dependencies: ["RepoPromptSettingsCore", "RepoPromptAIContracts", "RepoPromptPlatform", "RepoPromptProviderQuota", "RepoPromptSecureStorage"],
-            path: "Tests/RepoPromptSettingsCoreTests",
-            swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
-        ),
-        .target(
-            name: "RepoPromptSettingsCore",
-            dependencies: ["RepoPromptAIContracts", "RepoPromptFoundation", "RepoPromptDomainRuntime", "RepoPromptPlatform", "RepoPromptProviderQuota", "RepoPromptSecureStorage", "RepoPromptShared"],
-            path: "Sources/RepoPromptSettingsCore",
-            swiftSettings: repoPromptSettingsCoreSwiftSettings
-        ),
-        .target(
-            name: "RepoPromptSecureStorage",
-            dependencies: ["RepoPromptC", "RepoPromptPlatform"],
-            path: "Sources/RepoPromptSecureStorage",
-            swiftSettings: swift6LanguageMode + [
-                .define("DEBUG", .when(configuration: .debug))
-            ]
-        ),
-        .target(
-            name: "RepoPromptInstrumentation",
-            dependencies: ["RepoPromptFoundation", "RepoPromptPlatform", "RepoPromptShared"],
-            path: "Sources/RepoPromptInstrumentation",
-            swiftSettings: swift6LanguageMode + [
-                .define("DEBUG", .when(configuration: .debug))
-            ]
-        ),
-        .target(
-            name: "RepoPromptWorkspaceCore",
-            dependencies: [.product(name: "SystemPackage", package: "swift-system")],
-            path: "Sources/RepoPromptWorkspaceCore",
-            swiftSettings: swift6LanguageMode
-        ),
-        .target(
-            name: "RepoPromptRegexCore",
-            dependencies: ["CSwiftPCRE2"],
-            path: "Sources/RepoPromptRegexCore",
-            swiftSettings: swift6LanguageMode
-        ),
-        .target(
-            name: "RepoPromptCodeMapCore",
-            dependencies: [
-                "RepoPromptRegexCore",
-                "TreeSitterScannerSupport",
-                .product(name: "SwiftTreeSitter", package: "swift-tree-sitter"),
-                .product(name: "TreeSitterC", package: "tree-sitter-c"),
-                .product(name: "TreeSitterGo", package: "tree-sitter-go"),
-                .product(name: "TreeSitterJava", package: "tree-sitter-java"),
-                .product(name: "TreeSitterJavaScript", package: "tree-sitter-javascript"),
-                .product(name: "TreeSitterPython", package: "tree-sitter-python"),
-                .product(name: "TreeSitterRust", package: "tree-sitter-rust"),
-                .product(name: "TreeSitterTypeScript", package: "tree-sitter-typescript"),
-                .product(name: "TreeSitterRuby", package: "tree-sitter-ruby"),
-                .product(name: "TreeSitterSwift", package: "tree-sitter-swift"),
-                .product(name: "TreeSitterCSharp", package: "tree-sitter-c-sharp"),
-                .product(name: "TreeSitterCPP", package: "tree-sitter-cpp"),
-                .product(name: "TreeSitterPHP", package: "tree-sitter-php"),
-                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))
-            ],
-            path: "Sources/RepoPromptCodeMapCore",
-            swiftSettings: swift6LanguageMode + [
-                .define("DEBUG", .when(configuration: .debug))
-            ]
-        ),
-        .target(
-            name: "RepoPromptWorkspaceContext",
-            dependencies: [
-                "RepoPromptC", "RepoPromptCodeMapCore", "RepoPromptDomainRuntime",
-                "RepoPromptFileSystem", "RepoPromptFoundation", "RepoPromptInstrumentation",
-                "RepoPromptPersistence", "RepoPromptPlatform", "RepoPromptRegexCore", "RepoPromptSettingsCore",
-                "RepoPromptShared", "RepoPromptVCS", "RepoPromptWorkspaceCore",
-                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))
-            ],
-            path: "Sources/RepoPromptWorkspaceContext",
-            swiftSettings: [
-                .define("DEBUG", .when(configuration: .debug)),
-                .enableUpcomingFeature("BareSlashRegexLiterals")
-            ]
-        ),
-        .target(
-            name: "RepoPromptWorkspaceContextTestSupport",
-            dependencies: [
-                "RepoPromptWorkspaceContext", "RepoPromptCodeMapCore", "RepoPromptFileSystem",
-                "RepoPromptFoundation", "RepoPromptPersistence", "RepoPromptVCS",
-                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))
-            ],
-            path: "Tests/RepoPromptWorkspaceContextTestSupport",
-            swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
-        ),
-        .testTarget(
-            name: "RepoPromptWorkspaceContextTests",
-            dependencies: [
-                "RepoPromptWorkspaceContext", "RepoPromptWorkspaceContextTestSupport",
-                "RepoPromptCodeMapCore", "RepoPromptDomainRuntime", "RepoPromptFileSystem", "RepoPromptFoundation",
-                "RepoPromptPersistence", "RepoPromptPlatform", "RepoPromptTestSupport", "RepoPromptVCS", "RepoPromptWorkspaceCore"
-            ],
-            path: "Tests/RepoPromptWorkspaceContextTests",
-            swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
-        ),
-        .target(
-            name: "RepoPromptMCPServer",
-            dependencies: [
-                "RepoPromptC", "RepoPromptDomainRuntime", "RepoPromptPlatform", "RepoPromptShared", "RepoPromptInstrumentation",
-                .product(name: "MCP", package: "swift-sdk"),
-                .product(name: "Logging", package: "swift-log")
-            ],
-            path: "Sources/RepoPromptMCPServer",
-            swiftSettings: swift6LanguageMode + [.define("DEBUG", .when(configuration: .debug))]
-        ),
-        .testTarget(
-            name: "RepoPromptMCPServerTests",
-            dependencies: ["RepoPromptMCPServer", "RepoPromptDomainRuntime", "RepoPromptPlatform", "RepoPromptShared", "RepoPromptInstrumentation", .product(name: "MCP", package: "swift-sdk"), .product(name: "Logging", package: "swift-log")],
-            path: "Tests/RepoPromptMCPServerTests",
-            swiftSettings: testTargetSwiftSettings + [.define("DEBUG", .when(configuration: .debug))]
-        ),
-        .target(name: "CCodexZstdDecoder", path: "Vendor/Zstandard"),
-        .target(
-            name: "CSQLite3",
-            path: "Vendor/SQLite3",
-            publicHeadersPath: "include",
-            cSettings: [
-                .define("SQLITE_THREADSAFE", to: "1"),
-                .define("SQLITE_ENABLE_FTS5"),
-                .define("SQLITE_OMIT_LOAD_EXTENSION", to: "1")
-            ]
-        ),
-        .target(
-            name: "RepoPromptMCPToolOutput",
-            dependencies: [
-                "RepoPromptPlatform",
-                "RepoPromptACPProviders",
-                "RepoPromptAgentRuntime",
-                "RepoPromptAIContracts",
-                "RepoPromptDomainRuntime",
-                "RepoPromptFileSystem",
-                "RepoPromptFoundation",
-                "RepoPromptSettingsCore",
-                "RepoPromptShared",
-                "RepoPromptWorkspaceContext",
-                .product(name: "MCP", package: "swift-sdk")
-            ],
-            path: "Sources/RepoPromptMCPToolOutput",
-            swiftSettings: swift6LanguageMode + [.define("DEBUG", .when(configuration: .debug))]
-        ),
-        .testTarget(
-            name: "RepoPromptMCPToolOutputTests",
-            dependencies: [
-                "RepoPromptMCPToolOutput",
-                "RepoPromptACPProviders",
-                "RepoPromptAgentRuntime",
-                "RepoPromptAIContracts",
-                "RepoPromptDomainRuntime",
-                "RepoPromptFileSystem",
-                "RepoPromptFoundation",
-                "RepoPromptWorkspaceContext",
-                .product(name: "MCP", package: "swift-sdk")
-            ],
-            path: "Tests/RepoPromptMCPToolOutputTests",
-            swiftSettings: testTargetSwiftSettings + [.define("DEBUG", .when(configuration: .debug))]
-        ),
-        .target(
-            name: "RepoPromptDaemonCore",
-            dependencies: [
-                "RepoPromptACPProviders",
-                "RepoPromptAgentProviderContracts",
-                "RepoPromptAgentRuntime",
-                "RepoPromptAIContracts",
-                "RepoPromptClaudeProvider",
-                "RepoPromptCodeMapCore",
-                "RepoPromptCodexProvider",
-                "RepoPromptDomainRuntime",
-                "RepoPromptFileSystem",
-                "RepoPromptFoundation",
-                "RepoPromptHTTPProviders",
-                "RepoPromptMCPCore",
-                "RepoPromptMCPServer",
-                "RepoPromptPersistence",
-                "RepoPromptPiRuntime",
-                "RepoPromptPlatform",
-                "RepoPromptProcess",
-                "RepoPromptProviderQuota",
-                "RepoPromptRegexCore",
-                "RepoPromptSecureStorage",
-                "RepoPromptSettingsCore",
-                "RepoPromptShared",
-                "RepoPromptVCS",
-                "RepoPromptWorkspaceContext",
-                .product(name: "Logging", package: "swift-log"),
-                .product(name: "MCP", package: "swift-sdk")
-            ],
-            path: "Sources/RepoPromptDaemonCore",
-            swiftSettings: swift6LanguageMode + [
-                .define("DEBUG", .when(configuration: .debug))
-            ]
-        ),
-        .testTarget(
-            name: "RepoPromptDaemonCoreTests",
-            dependencies: [
-                "RepoPromptACPProviders",
-                "RepoPromptAIContracts",
-                "RepoPromptDaemonCore",
-                "RepoPromptDomainRuntime",
-                "RepoPromptPersistence",
-                "RepoPromptPiRuntime",
-                "RepoPromptPlatform",
-                "RepoPromptProcess",
-                "RepoPromptSecureStorage",
-                "RepoPromptSettingsCore"
-            ],
-            path: "Tests/RepoPromptDaemonCoreTests",
-            swiftSettings: testTargetSwiftSettings + [
-                .define("DEBUG", .when(configuration: .debug))
-            ]
-        ),
-        .executableTarget(
-            name: "RepoPromptMCP",
-            dependencies: ["RepoPromptDaemonCore", "RepoPromptMCPCore", "RepoPromptPlatform", "RepoPromptShared", "RepoPromptDomainRuntime", .product(name: "Logging", package: "swift-log"), .product(name: "MCP", package: "swift-sdk"), .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"), .product(name: "SystemPackage", package: "swift-system")],
-            path: "Sources/RepoPromptMCP",
-            swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
-        ),
-        .target(
-            name: "RepoPromptMCPCore",
-            dependencies: ["RepoPromptShared", "RepoPromptDomainRuntime", "RepoPromptCodeMapCore", "RepoPromptPlatform", "RepoPromptProcess", "RepoPromptVCS", "RepoPromptC", .product(name: "Logging", package: "swift-log"), .product(name: "MCP", package: "swift-sdk"), .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"), .product(name: "SystemPackage", package: "swift-system")],
-            path: "Sources/RepoPromptMCPCore",
-            swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
-        ),
-        .target(
-            name: "RepoPromptShared",
-            dependencies: [
-                "RepoPromptC",
-                "RepoPromptPlatform",
-                .product(name: "RepoPromptRemoteProtocol", package: remoteNetworkingPackage)
-            ],
-            path: "Sources/RepoPromptShared",
-            swiftSettings: swift6LanguageMode + [
-                .define("DEBUG", .when(configuration: .debug))
-            ]
-        ),
-        .target(name: "CSwiftPCRE2", path: "Sources/CSwiftPCRE2", exclude: ["deps/sljit/sljit_src/sljitNativeARM_64.c", "deps/sljit/sljit_src/sljitSerialize.c", "deps/sljit/sljit_src/sljitUtils.c", "deps/sljit/sljit_src/sljitNativeX86_common.c", "deps/sljit/sljit_src/sljitNativeX86_64.c", "deps/sljit/sljit_src/sljitNativeX86_32.c", "deps/sljit/sljit_src/allocator_src/sljitWXExecAllocatorPosix.c", "deps/sljit/sljit_src/allocator_src/sljitProtExecAllocatorPosix.c", "deps/sljit/sljit_src/allocator_src/sljitExecAllocatorPosix.c", "deps/sljit/sljit_src/allocator_src/sljitExecAllocatorCore.c", "deps/sljit/sljit_src/allocator_src/sljitExecAllocatorApple.c", "deps/sljit/sljit_src/allocator_src/sljitExecAllocatorWindows.c", "deps/sljit/sljit_src/allocator_src/sljitWXExecAllocatorWindows.c"], publicHeadersPath: "include", cSettings: [.headerSearchPath("include"), .headerSearchPath("src"), .define("PCRE2_CODE_UNIT_WIDTH", to: "8"), .define("HAVE_CONFIG_H")]),
-        .target(
-            name: "RepoPromptC",
-            dependencies: [
-                .target(name: "CSQLite3", condition: .when(platforms: [.windows]))
-            ],
-            path: "Sources/RepoPromptC",
-            publicHeadersPath: "include",
-            cSettings: [
-                .headerSearchPath("include"),
-                .define("_GNU_SOURCE", .when(platforms: [.linux]))
-            ],
-            linkerSettings: [
-                .linkedLibrary("sqlite3", .when(platforms: [.macOS, .linux])),
-                .linkedLibrary("bcrypt", .when(platforms: [.windows])),
-                .linkedLibrary("advapi32", .when(platforms: [.windows]))
-            ]
-        ),
-        .target(
-            name: "RepoPromptPlatform",
-            dependencies: [
-                "RepoPromptC",
-                .product(name: "Logging", package: "swift-log"),
-                .product(name: "SystemPackage", package: "swift-system"),
-                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))
-            ],
-            path: "Sources/RepoPromptPlatform",
-            swiftSettings: swift6LanguageMode
-        ),
-        .testTarget(
-            name: "RepoPromptPlatformTests",
-            dependencies: [
-                "RepoPromptPlatform",
-                "RepoPromptC"
-            ],
-            path: "Tests/RepoPromptPlatformTests",
-            swiftSettings: testTargetSwiftSettings
-        ),
-        // Exact-snapshot scanner ABI fallback for the JavaScript/Python manifests, whose
-        // FileManager source probe evaluates false in this root package graph.
-        .target(name: "TreeSitterScannerSupport", path: "Sources/TreeSitterScannerSupport", sources: ["src/javascript/scanner.c", "src/python/scanner.c"], publicHeadersPath: "include"),
-        sparkleTarget,
-        .testTarget(
-            name: "RepoPromptDomainRuntimeTests",
-            dependencies: [
-                "RepoPromptAIContracts",
-                "RepoPromptDomainRuntime",
-                "RepoPromptPlatform",
-                .product(name: "MCP", package: "swift-sdk")
-            ],
-            path: "Tests/RepoPromptDomainRuntimeTests",
-            swiftSettings: testTargetSwiftSettings
-        ),
-        .testTarget(
-            name: "RepoPromptMCPCoreTests",
-            dependencies: [
-                "RepoPromptTestSandboxPreflight",
-                "RepoPromptMCPCore",
-                "RepoPromptDomainRuntime",
-                "RepoPromptPlatform",
-                "RepoPromptShared",
-                "RepoPromptTestSupport",
-                "RepoPromptVCS",
-                .product(name: "MCP", package: "swift-sdk")
-            ],
-            path: "Tests/RepoPromptMCPCoreTests"
-        ),
-        .target(
-            name: "RepoPromptTestSandboxPreflight",
-            path: "Tests/RepoPromptTestSandboxPreflight",
-            publicHeadersPath: "include",
-            linkerSettings: [.linkedFramework("Foundation", .when(platforms: [.macOS]))]
-        ),
-        // Test-only helpers shared across test targets. Production targets must never depend on it.
-        .target(
-            name: "RepoPromptTestSupport",
-            path: "Tests/RepoPromptTestSupport"
-        ),
-        .testTarget(
-            name: "RepoPromptFoundationTests",
-            dependencies: ["RepoPromptFoundation", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))],
-            path: "Tests/RepoPromptFoundationTests",
-            swiftSettings: testTargetSwiftSettings + [
-                .define("DEBUG", .when(configuration: .debug))
-            ]
-        ),
-        .testTarget(
-            name: "RepoPromptProcessTests",
-            dependencies: ["RepoPromptProcess"],
-            path: "Tests/RepoPromptProcessTests",
-            swiftSettings: testTargetSwiftSettings + [
-                .define("DEBUG", .when(configuration: .debug))
-            ]
-        ),
-        .testTarget(
-            name: "RepoPromptSecureStorageTests",
-            dependencies: ["RepoPromptSecureStorage", "RepoPromptTestSupport"],
-            path: "Tests/RepoPromptSecureStorageTests",
-            swiftSettings: testTargetSwiftSettings + [
-                .define("DEBUG", .when(configuration: .debug))
-            ]
-        ),
-        .testTarget(
-            name: "RepoPromptInstrumentationTests",
-            dependencies: ["RepoPromptInstrumentation", "RepoPromptTestSupport"],
-            path: "Tests/RepoPromptInstrumentationTests",
-            swiftSettings: testTargetSwiftSettings + [
-                .define("DEBUG", .when(configuration: .debug))
-            ]
-        ),
-        .testTarget(
-            name: "RepoPromptWorkspaceCoreTests",
-            dependencies: ["RepoPromptWorkspaceCore"],
-            path: "Tests/RepoPromptWorkspaceCoreTests",
-            swiftSettings: testTargetSwiftSettings
-        ),
-        .testTarget(
-            name: "RepoPromptRemoteProtocolTests",
-            dependencies: [.product(name: "RepoPromptRemoteProtocol", package: remoteNetworkingPackage)],
-            path: "Tests/RepoPromptRemoteProtocolTests",
-            resources: [.process("Fixtures")]
-        ),
-        .testTarget(
-            name: "RepoPromptRegexCoreTests",
-            dependencies: ["RepoPromptRegexCore"],
-            path: "Tests/RepoPromptRegexCoreTests",
-            swiftSettings: testTargetSwiftSettings
-        ),
-        .testTarget(
-            name: "RepoPromptRegexPublicAPITests",
-            dependencies: ["RepoPromptRegexCore"],
-            path: "Tests/RepoPromptRegexPublicAPITests",
-            swiftSettings: testTargetSwiftSettings
-        ),
-        .testTarget(
-            name: "RepoPromptCodeMapCoreTests",
-            dependencies: ["RepoPromptCodeMapCore", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))],
-            path: "Tests/RepoPromptCodeMapCoreTests",
-            resources: [
-                .copy("Fixtures"),
-                .copy("Goldens")
-            ],
-            swiftSettings: testTargetSwiftSettings + repoPromptCodeMapTestSwiftSettings
-        ),
-        .testTarget(
-            name: "RepoPromptCodeMapPublicAPITests",
-            dependencies: ["RepoPromptCodeMapCore"],
-            path: "Tests/RepoPromptCodeMapPublicAPITests",
-            swiftSettings: testTargetSwiftSettings
-        ),
-
+    // The app and nested provider package compile the same provider source.
+    .target(
+        name: "RepoPromptClaudeCompatibleProvider",
+        path: "Packages/RepoPromptAgentProviders/Sources/RepoPromptClaudeCompatibleProvider",
+        swiftSettings: [.define("DEBUG", .when(configuration: .debug)), .swiftLanguageMode(.v5)]
+    ),
+    .target(
+        name: "RepoPromptPiProvider",
+        path: "Packages/RepoPromptAgentProviders/Sources/RepoPromptPiProvider",
+        swiftSettings: [.define("DEBUG", .when(configuration: .debug)), .swiftLanguageMode(.v5)]
+    ),
+    .target(
+        name: "RepoPromptClaudeProvider",
+        dependencies: [
+            "RepoPromptAgentProviderContracts",
+            "RepoPromptAIContracts",
+            "RepoPromptDomainRuntime",
+            "RepoPromptFoundation",
+            "RepoPromptPlatform",
+            "RepoPromptProcess",
+            "RepoPromptProviderQuota",
+            "RepoPromptClaudeCompatibleProvider"
+        ],
+        path: "Sources/RepoPromptClaudeProvider"
+    ),
+    .testTarget(
+        name: "RepoPromptClaudeProviderTests",
+        dependencies: ["RepoPromptClaudeProvider", "RepoPromptAgentProviderContracts", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptPlatform", "RepoPromptProcess"],
+        path: "Tests/RepoPromptClaudeProviderTests"
+    ),
+    .target(
+        name: "RepoPromptPiRuntime",
+        dependencies: [
+            "RepoPromptAgentProviderContracts",
+            "RepoPromptAIContracts",
+            "RepoPromptDomainRuntime",
+            "RepoPromptFoundation",
+            "RepoPromptMCPCore",
+            "RepoPromptPlatform",
+            "RepoPromptProcess",
+            "RepoPromptSecureStorage",
+            "RepoPromptSettingsCore",
+            "RepoPromptShared",
+            "RepoPromptPiProvider"
+        ],
+        path: "Sources/RepoPromptPiRuntime",
+        swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
+    ),
+    .testTarget(
+        name: "RepoPromptPiRuntimeTests",
+        dependencies: [
+            "RepoPromptPiRuntime",
+            "RepoPromptAgentProviderContracts",
+            "RepoPromptAIContracts",
+            "RepoPromptDomainRuntime",
+            "RepoPromptPlatform",
+            "RepoPromptProcess",
+            "RepoPromptSecureStorage",
+            "RepoPromptSettingsCore",
+            "RepoPromptShared"
+        ],
+        path: "Tests/RepoPromptPiRuntimeTests",
+        swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
+    ),
+    .target(
+        name: "RepoPromptAgentProviderContracts",
+        dependencies: ["RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptProviderQuota"],
+        path: "Sources/RepoPromptAgentProviderContracts",
+        swiftSettings: swift6LanguageMode
+    ),
+    .testTarget(
+        name: "RepoPromptAgentProviderContractsTests",
+        dependencies: ["RepoPromptAgentProviderContracts", "RepoPromptAIContracts", "RepoPromptDomainRuntime"],
+        path: "Tests/RepoPromptAgentProviderContractsTests",
+        swiftSettings: testTargetSwiftSettings
+    ),
+    .target(
+        name: "RepoPromptHTTPProviders",
+        dependencies: [
+            "RepoPromptAgentProviderContracts", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptFoundation", "RepoPromptPlatform",
+            .product(name: "SwiftOpenAI", package: "SwiftOpenAI"),
+            .product(name: "SwiftAnthropic", package: "SwiftAnthropic")
+        ],
+        path: "Sources/RepoPromptHTTPProviders"
+    ),
+    .testTarget(
+        name: "RepoPromptHTTPProvidersTests",
+        dependencies: [
+            "RepoPromptHTTPProviders", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptFoundation",
+            .product(name: "SwiftOpenAI", package: "SwiftOpenAI"),
+            .product(name: "SwiftAnthropic", package: "SwiftAnthropic")
+        ],
+        path: "Tests/RepoPromptHTTPProvidersTests"
+    ),
+    .target(
+        name: "RepoPromptCodexProvider",
+        dependencies: ["CCodexZstdDecoder", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptMCPCore", "RepoPromptPlatform", "RepoPromptProcess", "RepoPromptProviderQuota", "RepoPromptShared", "RepoPromptAgentProviderContracts", "RepoPromptFoundation", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))],
+        path: "Sources/RepoPromptCodexProvider",
+        swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
+    ),
+    .testTarget(
+        name: "RepoPromptCodexProviderTests",
+        dependencies: ["RepoPromptCodexProvider", "RepoPromptAIContracts", "RepoPromptPlatform", "RepoPromptShared", "RepoPromptDomainRuntime", "RepoPromptProcess", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))],
+        path: "Tests/RepoPromptCodexProviderTests"
+    ),
+    .target(
+        name: "RepoPromptACPProviders",
+        dependencies: [
+            "RepoPromptAgentProviderContracts",
+            "RepoPromptAIContracts",
+            "RepoPromptDomainRuntime",
+            "RepoPromptFoundation",
+            "RepoPromptMCPCore",
+            "RepoPromptPlatform",
+            "RepoPromptProcess",
+            "RepoPromptSecureStorage",
+            "RepoPromptSettingsCore",
+            "RepoPromptShared"
+        ],
+        path: "Sources/RepoPromptACPProviders",
+        swiftSettings: [.define("DEBUG", .when(configuration: .debug)), .enableUpcomingFeature("BareSlashRegexLiterals")]
+    ),
+    .testTarget(
+        name: "RepoPromptACPProvidersTests",
+        dependencies: [
+            "RepoPromptACPProviders",
+            "RepoPromptAgentProviderContracts",
+            "RepoPromptAIContracts",
+            "RepoPromptDomainRuntime",
+            "RepoPromptFileSystem",
+            "RepoPromptFoundation",
+            "RepoPromptPlatform",
+            "RepoPromptProcess",
+            "RepoPromptSecureStorage",
+            "RepoPromptSettingsCore"
+        ],
+        path: "Tests/RepoPromptACPProvidersTests"
+    ),
+    .target(
+        name: "RepoPromptAIContracts",
+        dependencies: [],
+        path: "Sources/RepoPromptAIContracts",
+        swiftSettings: swift6LanguageMode
+    ),
+    .testTarget(
+        name: "RepoPromptAIContractsTests",
+        dependencies: ["RepoPromptAIContracts"],
+        path: "Tests/RepoPromptAIContractsTests",
+        swiftSettings: testTargetSwiftSettings
+    ),
+    .target(
+        name: "RepoPromptProviderQuota",
+        dependencies: ["RepoPromptPlatform"],
+        path: "Sources/RepoPromptProviderQuota",
+        swiftSettings: swift6LanguageMode
+    ),
+    .testTarget(
+        name: "RepoPromptProviderQuotaTests",
+        dependencies: ["RepoPromptProviderQuota"],
+        path: "Tests/RepoPromptProviderQuotaTests",
+        swiftSettings: testTargetSwiftSettings
+    ),
+    .target(
+        name: "RepoPromptAgentRuntime",
+        dependencies: [
+            "RepoPromptACPProviders",
+            "RepoPromptAgentProviderContracts",
+            "RepoPromptAIContracts",
+            "RepoPromptCodexProvider",
+            "RepoPromptDomainRuntime",
+            "RepoPromptFoundation",
+            "RepoPromptInstrumentation",
+            "RepoPromptPersistence",
+            "RepoPromptPlatform",
+            "RepoPromptSettingsCore",
+            "RepoPromptShared",
+            "RepoPromptVCS",
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))
+        ],
+        path: "Sources/RepoPromptAgentRuntime",
+        swiftSettings: swift6LanguageMode + [.define("DEBUG", .when(configuration: .debug))]
+    ),
+    .testTarget(
+        name: "RepoPromptAgentRuntimeTests",
+        dependencies: [
+            "RepoPromptACPProviders",
+            "RepoPromptAgentProviderContracts",
+            "RepoPromptAgentRuntime",
+            "RepoPromptAIContracts",
+            "RepoPromptCodexProvider",
+            "RepoPromptDomainRuntime",
+            "RepoPromptInstrumentation",
+            "RepoPromptPersistence",
+            "RepoPromptSettingsCore",
+            "RepoPromptShared",
+            "RepoPromptVCS",
+            "RepoPromptPlatform",
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))
+        ],
+        path: "Tests/RepoPromptAgentRuntimeTests",
+        swiftSettings: testTargetSwiftSettings
+    ),
+    .target(
+        name: "RepoPromptDomainRuntime",
+        dependencies: [
+            "RepoPromptAIContracts",
+            "RepoPromptShared",
+            "RepoPromptWorkspaceCore",
+            "RepoPromptC",
+            "RepoPromptCodeMapCore",
+            "RepoPromptPlatform",
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "MCP", package: "swift-sdk")
+        ],
+        path: "Sources/RepoPromptDomainRuntime",
+        swiftSettings: swift6LanguageMode + [
+            .define("DEBUG", .when(configuration: .debug))
+        ]
+    ),
+    .target(
+        name: "RepoPromptFoundation",
+        dependencies: [
+            "RepoPromptPlatform",
+            "RepoPromptWorkspaceCore",
+            "RepoPromptCodeMapCore"
+        ],
+        path: "Sources/RepoPromptFoundation",
+        swiftSettings: swift6LanguageMode + [
+            .define("DEBUG", .when(configuration: .debug))
+        ]
+    ),
+    .target(
+        name: "RepoPromptProcess",
+        dependencies: ["RepoPromptC", "RepoPromptFoundation", "RepoPromptPlatform", "RepoPromptShared"],
+        path: "Sources/RepoPromptProcess",
+        swiftSettings: swift6LanguageMode + [
+            .define("DEBUG", .when(configuration: .debug))
+        ]
+    ),
+    .testTarget(
+        name: "RepoPromptFileSystemTests",
+        dependencies: ["RepoPromptFileSystem", "RepoPromptPlatform"],
+        path: "Tests/RepoPromptFileSystemTests",
+        swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
+    ),
+    .target(
+        name: "Cuchardet",
+        path: "Vendor/UniversalCharsetDetection/Sources/Cuchardet",
+        publicHeadersPath: "include"
+    ),
+    .target(
+        name: "UniversalCharsetDetection",
+        dependencies: ["Cuchardet"],
+        path: "Vendor/UniversalCharsetDetection/Sources/UniversalCharsetDetection",
+        swiftSettings: [.swiftLanguageMode(.v5)]
+    ),
+    .target(
+        name: "RepoPromptFileSystem",
+        dependencies: ["RepoPromptFoundation", "RepoPromptDomainRuntime", "RepoPromptPlatform", "RepoPromptWorkspaceCore", "RepoPromptC", "UniversalCharsetDetection", "Cuchardet"],
+        path: "Sources/RepoPromptFileSystem",
+        swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
+    ),
+    .testTarget(
+        name: "RepoPromptVCSTests",
+        dependencies: [
+            "RepoPromptC",
+            "RepoPromptVCS",
+            "RepoPromptDomainRuntime",
+            "RepoPromptFileSystem",
+            "RepoPromptSettingsCore",
+            "RepoPromptShared",
+            "RepoPromptPlatform",
+            "RepoPromptTestSupport",
+            "RepoPromptWorkspaceCore"
+        ],
+        path: "Tests/RepoPromptVCSTests",
+        swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
+    ),
+    .target(
+        name: "RepoPromptVCS",
+        dependencies: [
+            "RepoPromptC",
+            "RepoPromptFoundation",
+            "RepoPromptPlatform",
+            "RepoPromptProcess",
+            "RepoPromptInstrumentation",
+            "RepoPromptDomainRuntime",
+            "RepoPromptFileSystem",
+            "RepoPromptSettingsCore",
+            "RepoPromptShared",
+            "RepoPromptWorkspaceCore",
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))
+        ],
+        path: "Sources/RepoPromptVCS",
+        swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
+    ),
+    .testTarget(
+        name: "RepoPromptPersistenceTests",
+        dependencies: ["RepoPromptPersistence", "RepoPromptCodeMapCore", "RepoPromptFoundation", "RepoPromptFileSystem", "RepoPromptVCS", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))],
+        path: "Tests/RepoPromptPersistenceTests",
+        swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
+    ),
+    .target(
+        name: "RepoPromptPersistence",
+        dependencies: ["RepoPromptCodeMapCore", "RepoPromptFileSystem", "RepoPromptPlatform", "RepoPromptVCS", "RepoPromptShared", "RepoPromptC"],
+        path: "Sources/RepoPromptPersistence",
+        swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
+    ),
+    .testTarget(
+        name: "RepoPromptSettingsCoreTests",
+        dependencies: ["RepoPromptSettingsCore", "RepoPromptAIContracts", "RepoPromptPlatform", "RepoPromptProviderQuota", "RepoPromptSecureStorage"],
+        path: "Tests/RepoPromptSettingsCoreTests",
+        swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
+    ),
+    .target(
+        name: "RepoPromptSettingsCore",
+        dependencies: ["RepoPromptAIContracts", "RepoPromptFoundation", "RepoPromptDomainRuntime", "RepoPromptPlatform", "RepoPromptProviderQuota", "RepoPromptSecureStorage", "RepoPromptShared"],
+        path: "Sources/RepoPromptSettingsCore",
+        swiftSettings: repoPromptSettingsCoreSwiftSettings
+    ),
+    .target(
+        name: "RepoPromptSecureStorage",
+        dependencies: ["RepoPromptC", "RepoPromptPlatform"],
+        path: "Sources/RepoPromptSecureStorage",
+        swiftSettings: swift6LanguageMode + [
+            .define("DEBUG", .when(configuration: .debug))
+        ]
+    ),
+    .target(
+        name: "RepoPromptInstrumentation",
+        dependencies: ["RepoPromptFoundation", "RepoPromptPlatform", "RepoPromptShared"],
+        path: "Sources/RepoPromptInstrumentation",
+        swiftSettings: swift6LanguageMode + [
+            .define("DEBUG", .when(configuration: .debug))
+        ]
+    ),
+    .target(
+        name: "RepoPromptWorkspaceCore",
+        dependencies: [.product(name: "SystemPackage", package: "swift-system")],
+        path: "Sources/RepoPromptWorkspaceCore",
+        swiftSettings: swift6LanguageMode
+    ),
+    .target(
+        name: "RepoPromptRegexCore",
+        dependencies: ["CSwiftPCRE2"],
+        path: "Sources/RepoPromptRegexCore",
+        swiftSettings: swift6LanguageMode
+    ),
+    .target(
+        name: "RepoPromptCodeMapCore",
+        dependencies: [
+            "RepoPromptRegexCore",
+            "TreeSitterScannerSupport",
+            .product(name: "SwiftTreeSitter", package: "swift-tree-sitter"),
+            .product(name: "TreeSitterC", package: "tree-sitter-c"),
+            .product(name: "TreeSitterGo", package: "tree-sitter-go"),
+            .product(name: "TreeSitterJava", package: "tree-sitter-java"),
+            .product(name: "TreeSitterJavaScript", package: "tree-sitter-javascript"),
+            .product(name: "TreeSitterPython", package: "tree-sitter-python"),
+            .product(name: "TreeSitterRust", package: "tree-sitter-rust"),
+            .product(name: "TreeSitterTypeScript", package: "tree-sitter-typescript"),
+            .product(name: "TreeSitterRuby", package: "tree-sitter-ruby"),
+            .product(name: "TreeSitterSwift", package: "tree-sitter-swift"),
+            .product(name: "TreeSitterCSharp", package: "tree-sitter-c-sharp"),
+            .product(name: "TreeSitterCPP", package: "tree-sitter-cpp"),
+            .product(name: "TreeSitterPHP", package: "tree-sitter-php"),
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))
+        ],
+        path: "Sources/RepoPromptCodeMapCore",
+        swiftSettings: swift6LanguageMode + [
+            .define("DEBUG", .when(configuration: .debug))
+        ]
+    ),
+    .target(
+        name: "RepoPromptWorkspaceContext",
+        dependencies: [
+            "RepoPromptC", "RepoPromptCodeMapCore", "RepoPromptDomainRuntime",
+            "RepoPromptFileSystem", "RepoPromptFoundation", "RepoPromptInstrumentation",
+            "RepoPromptPersistence", "RepoPromptPlatform", "RepoPromptRegexCore", "RepoPromptSettingsCore",
+            "RepoPromptShared", "RepoPromptVCS", "RepoPromptWorkspaceCore",
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))
+        ],
+        path: "Sources/RepoPromptWorkspaceContext",
+        swiftSettings: [
+            .define("DEBUG", .when(configuration: .debug)),
+            .enableUpcomingFeature("BareSlashRegexLiterals")
+        ]
+    ),
+    .target(
+        name: "RepoPromptWorkspaceContextTestSupport",
+        dependencies: [
+            "RepoPromptWorkspaceContext", "RepoPromptCodeMapCore", "RepoPromptFileSystem",
+            "RepoPromptFoundation", "RepoPromptPersistence", "RepoPromptVCS",
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))
+        ],
+        path: "Tests/RepoPromptWorkspaceContextTestSupport",
+        swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
+    ),
+    .testTarget(
+        name: "RepoPromptWorkspaceContextTests",
+        dependencies: [
+            "RepoPromptWorkspaceContext", "RepoPromptWorkspaceContextTestSupport",
+            "RepoPromptCodeMapCore", "RepoPromptDomainRuntime", "RepoPromptFileSystem", "RepoPromptFoundation",
+            "RepoPromptPersistence", "RepoPromptPlatform", "RepoPromptTestSupport", "RepoPromptVCS", "RepoPromptWorkspaceCore"
+        ],
+        path: "Tests/RepoPromptWorkspaceContextTests",
+        swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
+    ),
+    .target(
+        name: "RepoPromptMCPServer",
+        dependencies: [
+            "RepoPromptC", "RepoPromptDomainRuntime", "RepoPromptPlatform", "RepoPromptShared", "RepoPromptInstrumentation",
+            .product(name: "MCP", package: "swift-sdk"),
+            .product(name: "Logging", package: "swift-log")
+        ],
+        path: "Sources/RepoPromptMCPServer",
+        swiftSettings: swift6LanguageMode + [.define("DEBUG", .when(configuration: .debug))]
+    ),
+    .testTarget(
+        name: "RepoPromptMCPServerTests",
+        dependencies: ["RepoPromptMCPServer", "RepoPromptDomainRuntime", "RepoPromptPlatform", "RepoPromptShared", "RepoPromptInstrumentation", .product(name: "MCP", package: "swift-sdk"), .product(name: "Logging", package: "swift-log")],
+        path: "Tests/RepoPromptMCPServerTests",
+        swiftSettings: testTargetSwiftSettings + [.define("DEBUG", .when(configuration: .debug))]
+    ),
+    .target(name: "CCodexZstdDecoder", path: "Vendor/Zstandard"),
+    .target(
+        name: "CSQLite3",
+        path: "Vendor/SQLite3",
+        publicHeadersPath: "include",
+        cSettings: [
+            .define("SQLITE_THREADSAFE", to: "1"),
+            .define("SQLITE_ENABLE_FTS5"),
+            .define("SQLITE_OMIT_LOAD_EXTENSION", to: "1")
+        ]
+    ),
+    .target(
+        name: "RepoPromptMCPToolOutput",
+        dependencies: [
+            "RepoPromptPlatform",
+            "RepoPromptACPProviders",
+            "RepoPromptAgentRuntime",
+            "RepoPromptAIContracts",
+            "RepoPromptDomainRuntime",
+            "RepoPromptFileSystem",
+            "RepoPromptFoundation",
+            "RepoPromptSettingsCore",
+            "RepoPromptShared",
+            "RepoPromptWorkspaceContext",
+            .product(name: "MCP", package: "swift-sdk")
+        ],
+        path: "Sources/RepoPromptMCPToolOutput",
+        swiftSettings: swift6LanguageMode + [.define("DEBUG", .when(configuration: .debug))]
+    ),
+    .testTarget(
+        name: "RepoPromptMCPToolOutputTests",
+        dependencies: [
+            "RepoPromptMCPToolOutput",
+            "RepoPromptACPProviders",
+            "RepoPromptAgentRuntime",
+            "RepoPromptAIContracts",
+            "RepoPromptDomainRuntime",
+            "RepoPromptFileSystem",
+            "RepoPromptFoundation",
+            "RepoPromptWorkspaceContext",
+            .product(name: "MCP", package: "swift-sdk")
+        ],
+        path: "Tests/RepoPromptMCPToolOutputTests",
+        swiftSettings: testTargetSwiftSettings + [.define("DEBUG", .when(configuration: .debug))]
+    ),
+    .target(
+        name: "RepoPromptDaemonCore",
+        dependencies: [
+            "RepoPromptACPProviders",
+            "RepoPromptAgentProviderContracts",
+            "RepoPromptAgentRuntime",
+            "RepoPromptAIContracts",
+            "RepoPromptClaudeProvider",
+            "RepoPromptCodeMapCore",
+            "RepoPromptCodexProvider",
+            "RepoPromptDomainRuntime",
+            "RepoPromptFileSystem",
+            "RepoPromptFoundation",
+            "RepoPromptHTTPProviders",
+            "RepoPromptMCPCore",
+            "RepoPromptMCPServer",
+            "RepoPromptPersistence",
+            "RepoPromptPiRuntime",
+            "RepoPromptPlatform",
+            "RepoPromptProcess",
+            "RepoPromptProviderQuota",
+            "RepoPromptRegexCore",
+            "RepoPromptSecureStorage",
+            "RepoPromptSettingsCore",
+            "RepoPromptShared",
+            "RepoPromptVCS",
+            "RepoPromptWorkspaceContext",
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "MCP", package: "swift-sdk")
+        ],
+        path: "Sources/RepoPromptDaemonCore",
+        swiftSettings: swift6LanguageMode + [
+            .define("DEBUG", .when(configuration: .debug))
+        ]
+    ),
+    .testTarget(
+        name: "RepoPromptDaemonCoreTests",
+        dependencies: [
+            "RepoPromptACPProviders",
+            "RepoPromptAIContracts",
+            "RepoPromptDaemonCore",
+            "RepoPromptDomainRuntime",
+            "RepoPromptPersistence",
+            "RepoPromptPiRuntime",
+            "RepoPromptPlatform",
+            "RepoPromptProcess",
+            "RepoPromptSecureStorage",
+            "RepoPromptSettingsCore"
+        ],
+        path: "Tests/RepoPromptDaemonCoreTests",
+        swiftSettings: testTargetSwiftSettings + [
+            .define("DEBUG", .when(configuration: .debug))
+        ]
+    ),
+    .executableTarget(
+        name: "RepoPromptMCP",
+        dependencies: ["RepoPromptDaemonCore", "RepoPromptMCPCore", "RepoPromptPlatform", "RepoPromptShared", "RepoPromptDomainRuntime", .product(name: "Logging", package: "swift-log"), .product(name: "MCP", package: "swift-sdk"), .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"), .product(name: "SystemPackage", package: "swift-system")],
+        path: "Sources/RepoPromptMCP",
+        swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
+    ),
+    .target(
+        name: "RepoPromptMCPCore",
+        dependencies: ["RepoPromptShared", "RepoPromptDomainRuntime", "RepoPromptCodeMapCore", "RepoPromptPlatform", "RepoPromptProcess", "RepoPromptVCS", "RepoPromptC", .product(name: "Logging", package: "swift-log"), .product(name: "MCP", package: "swift-sdk"), .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"), .product(name: "SystemPackage", package: "swift-system")],
+        path: "Sources/RepoPromptMCPCore",
+        swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
+    ),
+    .target(
+        name: "RepoPromptShared",
+        dependencies: [
+            "RepoPromptC",
+            "RepoPromptPlatform",
+            .product(name: "RepoPromptRemoteProtocol", package: remoteNetworkingPackage)
+        ],
+        path: "Sources/RepoPromptShared",
+        swiftSettings: swift6LanguageMode + [
+            .define("DEBUG", .when(configuration: .debug))
+        ]
+    ),
+    .target(name: "CSwiftPCRE2", path: "Sources/CSwiftPCRE2", exclude: ["deps/sljit/sljit_src/sljitNativeARM_64.c", "deps/sljit/sljit_src/sljitSerialize.c", "deps/sljit/sljit_src/sljitUtils.c", "deps/sljit/sljit_src/sljitNativeX86_common.c", "deps/sljit/sljit_src/sljitNativeX86_64.c", "deps/sljit/sljit_src/sljitNativeX86_32.c", "deps/sljit/sljit_src/allocator_src/sljitWXExecAllocatorPosix.c", "deps/sljit/sljit_src/allocator_src/sljitProtExecAllocatorPosix.c", "deps/sljit/sljit_src/allocator_src/sljitExecAllocatorPosix.c", "deps/sljit/sljit_src/allocator_src/sljitExecAllocatorCore.c", "deps/sljit/sljit_src/allocator_src/sljitExecAllocatorApple.c", "deps/sljit/sljit_src/allocator_src/sljitExecAllocatorWindows.c", "deps/sljit/sljit_src/allocator_src/sljitWXExecAllocatorWindows.c"], publicHeadersPath: "include", cSettings: [.headerSearchPath("include"), .headerSearchPath("src"), .define("PCRE2_CODE_UNIT_WIDTH", to: "8"), .define("HAVE_CONFIG_H")]),
+    .target(
+        name: "RepoPromptC",
+        dependencies: [
+            .target(name: "CSQLite3", condition: .when(platforms: [.windows]))
+        ],
+        path: "Sources/RepoPromptC",
+        publicHeadersPath: "include",
+        cSettings: [
+            .headerSearchPath("include"),
+            .define("_GNU_SOURCE", .when(platforms: [.linux]))
+        ],
+        linkerSettings: [
+            .linkedLibrary("sqlite3", .when(platforms: [.macOS, .linux])),
+            .linkedLibrary("bcrypt", .when(platforms: [.windows])),
+            .linkedLibrary("advapi32", .when(platforms: [.windows]))
+        ]
+    ),
+    .target(
+        name: "RepoPromptPlatform",
+        dependencies: [
+            "RepoPromptC",
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "SystemPackage", package: "swift-system"),
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))
+        ],
+        path: "Sources/RepoPromptPlatform",
+        swiftSettings: swift6LanguageMode
+    ),
+    .testTarget(
+        name: "RepoPromptPlatformTests",
+        dependencies: [
+            "RepoPromptPlatform",
+            "RepoPromptC"
+        ],
+        path: "Tests/RepoPromptPlatformTests",
+        swiftSettings: testTargetSwiftSettings
+    ),
+    // Exact-snapshot scanner ABI fallback for the JavaScript/Python manifests, whose
+    // FileManager source probe evaluates false in this root package graph.
+    .target(name: "TreeSitterScannerSupport", path: "Sources/TreeSitterScannerSupport", sources: ["src/javascript/scanner.c", "src/python/scanner.c"], publicHeadersPath: "include"),
+    sparkleTarget,
+    .testTarget(
+        name: "RepoPromptDomainRuntimeTests",
+        dependencies: [
+            "RepoPromptAIContracts",
+            "RepoPromptDomainRuntime",
+            "RepoPromptPlatform",
+            .product(name: "MCP", package: "swift-sdk")
+        ],
+        path: "Tests/RepoPromptDomainRuntimeTests",
+        swiftSettings: testTargetSwiftSettings
+    ),
+    .testTarget(
+        name: "RepoPromptMCPCoreTests",
+        dependencies: [
+            "RepoPromptTestSandboxPreflight",
+            "RepoPromptMCPCore",
+            "RepoPromptDomainRuntime",
+            "RepoPromptPlatform",
+            "RepoPromptShared",
+            "RepoPromptTestSupport",
+            "RepoPromptVCS",
+            .product(name: "MCP", package: "swift-sdk")
+        ],
+        path: "Tests/RepoPromptMCPCoreTests"
+    ),
+    .target(
+        name: "RepoPromptTestSandboxPreflight",
+        path: "Tests/RepoPromptTestSandboxPreflight",
+        publicHeadersPath: "include",
+        linkerSettings: [.linkedFramework("Foundation", .when(platforms: [.macOS]))]
+    ),
+    // Test-only helpers shared across test targets. Production targets must never depend on it.
+    .target(
+        name: "RepoPromptTestSupport",
+        path: "Tests/RepoPromptTestSupport"
+    ),
+    .testTarget(
+        name: "RepoPromptFoundationTests",
+        dependencies: ["RepoPromptFoundation", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))],
+        path: "Tests/RepoPromptFoundationTests",
+        swiftSettings: testTargetSwiftSettings + [
+            .define("DEBUG", .when(configuration: .debug))
+        ]
+    ),
+    .testTarget(
+        name: "RepoPromptProcessTests",
+        dependencies: ["RepoPromptProcess"],
+        path: "Tests/RepoPromptProcessTests",
+        swiftSettings: testTargetSwiftSettings + [
+            .define("DEBUG", .when(configuration: .debug))
+        ]
+    ),
+    .testTarget(
+        name: "RepoPromptSecureStorageTests",
+        dependencies: ["RepoPromptSecureStorage", "RepoPromptTestSupport"],
+        path: "Tests/RepoPromptSecureStorageTests",
+        swiftSettings: testTargetSwiftSettings + [
+            .define("DEBUG", .when(configuration: .debug))
+        ]
+    ),
+    .testTarget(
+        name: "RepoPromptInstrumentationTests",
+        dependencies: ["RepoPromptInstrumentation", "RepoPromptTestSupport"],
+        path: "Tests/RepoPromptInstrumentationTests",
+        swiftSettings: testTargetSwiftSettings + [
+            .define("DEBUG", .when(configuration: .debug))
+        ]
+    ),
+    .testTarget(
+        name: "RepoPromptWorkspaceCoreTests",
+        dependencies: ["RepoPromptWorkspaceCore"],
+        path: "Tests/RepoPromptWorkspaceCoreTests",
+        swiftSettings: testTargetSwiftSettings
+    ),
+    .testTarget(
+        name: "RepoPromptRemoteProtocolTests",
+        dependencies: [.product(name: "RepoPromptRemoteProtocol", package: remoteNetworkingPackage)],
+        path: "Tests/RepoPromptRemoteProtocolTests",
+        resources: [.process("Fixtures")]
+    ),
+    .testTarget(
+        name: "RepoPromptRegexCoreTests",
+        dependencies: ["RepoPromptRegexCore"],
+        path: "Tests/RepoPromptRegexCoreTests",
+        swiftSettings: testTargetSwiftSettings
+    ),
+    .testTarget(
+        name: "RepoPromptRegexPublicAPITests",
+        dependencies: ["RepoPromptRegexCore"],
+        path: "Tests/RepoPromptRegexPublicAPITests",
+        swiftSettings: testTargetSwiftSettings
+    ),
+    .testTarget(
+        name: "RepoPromptCodeMapCoreTests",
+        dependencies: ["RepoPromptCodeMapCore", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))],
+        path: "Tests/RepoPromptCodeMapCoreTests",
+        resources: [
+            .copy("Fixtures"),
+            .copy("Goldens")
+        ],
+        swiftSettings: testTargetSwiftSettings + repoPromptCodeMapTestSwiftSettings
+    ),
+    .testTarget(
+        name: "RepoPromptCodeMapPublicAPITests",
+        dependencies: ["RepoPromptCodeMapCore"],
+        path: "Tests/RepoPromptCodeMapPublicAPITests",
+        swiftSettings: testTargetSwiftSettings
+    )
 ]
 
 #if os(macOS)
@@ -1001,7 +999,7 @@ var packageTargets: [Target] = [
                 .copy("Fixtures/CodexNativeDeveloperNote.txt")
             ],
             swiftSettings: repoPromptTestSwiftSettings
-        ),
+        )
     ]
 #endif
 

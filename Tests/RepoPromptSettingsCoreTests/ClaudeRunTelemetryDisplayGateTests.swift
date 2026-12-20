@@ -3,37 +3,37 @@ import Foundation
 @testable import RepoPromptSettingsCore
 import XCTest
 
-/// Run telemetry reaches the Claude usage pill by default once Claude usage display is
-/// connected; the diagnostics toggle is neither required nor sufficient for the pill.
+// Run telemetry reaches the Claude usage pill by default once Claude usage display is
+// connected; the diagnostics toggle is neither required nor sufficient for the pill.
 #if canImport(Darwin)
-@MainActor
+    @MainActor
 #endif
 final class ClaudeRunTelemetryDisplayGateTests: XCTestCase {
     private let profile = "/Users/fixture/.claude"
 
     func testRecordingFollowsDiagnosticsOrConnectedDisplay() throws {
         try MainActor.assumeIsolated {
-        try withStore { settings in
-            XCTAssertFalse(settings.claudeRunTelemetryRecordingEnabled(profileID: profile), "nothing connected, nothing recorded")
+            try withStore { settings in
+                XCTAssertFalse(settings.claudeRunTelemetryRecordingEnabled(profileID: profile), "nothing connected, nothing recorded")
 
-            settings.setUsageLimitsDisplayEnabled(true)
-            settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date()))
-            XCTAssertFalse(settings.claudeUsageQuotaEnabled())
-            XCTAssertTrue(settings.claudeUsageDisplayConsented(profileID: profile))
-            XCTAssertTrue(settings.claudeRunTelemetryRecordingEnabled(profileID: profile), "connected display is sufficient consent")
-            XCTAssertFalse(settings.claudeRunTelemetryRecordingEnabled(profileID: "/Users/fixture/other"), "grant is profile scoped")
+                settings.setUsageLimitsDisplayEnabled(true)
+                settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date()))
+                XCTAssertFalse(settings.claudeUsageQuotaEnabled())
+                XCTAssertTrue(settings.claudeUsageDisplayConsented(profileID: profile))
+                XCTAssertTrue(settings.claudeRunTelemetryRecordingEnabled(profileID: profile), "connected display is sufficient consent")
+                XCTAssertFalse(settings.claudeRunTelemetryRecordingEnabled(profileID: "/Users/fixture/other"), "grant is profile scoped")
 
-            settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date(), setupCompleted: false))
-            XCTAssertFalse(settings.claudeRunTelemetryRecordingEnabled(profileID: profile), "unfinished setup is not consent")
+                settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date(), setupCompleted: false))
+                XCTAssertFalse(settings.claudeRunTelemetryRecordingEnabled(profileID: profile), "unfinished setup is not consent")
 
-            settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date()))
-            settings.setUsageLimitsDisplayEnabled(false)
-            XCTAssertFalse(settings.claudeRunTelemetryRecordingEnabled(profileID: profile), "display off")
+                settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date()))
+                settings.setUsageLimitsDisplayEnabled(false)
+                XCTAssertFalse(settings.claudeRunTelemetryRecordingEnabled(profileID: profile), "display off")
 
-            settings.setClaudeUsageQuotaEnabled(true)
-            XCTAssertTrue(settings.claudeRunTelemetryRecordingEnabled(profileID: profile), "diagnostics keeps its own meaning")
-            XCTAssertFalse(settings.claudeUsageDisplayConsented(profileID: profile), "but is not display consent")
-        }
+                settings.setClaudeUsageQuotaEnabled(true)
+                XCTAssertTrue(settings.claudeRunTelemetryRecordingEnabled(profileID: profile), "diagnostics keeps its own meaning")
+                XCTAssertFalse(settings.claudeUsageDisplayConsented(profileID: profile), "but is not display consent")
+            }
         }
     }
 

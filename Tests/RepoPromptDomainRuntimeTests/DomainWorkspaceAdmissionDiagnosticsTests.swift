@@ -88,8 +88,8 @@ final class DomainWorkspaceAdmissionDiagnosticsTests: XCTestCase {
 
         let changedOnDisk = try fixture.document("external-workspace")
         try changedOnDisk.documentBytes.write(to: candidate.fileURL, options: [.atomic])
-        let writeAfterMove = await restarted.replaceWorkingAgentCarrier(
-            document: try fixture.document("second-child"), workspaceRevision: dirty.workingRevision + 1,
+        let writeAfterMove = try await restarted.replaceWorkingAgentCarrier(
+            document: fixture.document("second-child"), workspaceRevision: dirty.workingRevision + 1,
             origin: .appMCP(connectionID: nil), operationID: UUID(), validatesOrigin: { true }
         )
         XCTAssertEqual(writeAfterMove.errorCode, .stateConflict)

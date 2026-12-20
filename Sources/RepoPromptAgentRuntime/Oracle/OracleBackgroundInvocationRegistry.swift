@@ -1,10 +1,10 @@
 #if canImport(Combine)
     import Combine
 #endif
-import RepoPromptPlatform
 import Foundation
+import RepoPromptPlatform
 #if canImport(os)
-import os
+    import os
 #endif
 import RepoPromptDomainRuntime
 

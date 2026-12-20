@@ -42,7 +42,7 @@ private func daemonHTTPModelName(for model: AIModel) -> String {
     }
 }
 
-private struct DaemonCustomOpenAIHTTPHost: CustomOpenAIHTTPHost, Sendable {
+private struct DaemonCustomOpenAIHTTPHost: CustomOpenAIHTTPHost {
     func canStream(for _: AIModel) -> Bool {
         true
     }
@@ -62,7 +62,7 @@ private struct DaemonCustomOpenAIHTTPHost: CustomOpenAIHTTPHost, Sendable {
     }
 }
 
-private struct DaemonAnthropicHTTPHost: AnthropicHTTPHost, Sendable {
+private struct DaemonAnthropicHTTPHost: AnthropicHTTPHost {
     func canStream(for _: AIModel) -> Bool {
         true
     }
@@ -76,7 +76,7 @@ private struct DaemonAnthropicHTTPHost: AnthropicHTTPHost, Sendable {
     }
 }
 
-private struct DaemonOpenRouterHTTPHost: OpenRouterHTTPHost, Sendable {
+private struct DaemonOpenRouterHTTPHost: OpenRouterHTTPHost {
     func canStream(for _: AIModel) -> Bool {
         true
     }
@@ -238,7 +238,7 @@ private struct DaemonOpenRouterHTTPHost: OpenRouterHTTPHost, Sendable {
         }
     }
 
-    private struct DaemonCodexLaunchHost: CodexAppServerLaunchHost, Sendable {
+    private struct DaemonCodexLaunchHost: CodexAppServerLaunchHost {
         let applicationVersion: String
         let stateDirectory: URL
 
@@ -325,7 +325,7 @@ private struct DaemonOpenRouterHTTPHost: OpenRouterHTTPHost, Sendable {
 /// interactive approvals through `DaemonInteractionCoordinator`, and durable persistence via
 /// `DaemonEngineContainer` (`SessionCatalogStore` + JSON transcript sidecars).
 package actor DaemonAgentExecutionCoordinator {
-    package struct Configuration: Sendable {
+    package struct Configuration {
         package let buildVersion: String
         package let allowsProviderProcessLaunchForTesting: Bool
         package let providerExecutableOverrides: [String: String]
@@ -2063,7 +2063,9 @@ package actor DaemonAgentExecutionCoordinator {
 
 private struct CursorACPDisabledProjectMCPApproval: CursorACPProjectMCPApproval {
     let stateDirectory: URL
-    var cleanupArtifactKind: String { "cursor_daemon_noop" }
+    var cleanupArtifactKind: String {
+        "cursor_daemon_noop"
+    }
 
     func cursorDataDirectoryURL(workingDirectory _: String, environment _: [String: String]) -> URL {
         stateDirectory.appendingPathComponent("CursorData", isDirectory: true)

@@ -327,40 +327,40 @@ final class MCPStdioFrameWriteTests: XCTestCase {
     }
 
     #if !os(Linux) // SDK waitUntilCompleted hangs on Linux after prior suites; transport-level seal covered by testWriteTimeoutAfterPrefixSealsOwnerQueueAndFutureSends
-    func testPinnedSDKDeadlineAfterPrefixCannotAppendReplacementOrLateResponse() async throws {
-        let sink = try ScriptedStdioSink(prefixBytes: 8)
-        let fixture = try StdioInputFixture()
-        let transport = MCPStdioServerTransport(
-            stdinFD: fixture.readDescriptor, outputSink: sink,
-            writeGateObserver: {
-                event in if case .enqueued = event {
-                    sink.recordQueued()
+        func testPinnedSDKDeadlineAfterPrefixCannotAppendReplacementOrLateResponse() async throws {
+            let sink = try ScriptedStdioSink(prefixBytes: 8)
+            let fixture = try StdioInputFixture()
+            let transport = MCPStdioServerTransport(
+                stdinFD: fixture.readDescriptor, outputSink: sink,
+                writeGateObserver: {
+                    event in if case .enqueued = event {
+                        sink.recordQueued()
+                    }
                 }
-            }
-        )
-        let server = Server(
-            name: "stdio-writer-regression",
-            version: "1",
-            configuration: .init(responseSendTimeout: .seconds(5))
-        )
-        let deadline = StdioManualDeadline()
-        await server.setResponseSendDeadlineSleepForTesting { _ in try await deadline.sleep() }
-        try await server.start(transport: transport)
-        try fixture.write(Data(#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#.utf8) + Data([10]))
-        await sink.waitUntilBlocked()
-        await deadline.waitUntilArmed()
-        try fixture.write(Data(#"{"jsonrpc":"2.0","id":"7","method":"ping"}"#.utf8) + Data([10]))
-        await sink.waitUntilQueued(1)
-        await deadline.expire()
-        await server.waitUntilCompleted()
-        let terminal = await transport.waitUntilTerminal()
-        sink.open()
-        await assertFailure(Task { try await transport.send(Data(#"{"id":"late"}"#.utf8)) }, terminal)
-        let wire = try sink.readWire()
-        XCTAssertEqual(wire, sink.acceptedPrefix)
-        XCTAssertEqual(wire.count, 8)
-        await server.stop()
-    }
+            )
+            let server = Server(
+                name: "stdio-writer-regression",
+                version: "1",
+                configuration: .init(responseSendTimeout: .seconds(5))
+            )
+            let deadline = StdioManualDeadline()
+            await server.setResponseSendDeadlineSleepForTesting { _ in try await deadline.sleep() }
+            try await server.start(transport: transport)
+            try fixture.write(Data(#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#.utf8) + Data([10]))
+            await sink.waitUntilBlocked()
+            await deadline.waitUntilArmed()
+            try fixture.write(Data(#"{"jsonrpc":"2.0","id":"7","method":"ping"}"#.utf8) + Data([10]))
+            await sink.waitUntilQueued(1)
+            await deadline.expire()
+            await server.waitUntilCompleted()
+            let terminal = await transport.waitUntilTerminal()
+            sink.open()
+            await assertFailure(Task { try await transport.send(Data(#"{"id":"late"}"#.utf8)) }, terminal)
+            let wire = try sink.readWire()
+            XCTAssertEqual(wire, sink.acceptedPrefix)
+            XCTAssertEqual(wire.count, 8)
+            await server.stop()
+        }
     #endif
 
     func testWriteTimeoutAfterPrefixSealsOwnerQueueAndFutureSends() async throws {

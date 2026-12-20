@@ -10,7 +10,7 @@ import XCTest
 #if canImport(Darwin)
     private let socketStreamType: Int32 = SOCK_STREAM
 #else
-    private let socketStreamType: Int32 = Int32(SOCK_STREAM.rawValue)
+    private let socketStreamType: Int32 = .init(SOCK_STREAM.rawValue)
 #endif
 
 final class BootstrapSocketMCPTransportIngressTests: XCTestCase {

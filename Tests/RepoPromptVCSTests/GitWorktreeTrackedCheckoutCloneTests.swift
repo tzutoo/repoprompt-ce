@@ -3,8 +3,8 @@
 #elseif canImport(Glibc)
     import Glibc
 #endif
-@testable import RepoPromptDomainRuntime
 import RepoPromptC
+@testable import RepoPromptDomainRuntime
 import RepoPromptTestSupport
 @testable import RepoPromptVCS
 import XCTest

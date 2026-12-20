@@ -47,9 +47,9 @@ package enum GitWorktreeFileCloner {
     }
 
     #if canImport(Darwin)
-        private static let cloneNoOwnerCopyFlag: UInt32 = UInt32(CLONE_NOOWNERCOPY)
+        private static let cloneNoOwnerCopyFlag: UInt32 = .init(CLONE_NOOWNERCOPY)
     #else
-        // Linux FICLONE / Windows stub take no owner-copy flag.
+        /// Linux FICLONE / Windows stub take no owner-copy flag.
         private static let cloneNoOwnerCopyFlag: UInt32 = 0
     #endif
 

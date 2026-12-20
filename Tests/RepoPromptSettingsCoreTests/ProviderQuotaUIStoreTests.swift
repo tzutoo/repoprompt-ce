@@ -8,13 +8,13 @@ import Foundation
 @testable import RepoPromptSettingsCore
 import XCTest
 
-/// View-lifetime behaviour of the MainActor quota store.
-///
-/// The store is the only quota type on the main actor, so the contract under test is about
-/// lifetime and publication discipline: nothing starts while opted out, everything
-/// view-scoped stops on disappear, and freshness ages without spending a provider read.
+// View-lifetime behaviour of the MainActor quota store.
+//
+// The store is the only quota type on the main actor, so the contract under test is about
+// lifetime and publication discipline: nothing starts while opted out, everything
+// view-scoped stops on disappear, and freshness ages without spending a provider read.
 #if canImport(Darwin)
-@MainActor
+    @MainActor
 #endif
 final class ProviderQuotaUIStoreTests: XCTestCase {
     // MARK: - Test doubles
@@ -155,7 +155,7 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testSharedProjectionStaysObservedUntilLastSurfaceDisappears() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(true)
-        let client = FakeQuotaClient(response: await readResponse(usedPercent: 62))
+        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
         let (store, service) = await makeStore(enabled: true, clock: clock, flag: flag, client: client)
         let first = UUID()
         let second = UUID()
@@ -175,7 +175,7 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testActivateWhileOptedOutStartsNothing() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(false)
-        let client = FakeQuotaClient(response: await readResponse(usedPercent: 62))
+        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
         let (store, service) = await makeStore(enabled: false, clock: clock, flag: flag, client: client)
 
         await store.activate()
@@ -192,7 +192,7 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testEnablingWhileSurfaceIsInactiveStartsNothing() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(true)
-        let client = FakeQuotaClient(response: await readResponse(usedPercent: 62))
+        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
         let (store, service) = await makeStore(enabled: true, clock: clock, flag: flag, client: client)
 
         // Models an app_settings write while the Settings pane is closed. Persisted intent
@@ -214,7 +214,7 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testActivateSubscribesAndDeactivateReleases() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(true)
-        let client = FakeQuotaClient(response: await readResponse(usedPercent: 62))
+        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
         let (store, service) = await makeStore(enabled: true, clock: clock, flag: flag, client: client)
 
         await store.activate()
@@ -236,7 +236,7 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testActivateDeactivateActivateReSubscribesExactlyOnce() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(true)
-        let client = FakeQuotaClient(response: await readResponse(usedPercent: 62))
+        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
         let (store, service) = await makeStore(enabled: true, clock: clock, flag: flag, client: client)
 
         await store.activate()
@@ -258,7 +258,7 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testDisablingViaSettingsTearsDownWhileTheSurfaceStaysVisible() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(true)
-        let client = FakeQuotaClient(response: await readResponse(usedPercent: 62))
+        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
         let (store, service) = await makeStore(enabled: true, clock: clock, flag: flag, client: client)
 
         await store.activate()
@@ -281,7 +281,7 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testFreshnessRevalidationAgesWordingAndSpendsAtMostOneGatedRead() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(true)
-        let client = FakeQuotaClient(response: await readResponse(usedPercent: 62))
+        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
         await client.answerEmptyAfterFirstRead()
         // Fast interval so the test does not wait a real minute.
         let (store, service) = await makeStore(
@@ -331,7 +331,7 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testFreshnessRevalidationIsEqualityGated() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(true)
-        let client = FakeQuotaClient(response: await readResponse(usedPercent: 62))
+        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
         let (store, _) = await makeStore(
             enabled: true,
             clock: clock,
@@ -363,7 +363,7 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testFreshnessRevalidationStopsOnDeactivate() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(true)
-        let client = FakeQuotaClient(response: await readResponse(usedPercent: 62))
+        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
         let (store, _) = await makeStore(
             enabled: true,
             clock: clock,
@@ -396,7 +396,7 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testRefreshIsIgnoredWhileHidden() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(false)
-        let client = FakeQuotaClient(response: await readResponse(usedPercent: 62))
+        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
         let (store, _) = await makeStore(enabled: false, clock: clock, flag: flag, client: client)
 
         await store.activate()
@@ -412,7 +412,7 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testDeactivateReleasesTheRefreshLatch() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(true)
-        let client = FakeQuotaClient(response: await readResponse(usedPercent: 62))
+        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
         let (store, service) = await makeStore(enabled: true, clock: clock, flag: flag, client: client)
 
         await store.activate()

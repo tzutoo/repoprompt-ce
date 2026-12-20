@@ -5,7 +5,7 @@ import Foundation
 /// Removes inherited carrier keys before adding the current task-local or explicitly
 /// provided carrier values so a child process can never receive stale launch authority
 /// from its parent.
-package enum DomainChildLaunchEnvironmentBridge: Sendable {
+package enum DomainChildLaunchEnvironmentBridge {
     package static let carrierKeys: Set<String> = [
         DomainChildLaunchCarrier.endpointEnvironmentKey,
         DomainChildLaunchCarrier.launchTokenEnvironmentKey,

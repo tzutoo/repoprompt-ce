@@ -1,13 +1,14 @@
 import Foundation
+
 #if canImport(os)
-#if canImport(os)
-import os
-#endif
+    #if canImport(os)
+        import os
+    #endif
 #endif
 #if canImport(OSLog)
-#if canImport(OSLog)
-import OSLog
-#endif
+    #if canImport(OSLog)
+        import OSLog
+    #endif
 #endif
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime

@@ -3,7 +3,7 @@ import RepoPromptPlatform
 import XCTest
 
 final class PlatformIPCConcurrencyTests: XCTestCase {
-    private struct TestNDJSONFrame: Codable, Equatable, Sendable {
+    private struct TestNDJSONFrame: Codable, Equatable {
         let index: Int
         let filler: String
     }

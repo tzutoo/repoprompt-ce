@@ -2,7 +2,7 @@
 import Foundation
 import RepoPromptPlatform
 #if canImport(os)
-import os
+    import os
 #endif
 
 /// Bounded, cancellable FIFO admission gate used to pace concurrent verified Antigravity

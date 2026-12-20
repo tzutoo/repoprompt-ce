@@ -3,82 +3,82 @@ import Foundation
 import XCTest
 
 #if canImport(Darwin)
-@MainActor
+    @MainActor
 #endif
 final class GlobalSettingsRecoveryTests: XCTestCase {
     func testFailedBackupRecoveryRetainsIntentAndRetryPersistsIt() throws {
         try MainActor.assumeIsolated {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("GlobalSettingsRecoveryTests-\(UUID().uuidString)", isDirectory: true)
-        let fileURL = root
-            .appendingPathComponent("Settings", isDirectory: true)
-            .appendingPathComponent("globalSettings.json")
-        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        try Data("blocked-settings-fixture".utf8).write(to: fileURL, options: .atomic)
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("GlobalSettingsRecoveryTests-\(UUID().uuidString)", isDirectory: true)
+            let fileURL = root
+                .appendingPathComponent("Settings", isDirectory: true)
+                .appendingPathComponent("globalSettings.json")
+            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try Data("blocked-settings-fixture".utf8).write(to: fileURL, options: .atomic)
 
-        let suiteName = "GlobalSettingsRecoveryTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+            let suiteName = "GlobalSettingsRecoveryTests.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+            defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let workspaceID = UUID()
-        let intendedDocument = GlobalSettingsDocument(
-            copySettings: [
-                workspaceID: CopyGlobalSettings(
-                    workspaceID: workspaceID,
-                    fileTreeOption: .files,
-                    codeMapUsage: .complete,
-                    gitInclusion: .all
+            let workspaceID = UUID()
+            let intendedDocument = GlobalSettingsDocument(
+                copySettings: [
+                    workspaceID: CopyGlobalSettings(
+                        workspaceID: workspaceID,
+                        fileTreeOption: .files,
+                        codeMapUsage: .complete,
+                        gitInclusion: .all
+                    )
+                ],
+                globalDefaults: GlobalDefaults(
+                    discoverAgentRaw: "fixture-agent",
+                    discoverModelsByAgent: ["fixture-agent": "fixture-model"],
+                    didUserSetDiscoverAgentDefaults: true
+                ),
+                scalarPreferences: GlobalScalarPreferences(
+                    contextBuilder: GlobalScalarPreferences.ContextBuilderSettings(contextTokenBudget: 4321),
+                    fileSystem: GlobalScalarPreferences.FileSystemSettings(globalIgnoreDefaults: "")
                 )
-            ],
-            globalDefaults: GlobalDefaults(
-                discoverAgentRaw: "fixture-agent",
-                discoverModelsByAgent: ["fixture-agent": "fixture-model"],
-                didUserSetDiscoverAgentDefaults: true
-            ),
-            scalarPreferences: GlobalScalarPreferences(
-                contextBuilder: GlobalScalarPreferences.ContextBuilderSettings(contextTokenBudget: 4321),
-                fileSystem: GlobalScalarPreferences.FileSystemSettings(globalIgnoreDefaults: "")
             )
-        )
-        let fileStore = FailingRecoveryGlobalSettingsFileStore(
-            fileURL: fileURL,
-            initialDocument: intendedDocument,
-            defaultDocument: GlobalSettingsDocument()
-        )
-        let store = GlobalSettingsStore(defaults: defaults, fileStore: fileStore)
+            let fileStore = FailingRecoveryGlobalSettingsFileStore(
+                fileURL: fileURL,
+                initialDocument: intendedDocument,
+                defaultDocument: GlobalSettingsDocument()
+            )
+            let store = GlobalSettingsStore(defaults: defaults, fileStore: fileStore)
 
-        XCTAssertEqual(store.persistenceBlockReason, .saveFailed)
-        let inMemoryBeforeRecovery = store.copySettings(for: workspaceID)
-        XCTAssertEqual(inMemoryBeforeRecovery.fileTreeOption.rawValue, FileTreeOption.files.rawValue)
-        XCTAssertEqual(inMemoryBeforeRecovery.codeMapUsage.rawValue, CodeMapUsage.complete.rawValue)
-        XCTAssertEqual(inMemoryBeforeRecovery.gitInclusion.rawValue, GitDiffInclusionMode.all.rawValue)
+            XCTAssertEqual(store.persistenceBlockReason, .saveFailed)
+            let inMemoryBeforeRecovery = store.copySettings(for: workspaceID)
+            XCTAssertEqual(inMemoryBeforeRecovery.fileTreeOption.rawValue, FileTreeOption.files.rawValue)
+            XCTAssertEqual(inMemoryBeforeRecovery.codeMapUsage.rawValue, CodeMapUsage.complete.rawValue)
+            XCTAssertEqual(inMemoryBeforeRecovery.gitInclusion.rawValue, GitDiffInclusionMode.all.rawValue)
 
-        XCTAssertFalse(store.recoverBlockedPersistenceAfterBackup())
-        XCTAssertTrue(fileStore.backupWasCreated)
-        XCTAssertTrue(fileStore.replacementWriteFailed)
-        XCTAssertEqual(fileStore.recoveryDocuments.count, 1)
-        try assertDocument(
-            XCTUnwrap(fileStore.recoveryDocuments.last),
-            preserves: intendedDocument,
-            workspaceID: workspaceID
-        )
-        XCTAssertTrue(fileStore.backupURL.map { FileManager.default.fileExists(atPath: $0.path) } == true)
-        XCTAssertEqual(fileStore.loadOrCreateDefaultCallCount, 0)
-        XCTAssertEqual(store.persistenceBlockReason, .saveFailed)
-        XCTAssertEqual(store.copySettings(for: workspaceID).fileTreeOption.rawValue, FileTreeOption.files.rawValue)
-        XCTAssertEqual(store.copySettings(for: workspaceID).codeMapUsage.rawValue, CodeMapUsage.complete.rawValue)
-        XCTAssertEqual(store.copySettings(for: workspaceID).gitInclusion.rawValue, GitDiffInclusionMode.all.rawValue)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
+            XCTAssertFalse(store.recoverBlockedPersistenceAfterBackup())
+            XCTAssertTrue(fileStore.backupWasCreated)
+            XCTAssertTrue(fileStore.replacementWriteFailed)
+            XCTAssertEqual(fileStore.recoveryDocuments.count, 1)
+            try assertDocument(
+                XCTUnwrap(fileStore.recoveryDocuments.last),
+                preserves: intendedDocument,
+                workspaceID: workspaceID
+            )
+            XCTAssertTrue(fileStore.backupURL.map { FileManager.default.fileExists(atPath: $0.path) } == true)
+            XCTAssertEqual(fileStore.loadOrCreateDefaultCallCount, 0)
+            XCTAssertEqual(store.persistenceBlockReason, .saveFailed)
+            XCTAssertEqual(store.copySettings(for: workspaceID).fileTreeOption.rawValue, FileTreeOption.files.rawValue)
+            XCTAssertEqual(store.copySettings(for: workspaceID).codeMapUsage.rawValue, CodeMapUsage.complete.rawValue)
+            XCTAssertEqual(store.copySettings(for: workspaceID).gitInclusion.rawValue, GitDiffInclusionMode.all.rawValue)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
 
-        XCTAssertTrue(store.retryBlockedPersistenceSave())
-        XCTAssertEqual(fileStore.saveDocuments.count, 1)
-        let retriedDocument = try XCTUnwrap(fileStore.saveDocuments.last)
-        assertDocument(retriedDocument, preserves: intendedDocument, workspaceID: workspaceID)
-        XCTAssertNil(store.persistenceBlockReason)
-        XCTAssertEqual(fileStore.loadOrCreateDefaultCallCount, 0)
-        XCTAssertTrue(fileStore.backupURL.map { FileManager.default.fileExists(atPath: $0.path) } == true)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+            XCTAssertTrue(store.retryBlockedPersistenceSave())
+            XCTAssertEqual(fileStore.saveDocuments.count, 1)
+            let retriedDocument = try XCTUnwrap(fileStore.saveDocuments.last)
+            assertDocument(retriedDocument, preserves: intendedDocument, workspaceID: workspaceID)
+            XCTAssertNil(store.persistenceBlockReason)
+            XCTAssertEqual(fileStore.loadOrCreateDefaultCallCount, 0)
+            XCTAssertTrue(fileStore.backupURL.map { FileManager.default.fileExists(atPath: $0.path) } == true)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
         }
     }
 

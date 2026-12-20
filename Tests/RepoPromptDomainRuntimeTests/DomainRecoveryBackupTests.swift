@@ -72,7 +72,7 @@ final class DomainRecoveryBackupTests: XCTestCase {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let authority = fixture.authority()
-        let created = await authority.execute(fixture.command(.createWorkspace(try fixture.document(tabs: ["A"]))))
+        let created = try await authority.execute(fixture.command(.createWorkspace(fixture.document(tabs: ["A"]))))
         XCTAssertEqual(created.disposition, .applied)
         let unreadable = try fixture.document(tabs: ["A", Fixture.unreadableTab])
         let edited = await authority.execute(fixture.command(.replaceWorkingDocument(unreadable)))
@@ -99,7 +99,7 @@ final class DomainRecoveryBackupTests: XCTestCase {
         let original = try fixture.document(tabs: ["A", Fixture.unreadableTab])
         let created = await authority.execute(fixture.command(.createWorkspace(original)))
         XCTAssertEqual(created.disposition, .applied)
-        let edited = await authority.execute(fixture.command(.replaceWorkingDocument(try fixture.document(tabs: ["A"], name: "Edit"))))
+        let edited = try await authority.execute(fixture.command(.replaceWorkingDocument(fixture.document(tabs: ["A"], name: "Edit"))))
         XCTAssertEqual(edited.disposition, .applied)
 
         // EACCES on the canonical file must not be mistaken for "nothing to protect".
@@ -135,13 +135,13 @@ final class DomainRecoveryBackupTests: XCTestCase {
             fixture.remove()
         }
         let stale = fixture.authority()
-        let created = await stale.execute(fixture.command(.createWorkspace(try fixture.document(tabs: ["A"]))))
+        let created = try await stale.execute(fixture.command(.createWorkspace(fixture.document(tabs: ["A"]))))
         XCTAssertEqual(created.disposition, .applied)
-        let local = await stale.execute(fixture.command(.replaceWorkingDocument(try fixture.document(tabs: ["A"], name: "Local"))))
+        let local = try await stale.execute(fixture.command(.replaceWorkingDocument(fixture.document(tabs: ["A"], name: "Local"))))
         XCTAssertEqual(local.disposition, .applied)
         let current = fixture.authority()
         _ = await current.readySnapshot()
-        let newer = await current.execute(fixture.command(.replaceWorkingDocument(try fixture.document(tabs: ["A"], name: "Newer"))))
+        let newer = try await current.execute(fixture.command(.replaceWorkingDocument(fixture.document(tabs: ["A"], name: "Newer"))))
         XCTAssertEqual(newer.disposition, .applied)
 
         DomainPersistenceRecoveryFaultsForTesting.arm([.working])
@@ -159,9 +159,9 @@ final class DomainRecoveryBackupTests: XCTestCase {
             fixture.remove()
         }
         let authority = fixture.authority()
-        let created = await authority.execute(fixture.command(.createWorkspace(try fixture.document(tabs: ["A"]))))
+        let created = try await authority.execute(fixture.command(.createWorkspace(fixture.document(tabs: ["A"]))))
         XCTAssertEqual(created.disposition, .applied)
-        let edited = await authority.execute(fixture.command(.replaceWorkingDocument(try fixture.document(tabs: ["A"], name: "Dirty"))))
+        let edited = try await authority.execute(fixture.command(.replaceWorkingDocument(fixture.document(tabs: ["A"], name: "Dirty"))))
         XCTAssertEqual(edited.disposition, .applied)
         let external = try fixture.document(tabs: ["A"], name: "External")
         try external.documentBytes.write(to: external.fileURL, options: .atomic)
@@ -181,7 +181,7 @@ final class DomainRecoveryBackupTests: XCTestCase {
             fixture.remove()
         }
         let authority = fixture.authority()
-        let created = await authority.execute(fixture.command(.createWorkspace(try fixture.document(tabs: ["A"]))))
+        let created = try await authority.execute(fixture.command(.createWorkspace(fixture.document(tabs: ["A"]))))
         XCTAssertEqual(created.disposition, .applied)
         let external = try fixture.document(tabs: ["A"], name: "External")
         try external.documentBytes.write(to: external.fileURL, options: .atomic)
@@ -414,13 +414,13 @@ final class DomainRecoveryBackupTests: XCTestCase {
             return try JSONSerialization.data(withJSONObject: object)
         }
         let ab = try doc([["id": "a"], ["id": "b"]])
-        XCTAssertFalse(DomainRecoveryBackup.replacementDropsComposeTabs(discarded: ab, replacement: try doc([["id": "b"], ["id": "a"]])))
-        XCTAssertTrue(DomainRecoveryBackup.replacementDropsComposeTabs(discarded: ab, replacement: try doc([["id": "a"]])))
+        XCTAssertFalse(try DomainRecoveryBackup.replacementDropsComposeTabs(discarded: ab, replacement: doc([["id": "b"], ["id": "a"]])))
+        XCTAssertTrue(try DomainRecoveryBackup.replacementDropsComposeTabs(discarded: ab, replacement: doc([["id": "a"]])))
         // A stashed copy only counts when its payload is identical to the composed one.
-        XCTAssertFalse(DomainRecoveryBackup.replacementDropsComposeTabs(discarded: ab, replacement: try doc([["id": "a"]], stashed: ["b"])))
-        XCTAssertTrue(DomainRecoveryBackup.replacementDropsComposeTabs(discarded: try doc("not-an-array"), replacement: ab))
+        XCTAssertFalse(try DomainRecoveryBackup.replacementDropsComposeTabs(discarded: ab, replacement: doc([["id": "a"]], stashed: ["b"])))
+        XCTAssertTrue(try DomainRecoveryBackup.replacementDropsComposeTabs(discarded: doc("not-an-array"), replacement: ab))
         XCTAssertTrue(DomainRecoveryBackup.replacementDropsComposeTabs(discarded: Data("{".utf8), replacement: ab))
-        XCTAssertFalse(DomainRecoveryBackup.replacementDropsComposeTabs(discarded: try doc(nil), replacement: ab))
+        XCTAssertFalse(try DomainRecoveryBackup.replacementDropsComposeTabs(discarded: doc(nil), replacement: ab))
     }
 }
 

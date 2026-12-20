@@ -7,7 +7,7 @@ import RepoPromptPlatform
 /// can bind incoming child MCP connections back to their owning run, and provides
 /// optional hooks for runtime policy integration.
 package actor DaemonExpectedAgentPIDRegistry {
-    package struct Registration: Hashable, Sendable {
+    package struct Registration: Hashable {
         package let pid: PlatformProcessID
         package let clientName: String
         package let runID: UUID?

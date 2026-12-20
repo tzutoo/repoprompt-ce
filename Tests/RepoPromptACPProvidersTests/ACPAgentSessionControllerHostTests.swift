@@ -97,14 +97,14 @@ final class ACPAgentSessionControllerHostTests: XCTestCase {
     }
 
     #if canImport(Darwin)
-    @MainActor
+        @MainActor
     #endif
     func testAntigravityBootstrapRefusesYoloRevokedDuringEnvironmentResolution() async throws {
         try await assertAntigravityDoesNotSpawnAfterLaunchSuspension(shutdown: false)
     }
 
     #if canImport(Darwin)
-    @MainActor
+        @MainActor
     #endif
     func testAntigravityBootstrapCannotSpawnAfterShutdownDuringEnvironmentResolution() async throws {
         try await assertAntigravityDoesNotSpawnAfterLaunchSuspension(shutdown: true)

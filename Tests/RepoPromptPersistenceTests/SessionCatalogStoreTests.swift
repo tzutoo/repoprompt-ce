@@ -308,7 +308,7 @@ final class SessionCatalogStoreTests: XCTestCase {
     private enum OwnerTestError: Error { case revoked, incoherentSnapshot }
 
     #if canImport(Darwin)
-    @MainActor
+        @MainActor
     #endif
     func testOwnerCommitRevalidatesEvenForReplayAndDenialChangesNothing() async throws {
         let (root, _, catalog) = try fixture()
@@ -339,7 +339,7 @@ final class SessionCatalogStoreTests: XCTestCase {
     }
 
     #if canImport(Darwin)
-    @MainActor
+        @MainActor
     #endif
     func testOwnerPointWritesStayConstantAndReaderSnapshotsRemainCoherent() async throws {
         let (root, _, catalog) = try fixture()

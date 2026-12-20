@@ -19,7 +19,7 @@
             "-limit", "memory", "256MiB", "-limit", "map", "256MiB",
             "-limit", "disk", "512MiB", "-limit", "time", "15",
             "-limit", "width", "16384", "-limit", "height", "16384",
-            "-limit", "area", "67108864",
+            "-limit", "area", "67108864"
         ]
 
         static func normalize(

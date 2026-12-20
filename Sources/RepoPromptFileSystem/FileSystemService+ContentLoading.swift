@@ -2680,14 +2680,14 @@ extension FileSystemService {
                         CFStringEncoding(CFStringEncodings.big5.rawValue)
                     )
                 ),
-                .windowsCP1251, .isoLatin2,
+                .windowsCP1251, .isoLatin2
             ]
         #else
             return [
                 .shiftJIS, .japaneseEUC, .iso2022JP,
                 String.Encoding(rawValue: 2_147_485_234),
                 String.Encoding(rawValue: 2_147_486_211),
-                .windowsCP1251, .isoLatin2,
+                .windowsCP1251, .isoLatin2
             ]
         #endif
     }

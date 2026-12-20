@@ -1,16 +1,16 @@
 import Foundation
 import RepoPromptPlatform
 #if canImport(os)
-import os
+    import os
 #endif
 import RepoPromptShared
 
-package enum DomainRuntimeMode: String, CaseIterable, Sendable {
+package enum DomainRuntimeMode: String, CaseIterable {
     case app
     case standalone
 }
 
-package struct DomainRuntimeConfiguration: Sendable {
+package struct DomainRuntimeConfiguration {
     package let metadataPathPolicy: AppMetadataPathPolicy?
     package let mode: DomainRuntimeMode
     package let profileIdentifier: String
@@ -59,7 +59,7 @@ package struct DomainRuntimeConfiguration: Sendable {
     }
 }
 
-package struct DomainRuntimeIdentity: Hashable, Sendable {
+package struct DomainRuntimeIdentity: Hashable {
     package let runtimeID: UUID
     package let lifecycleGeneration: UInt64
     package let processID: Int32
@@ -81,7 +81,7 @@ package struct DomainRuntimeIdentity: Hashable, Sendable {
     }
 }
 
-package enum DomainRuntimeLifecycle: String, CaseIterable, Sendable {
+package enum DomainRuntimeLifecycle: String, CaseIterable {
     case created
     case starting
     case ready
@@ -90,7 +90,7 @@ package enum DomainRuntimeLifecycle: String, CaseIterable, Sendable {
     case degraded
 }
 
-package struct DomainRuntimeSnapshot: Sendable {
+package struct DomainRuntimeSnapshot {
     package let identity: DomainRuntimeIdentity
     package let lifecycle: DomainRuntimeLifecycle
     package let publicationSequence: UInt64
@@ -107,13 +107,13 @@ package struct DomainRuntimeSnapshot: Sendable {
     package let activeHostInvocationCount: Int
 }
 
-package struct DomainShutdownResult: Sendable {
+package struct DomainShutdownResult {
     package let identity: DomainRuntimeIdentity
     package let previousLifecycle: DomainRuntimeLifecycle
     package let finalLifecycle: DomainRuntimeLifecycle
 }
 
-package enum DomainRuntimeLifecycleError: Error, Equatable, Sendable {
+package enum DomainRuntimeLifecycleError: Error, Equatable {
     case stoppedRuntimeCannotRestart
 }
 

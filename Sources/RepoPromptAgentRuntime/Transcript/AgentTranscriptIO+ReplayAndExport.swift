@@ -4,10 +4,11 @@
     import Crypto
 #endif
 import Foundation
+
 #if canImport(OSLog)
-#if canImport(OSLog)
-import OSLog
-#endif
+    #if canImport(OSLog)
+        import OSLog
+    #endif
 #endif
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime

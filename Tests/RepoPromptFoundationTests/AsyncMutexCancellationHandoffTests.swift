@@ -3,7 +3,7 @@ import Foundation
 import XCTest
 
 #if canImport(Darwin)
-@MainActor
+    @MainActor
 #endif
 final class AsyncMutexCancellationHandoffTests: XCTestCase {
     private func requireFulfillment(

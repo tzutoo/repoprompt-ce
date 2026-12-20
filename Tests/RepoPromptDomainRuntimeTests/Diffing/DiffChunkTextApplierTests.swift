@@ -2,7 +2,7 @@
 import XCTest
 
 #if canImport(Darwin)
-@MainActor
+    @MainActor
 #endif
 final class DiffChunkTextApplierTests: XCTestCase {
     func testAdjustsLaterStartLineForCumulativeOffsets() throws {

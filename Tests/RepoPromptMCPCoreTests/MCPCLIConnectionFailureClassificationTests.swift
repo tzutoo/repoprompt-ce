@@ -11,7 +11,7 @@ import XCTest
 #if canImport(Darwin)
     private let socketStreamType: Int32 = SOCK_STREAM
 #else
-    private let socketStreamType: Int32 = Int32(SOCK_STREAM.rawValue)
+    private let socketStreamType: Int32 = .init(SOCK_STREAM.rawValue)
 #endif
 
 /// Issue #294: launch/reconnect failures must be classified instead of collapsing into one

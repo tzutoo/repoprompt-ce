@@ -3,45 +3,45 @@ import Foundation
 import XCTest
 
 #if canImport(Darwin)
-@MainActor
+    @MainActor
 #endif
 final class RoutingProfileLegacySettingsCompatibilityTests: XCTestCase {
     func testSchemaV12LegacyProfileFieldsSurviveUnrelatedEditAndReload() throws {
         try MainActor.assumeIsolated {
-        let fixture = try makeStore()
-        let lastCheckAt = Date(timeIntervalSince1970: 1_790_000_000)
-        try fixture.file.save(
-            GlobalSettingsDocument(
-                schemaVersion: GlobalSettingsDocument.routingProfileUpdatePreferenceSchemaVersion,
-                scalarPreferences: .init(
-                    modelRoutingProfiles: .init(remoteUpdatesDisabled: true, lastCheckAt: lastCheckAt)
+            let fixture = try makeStore()
+            let lastCheckAt = Date(timeIntervalSince1970: 1_790_000_000)
+            try fixture.file.save(
+                GlobalSettingsDocument(
+                    schemaVersion: GlobalSettingsDocument.routingProfileUpdatePreferenceSchemaVersion,
+                    scalarPreferences: .init(
+                        modelRoutingProfiles: .init(remoteUpdatesDisabled: true, lastCheckAt: lastCheckAt)
+                    )
                 )
             )
-        )
-        XCTAssertTrue(fixture.store.reloadFromDisk())
+            XCTAssertTrue(fixture.store.reloadFromDisk())
 
-        fixture.store.setModelRouterCustomInstructions("Unrelated edit")
-        XCTAssertTrue(fixture.store.reloadFromDisk())
+            fixture.store.setModelRouterCustomInstructions("Unrelated edit")
+            XCTAssertTrue(fixture.store.reloadFromDisk())
 
-        let document = try fixture.file.load()
-        XCTAssertEqual(document.schemaVersion, GlobalSettingsDocument.routingProfileUpdatePreferenceSchemaVersion)
-        XCTAssertEqual(document.scalarPreferences?.modelRoutingProfiles?.remoteUpdatesDisabled, true)
-        XCTAssertEqual(document.scalarPreferences?.modelRoutingProfiles?.lastCheckAt, lastCheckAt)
+            let document = try fixture.file.load()
+            XCTAssertEqual(document.schemaVersion, GlobalSettingsDocument.routingProfileUpdatePreferenceSchemaVersion)
+            XCTAssertEqual(document.scalarPreferences?.modelRoutingProfiles?.remoteUpdatesDisabled, true)
+            XCTAssertEqual(document.scalarPreferences?.modelRoutingProfiles?.lastCheckAt, lastCheckAt)
         }
     }
 
     func testEitherLegacyFieldKeepsTheContentDerivedV12Fence() {
         MainActor.assumeIsolated {
-        let date = Date(timeIntervalSince1970: 1_790_000_000)
-        let optedOut = GlobalSettingsDocument(
-            scalarPreferences: .init(modelRoutingProfiles: .init(remoteUpdatesDisabled: true))
-        )
-        let checked = GlobalSettingsDocument(
-            scalarPreferences: .init(modelRoutingProfiles: .init(lastCheckAt: date))
-        )
+            let date = Date(timeIntervalSince1970: 1_790_000_000)
+            let optedOut = GlobalSettingsDocument(
+                scalarPreferences: .init(modelRoutingProfiles: .init(remoteUpdatesDisabled: true))
+            )
+            let checked = GlobalSettingsDocument(
+                scalarPreferences: .init(modelRoutingProfiles: .init(lastCheckAt: date))
+            )
 
-        XCTAssertEqual(optedOut.requiredSchemaVersion, GlobalSettingsDocument.routingProfileUpdatePreferenceSchemaVersion)
-        XCTAssertEqual(checked.requiredSchemaVersion, GlobalSettingsDocument.routingProfileUpdatePreferenceSchemaVersion)
+            XCTAssertEqual(optedOut.requiredSchemaVersion, GlobalSettingsDocument.routingProfileUpdatePreferenceSchemaVersion)
+            XCTAssertEqual(checked.requiredSchemaVersion, GlobalSettingsDocument.routingProfileUpdatePreferenceSchemaVersion)
         }
     }
 

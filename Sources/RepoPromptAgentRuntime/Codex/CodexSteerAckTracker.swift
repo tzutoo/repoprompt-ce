@@ -1,7 +1,7 @@
 import Foundation
 import RepoPromptPlatform
 #if canImport(os)
-import os
+    import os
 #endif
 
 /// Correlates MCP-initiated Codex dispatch attempts with their explicit submit path.

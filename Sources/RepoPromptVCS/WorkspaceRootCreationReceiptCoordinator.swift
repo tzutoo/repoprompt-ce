@@ -2,7 +2,7 @@
     import CoreServices
 #endif
 #if canImport(Darwin)
-import Darwin
+    import Darwin
 #endif
 import Foundation
 import RepoPromptFileSystem
@@ -281,13 +281,17 @@ package protocol WorkspaceRootCreationWitnessFSEventsBackend: Sendable {
     {
         package init() {}
 
-        package func currentEventID() -> FSEventStreamEventId { 0 }
+        package func currentEventID() -> FSEventStreamEventId {
+            0
+        }
 
         package func makeStream(
             watchRootURL: URL,
             sinceWhen: FSEventStreamEventId,
             onEvents: @escaping @Sendable ([WorkspaceRootCreationFSEvent]) -> Void
-        ) -> (any WorkspaceRootCreationWitnessEventStream)? { nil }
+        ) -> (any WorkspaceRootCreationWitnessEventStream)? {
+            nil
+        }
     }
 #endif
 

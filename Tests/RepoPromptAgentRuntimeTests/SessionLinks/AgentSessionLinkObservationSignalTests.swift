@@ -8,13 +8,13 @@ import RepoPromptAgentRuntime
 import RepoPromptDomainRuntime
 import XCTest
 
-/// The explicit oversight wake signal for readiness inputs that publish nothing of their own.
-///
-/// Every input asserted here gates observed status or send-readiness. If one stops firing, a
-/// overseen session can look idle to a cross-window observer while it is still committing a terminal
-/// turn, draining a steering queue, mid-submission, rebinding, or not yet hydrated.
+// The explicit oversight wake signal for readiness inputs that publish nothing of their own.
+//
+// Every input asserted here gates observed status or send-readiness. If one stops firing, a
+// overseen session can look idle to a cross-window observer while it is still committing a terminal
+// turn, draining a steering queue, mid-submission, rebinding, or not yet hydrated.
 #if canImport(Darwin)
-@MainActor
+    @MainActor
 #endif
 final class AgentSessionLinkObservationSignalTests: XCTestCase {
     @MainActor
@@ -56,36 +56,36 @@ final class AgentSessionLinkObservationSignalTests: XCTestCase {
 
     func testSignalDoesNotReplayToNewSubscribers() {
         MainActor.assumeIsolated {
-        let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
-        XCTAssertTrue(session.runLifecycle.beginTerminalCommit())
+            let session = AgentTabSession(tabID: UUID(), reconcileContextWindow: { _ in })
+            XCTAssertTrue(session.runLifecycle.beginTerminalCommit())
 
-        // A `PassthroughSubject` was chosen over an `@Published` counter precisely so a late
-        // subscriber does not immediately receive a stale value and rebuild a snapshot for nothing.
-        var received = 0
-        let cancellable = session.monitorObservationSignal.sink { _ in received += 1 }
-        defer { cancellable.cancel() }
-        XCTAssertEqual(received, 0)
+            // A `PassthroughSubject` was chosen over an `@Published` counter precisely so a late
+            // subscriber does not immediately receive a stale value and rebuild a snapshot for nothing.
+            var received = 0
+            let cancellable = session.monitorObservationSignal.sink { _ in received += 1 }
+            defer { cancellable.cancel() }
+            XCTAssertEqual(received, 0)
 
-        session.runLifecycle.completeTerminalCommit()
-        XCTAssertEqual(received, 1)
+            session.runLifecycle.completeTerminalCommit()
+            XCTAssertEqual(received, 1)
         }
     }
 
     func testAcceptedTurnClearsWaitingOnAndPublishesExactlyOnce() throws {
         try MainActor.assumeIsolated {
-        let (session, count, cancellable) = makeSession()
-        defer { cancellable.cancel() }
-        session.oversight.waitingOn = try XCTUnwrap(DomainAgentSessionWaitingOn(
-            summary: "external review",
-            declaredAt: Date(timeIntervalSince1970: 1)
-        ))
+            let (session, count, cancellable) = makeSession()
+            defer { cancellable.cancel() }
+            session.oversight.waitingOn = try XCTUnwrap(DomainAgentSessionWaitingOn(
+                summary: "external review",
+                declaredAt: Date(timeIntervalSince1970: 1)
+            ))
 
-        session.clearAgentSessionLinkWaitingOnAfterAcceptedTurn()
-        XCTAssertNil(session.oversight.waitingOn)
-        XCTAssertEqual(count(), 1)
+            session.clearAgentSessionLinkWaitingOnAfterAcceptedTurn()
+            XCTAssertNil(session.oversight.waitingOn)
+            XCTAssertEqual(count(), 1)
 
-        session.clearAgentSessionLinkWaitingOnAfterAcceptedTurn()
-        XCTAssertEqual(count(), 1)
+            session.clearAgentSessionLinkWaitingOnAfterAcceptedTurn()
+            XCTAssertEqual(count(), 1)
         }
     }
 
@@ -95,17 +95,17 @@ final class AgentSessionLinkObservationSignalTests: XCTestCase {
     /// through that owner rather than writing the (now read-only) `TabSession` projection.
     func testTerminalCommitTransitionsWake() {
         MainActor.assumeIsolated {
-        let (session, count, cancellable) = makeSession()
-        defer { cancellable.cancel() }
-        XCTAssertTrue(session.runLifecycle.beginTerminalCommit())
-        XCTAssertTrue(session.terminalCommitInProgress)
-        XCTAssertEqual(count(), 1)
-        // A rejected re-entrant acquire changes nothing, so it must not wake an observer.
-        XCTAssertFalse(session.runLifecycle.beginTerminalCommit())
-        XCTAssertEqual(count(), 1)
-        session.runLifecycle.completeTerminalCommit()
-        XCTAssertFalse(session.terminalCommitInProgress)
-        XCTAssertEqual(count(), 2)
+            let (session, count, cancellable) = makeSession()
+            defer { cancellable.cancel() }
+            XCTAssertTrue(session.runLifecycle.beginTerminalCommit())
+            XCTAssertTrue(session.terminalCommitInProgress)
+            XCTAssertEqual(count(), 1)
+            // A rejected re-entrant acquire changes nothing, so it must not wake an observer.
+            XCTAssertFalse(session.runLifecycle.beginTerminalCommit())
+            XCTAssertEqual(count(), 1)
+            session.runLifecycle.completeTerminalCommit()
+            XCTAssertFalse(session.terminalCommitInProgress)
+            XCTAssertEqual(count(), 2)
         }
     }
 
@@ -113,107 +113,107 @@ final class AgentSessionLinkObservationSignalTests: XCTestCase {
     /// an overseen session that aborts settlement is no longer committing.
     func testAbortedTerminalCommitWakes() {
         MainActor.assumeIsolated {
-        let (session, count, cancellable) = makeSession()
-        defer { cancellable.cancel() }
-        XCTAssertTrue(session.runLifecycle.beginTerminalCommit())
-        XCTAssertEqual(count(), 1)
-        session.runLifecycle.abortTerminalCommit()
-        XCTAssertFalse(session.terminalCommitInProgress)
-        XCTAssertEqual(count(), 2)
+            let (session, count, cancellable) = makeSession()
+            defer { cancellable.cancel() }
+            XCTAssertTrue(session.runLifecycle.beginTerminalCommit())
+            XCTAssertEqual(count(), 1)
+            session.runLifecycle.abortTerminalCommit()
+            XCTAssertFalse(session.terminalCommitInProgress)
+            XCTAssertEqual(count(), 2)
         }
     }
 
     func testFollowUpAndInstructionQueuesWake() {
         MainActor.assumeIsolated {
-        let (session, count, cancellable) = makeSession()
-        defer { cancellable.cancel() }
-        session.mcpFollowUpRunPending = true
-        XCTAssertEqual(count(), 1)
-        session.pendingInstructions.append("do the thing")
-        XCTAssertEqual(count(), 2)
-        session.pendingInstructions.removeAll()
-        XCTAssertEqual(count(), 3)
+            let (session, count, cancellable) = makeSession()
+            defer { cancellable.cancel() }
+            session.mcpFollowUpRunPending = true
+            XCTAssertEqual(count(), 1)
+            session.pendingInstructions.append("do the thing")
+            XCTAssertEqual(count(), 2)
+            session.pendingInstructions.removeAll()
+            XCTAssertEqual(count(), 3)
         }
     }
 
     func testClaudeSteeringQueueWakes() {
         MainActor.assumeIsolated {
-        let (session, count, cancellable) = makeSession()
-        defer { cancellable.cancel() }
-        session.pendingClaudeSteeringInstructions.append(
-            AgentTabSession.ClaudeSteeringInstruction(
-                id: UUID(),
-                targetRunID: nil,
-                targetRunAttemptID: nil,
-                providerText: "steer",
-                attachments: [],
-                taggedFileAttachments: [],
-                draftText: "steer",
-                optimisticUserItemID: nil,
-                createdAt: Date(timeIntervalSince1970: 0)
+            let (session, count, cancellable) = makeSession()
+            defer { cancellable.cancel() }
+            session.pendingClaudeSteeringInstructions.append(
+                AgentTabSession.ClaudeSteeringInstruction(
+                    id: UUID(),
+                    targetRunID: nil,
+                    targetRunAttemptID: nil,
+                    providerText: "steer",
+                    attachments: [],
+                    taggedFileAttachments: [],
+                    draftText: "steer",
+                    optimisticUserItemID: nil,
+                    createdAt: Date(timeIntervalSince1970: 0)
+                )
             )
-        )
-        XCTAssertEqual(count(), 1)
-        session.pendingClaudeSteeringInstructions.removeAll()
-        XCTAssertEqual(count(), 2)
+            XCTAssertEqual(count(), 1)
+            session.pendingClaudeSteeringInstructions.removeAll()
+            XCTAssertEqual(count(), 2)
         }
     }
 
     func testComposerSubmissionInFlightTransitionsWake() {
         MainActor.assumeIsolated {
-        let (session, count, cancellable) = makeSession()
-        defer { cancellable.cancel() }
-        let attempt = makeSubmitAttempt(for: session)
-        session.activeComposerSubmitAttempt = attempt
-        XCTAssertTrue(session.isComposerSubmissionInFlight)
-        XCTAssertEqual(count(), 1)
+            let (session, count, cancellable) = makeSession()
+            defer { cancellable.cancel() }
+            let attempt = makeSubmitAttempt(for: session)
+            session.activeComposerSubmitAttempt = attempt
+            XCTAssertTrue(session.isComposerSubmissionInFlight)
+            XCTAssertEqual(count(), 1)
 
-        // Replacing one in-flight attempt with another does not change what an observer can see.
-        session.activeComposerSubmitAttempt = makeSubmitAttempt(for: session)
-        XCTAssertEqual(count(), 1)
+            // Replacing one in-flight attempt with another does not change what an observer can see.
+            session.activeComposerSubmitAttempt = makeSubmitAttempt(for: session)
+            XCTAssertEqual(count(), 1)
 
-        session.activeComposerSubmitAttempt = nil
-        XCTAssertFalse(session.isComposerSubmissionInFlight)
-        XCTAssertEqual(count(), 2)
+            session.activeComposerSubmitAttempt = nil
+            XCTAssertFalse(session.isComposerSubmissionInFlight)
+            XCTAssertEqual(count(), 2)
         }
     }
 
     func testBindingTransitionAndHydrationWake() throws {
         try MainActor.assumeIsolated {
-        let (session, count, cancellable) = makeSession()
-        defer { cancellable.cancel() }
-        session.hasLoadedPersistedState = true
-        XCTAssertEqual(count(), 1)
+            let (session, count, cancellable) = makeSession()
+            defer { cancellable.cancel() }
+            session.hasLoadedPersistedState = true
+            XCTAssertEqual(count(), 1)
 
-        _ = session.beginPersistentBindingTransition()
-        XCTAssertTrue(session.bindingTransitionInProgress)
-        XCTAssertEqual(count(), 2)
+            _ = session.beginPersistentBindingTransition()
+            XCTAssertTrue(session.bindingTransitionInProgress)
+            XCTAssertEqual(count(), 2)
 
-        var installationReadiness: [AgentSessionRestorationReadiness] = []
-        var installationTransitions: [Bool] = []
-        let installationObserver = session.monitorObservationSignal.sink { _ in
-            installationReadiness.append(session.restorationReadiness)
-            installationTransitions.append(session.bindingTransitionInProgress)
-        }
-        defer { installationObserver.cancel() }
-        session.installPersistentSessionBinding(
-            AgentPersistentSessionBindingIdentity(tabID: session.tabID, sessionID: UUID())
-        )
-        let bindingToken = try XCTUnwrap(session.currentRestorationBindingToken)
-        XCTAssertFalse(session.bindingTransitionInProgress)
-        // Installation settles the transition and then publishes the new binding's pending proof.
-        XCTAssertEqual(installationTransitions, [false, false])
-        XCTAssertEqual(installationReadiness, [.unbound, .pending(bindingToken)])
-        XCTAssertEqual(count(), 4)
-        XCTAssertFalse(session.permitsBoundOperationAndSave)
-        installationObserver.cancel()
+            var installationReadiness: [AgentSessionRestorationReadiness] = []
+            var installationTransitions: [Bool] = []
+            let installationObserver = session.monitorObservationSignal.sink { _ in
+                installationReadiness.append(session.restorationReadiness)
+                installationTransitions.append(session.bindingTransitionInProgress)
+            }
+            defer { installationObserver.cancel() }
+            session.installPersistentSessionBinding(
+                AgentPersistentSessionBindingIdentity(tabID: session.tabID, sessionID: UUID())
+            )
+            let bindingToken = try XCTUnwrap(session.currentRestorationBindingToken)
+            XCTAssertFalse(session.bindingTransitionInProgress)
+            // Installation settles the transition and then publishes the new binding's pending proof.
+            XCTAssertEqual(installationTransitions, [false, false])
+            XCTAssertEqual(installationReadiness, [.unbound, .pending(bindingToken)])
+            XCTAssertEqual(count(), 4)
+            XCTAssertFalse(session.permitsBoundOperationAndSave)
+            installationObserver.cancel()
 
-        // Actual restoration wakes observers even though the legacy load latch already reads true.
-        session.recordRestorationAuthoritative(.persistedPayloadApplied)
-        XCTAssertTrue(session.permitsBoundOperationAndSave)
-        XCTAssertEqual(count(), 5)
-        session.recordRestorationAuthoritative(.persistedPayloadApplied)
-        XCTAssertEqual(count(), 5, "An unchanged restoration proof must not publish another wake")
+            // Actual restoration wakes observers even though the legacy load latch already reads true.
+            session.recordRestorationAuthoritative(.persistedPayloadApplied)
+            XCTAssertTrue(session.permitsBoundOperationAndSave)
+            XCTAssertEqual(count(), 5)
+            session.recordRestorationAuthoritative(.persistedPayloadApplied)
+            XCTAssertEqual(count(), 5, "An unchanged restoration proof must not publish another wake")
         }
     }
 }

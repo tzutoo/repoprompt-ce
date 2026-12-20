@@ -4,8 +4,8 @@
     import Glibc
 #endif
 import Foundation
-import RepoPromptPlatform
 import MCP
+import RepoPromptPlatform
 #if canImport(os)
     import os
 #endif
@@ -15,7 +15,7 @@ import XCTest
 #if canImport(Darwin)
     private let socketStreamType: Int32 = SOCK_STREAM
 #else
-    private let socketStreamType: Int32 = Int32(SOCK_STREAM.rawValue)
+    private let socketStreamType: Int32 = .init(SOCK_STREAM.rawValue)
 #endif
 
 final class InteractiveMCPInitializeTimeoutTests: XCTestCase {

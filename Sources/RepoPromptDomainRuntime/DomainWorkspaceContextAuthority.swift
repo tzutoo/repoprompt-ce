@@ -1,5 +1,5 @@
 #if canImport(Darwin)
-import Darwin
+    import Darwin
 #endif
 import Foundation
 import RepoPromptWorkspaceCore
@@ -36,7 +36,7 @@ package final class DomainWorkspacePublicationFence: @unchecked Sendable {
     #endif
 }
 
-package struct DomainWorkspaceStore: Sendable {
+package struct DomainWorkspaceStore {
     private let authority: DomainWorkspaceContextAuthority
 
     init(authority: DomainWorkspaceContextAuthority) {
@@ -782,7 +782,9 @@ actor DomainWorkspaceContextAuthority {
     /// overlay is routing-only and must never leak into recovery health or revision baselines.
     func canonicalWorkspaceSnapshots(_ workspaceIDs: Set<UUID>) -> [UUID: DomainWorkspaceSnapshot] {
         var snapshots: [UUID: DomainWorkspaceSnapshot] = [:]
-        for id in workspaceIDs { snapshots[id] = canonicalWorkspaceSnapshot(id) }
+        for id in workspaceIDs {
+            snapshots[id] = canonicalWorkspaceSnapshot(id)
+        }
         return snapshots
     }
 
@@ -3909,7 +3911,7 @@ actor DomainWorkspaceContextAuthority {
         let code: DomainCommandErrorCode = switch error {
         case DomainPersistenceError.lockTimedOut: .lockTimedOut
         case DomainPersistenceError.cancelled: .cancelled
-        case DomainPersistenceError.recoveryBackupRequired(_, _): .recoveryBackupRequired
+        case DomainPersistenceError.recoveryBackupRequired: .recoveryBackupRequired
         default: .persistenceFailure
         }
         var location: DomainDurableReplacement.Location?

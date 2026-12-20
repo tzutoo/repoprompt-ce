@@ -6,69 +6,69 @@ import XCTest
 final class AgentRunLifecycleContractsTests: XCTestCase {
     func testOwnershipCapturesImmutableTurnEpoch() {
         MainActor.assumeIsolated {
-        let sessionID = UUID()
-        let epoch = AgentRunTurnEpoch(
-            sessionID: sessionID,
-            activationID: UUID(),
-            registrationGeneration: 7,
-            id: UUID(),
-            ordinal: 3,
-            continuityGeneration: 1,
-            transitionKind: .relatedFollowUp
-        )
-        var tracker = AgentRunLifecycleTracker()
-        let ownership = tracker.begin(
-            tabID: UUID(),
-            persistentSessionID: sessionID,
-            turnEpoch: epoch
-        )
-        XCTAssertEqual(ownership.turnEpoch, epoch)
-        XCTAssertEqual(tracker.activeOwnership?.turnEpoch, epoch)
+            let sessionID = UUID()
+            let epoch = AgentRunTurnEpoch(
+                sessionID: sessionID,
+                activationID: UUID(),
+                registrationGeneration: 7,
+                id: UUID(),
+                ordinal: 3,
+                continuityGeneration: 1,
+                transitionKind: .relatedFollowUp
+            )
+            var tracker = AgentRunLifecycleTracker()
+            let ownership = tracker.begin(
+                tabID: UUID(),
+                persistentSessionID: sessionID,
+                turnEpoch: epoch
+            )
+            XCTAssertEqual(ownership.turnEpoch, epoch)
+            XCTAssertEqual(tracker.activeOwnership?.turnEpoch, epoch)
         }
     }
 
     func testHeartbeatAdvancesSignalTimeWithoutManufacturingRealProgress() {
         MainActor.assumeIsolated {
-        var tracker = AgentRunLifecycleTracker()
-        let ownership = tracker.begin(
-            tabID: UUID(),
-            persistentSessionID: nil,
-            timestampUptimeNanoseconds: 100
-        )
+            var tracker = AgentRunLifecycleTracker()
+            let ownership = tracker.begin(
+                tabID: UUID(),
+                persistentSessionID: nil,
+                timestampUptimeNanoseconds: 100
+            )
 
-        guard case let .accepted(providerSnapshot) = tracker.record(
-            ownership: ownership,
-            kind: .providerEvent,
-            stage: .running,
-            timestampUptimeNanoseconds: 200
-        ) else {
-            return XCTFail("Expected provider progress")
-        }
-        guard case let .accepted(heartbeatSnapshot) = tracker.record(
-            ownership: ownership,
-            kind: .heartbeat,
-            stage: .running,
-            timestampUptimeNanoseconds: 300
-        ) else {
-            return XCTFail("Expected heartbeat")
-        }
+            guard case let .accepted(providerSnapshot) = tracker.record(
+                ownership: ownership,
+                kind: .providerEvent,
+                stage: .running,
+                timestampUptimeNanoseconds: 200
+            ) else {
+                return XCTFail("Expected provider progress")
+            }
+            guard case let .accepted(heartbeatSnapshot) = tracker.record(
+                ownership: ownership,
+                kind: .heartbeat,
+                stage: .running,
+                timestampUptimeNanoseconds: 300
+            ) else {
+                return XCTFail("Expected heartbeat")
+            }
 
-        XCTAssertEqual(providerSnapshot.lastRealProgressUptimeNanoseconds, 200)
-        XCTAssertEqual(heartbeatSnapshot.lastSignalUptimeNanoseconds, 300)
-        XCTAssertEqual(heartbeatSnapshot.lastHeartbeatUptimeNanoseconds, 300)
-        XCTAssertEqual(heartbeatSnapshot.lastRealProgressUptimeNanoseconds, 200)
+            XCTAssertEqual(providerSnapshot.lastRealProgressUptimeNanoseconds, 200)
+            XCTAssertEqual(heartbeatSnapshot.lastSignalUptimeNanoseconds, 300)
+            XCTAssertEqual(heartbeatSnapshot.lastHeartbeatUptimeNanoseconds, 300)
+            XCTAssertEqual(heartbeatSnapshot.lastRealProgressUptimeNanoseconds, 200)
         }
     }
 
     #if canImport(Darwin)
-    @MainActor
+        @MainActor
     #endif
     func testTerminalCommitRejectsStaleDrainAndDoesNotRepublishResolvedRevision() async throws {
         try await exerciseTerminalCommit(preservingStaleInput: nil)
     }
 
     #if canImport(Darwin)
-    @MainActor
+        @MainActor
     #endif
     func testStalePublicationPreservesOnlyEditableQueuedInput() async throws {
         for preserve in [true, false] {
@@ -77,7 +77,7 @@ final class AgentRunLifecycleContractsTests: XCTestCase {
     }
 
     #if canImport(Darwin)
-    @MainActor
+        @MainActor
     #endif
     func testResolvedTerminalCommitDispatchesOnlyOneQueuedInstruction() async throws {
         try await exerciseTerminalCommit(preservingStaleInput: nil, enqueue: true)

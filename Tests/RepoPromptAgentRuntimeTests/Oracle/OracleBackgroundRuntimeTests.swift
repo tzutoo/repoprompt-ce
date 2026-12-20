@@ -6,26 +6,26 @@ import XCTest
 final class OracleBackgroundRuntimeTests: XCTestCase {
     func testHandoffCommitWinsOverLaterAbortPending() {
         MainActor.assumeIsolated {
-        let handoff = OracleBackgroundHandoff()
-        XCTAssertTrue(handoff.commit())
-        XCTAssertTrue(handoff.isCommitted)
-        handoff.abortPending()
-        XCTAssertFalse(handoff.isCancelled)
+            let handoff = OracleBackgroundHandoff()
+            XCTAssertTrue(handoff.commit())
+            XCTAssertTrue(handoff.isCommitted)
+            handoff.abortPending()
+            XCTAssertFalse(handoff.isCancelled)
         }
     }
 
     func testHandoffAbortPendingPreventsCommit() {
         MainActor.assumeIsolated {
-        let handoff = OracleBackgroundHandoff()
-        handoff.abortPending()
-        XCTAssertTrue(handoff.isCancelled)
-        XCTAssertFalse(handoff.commit())
-        XCTAssertFalse(handoff.isCommitted)
+            let handoff = OracleBackgroundHandoff()
+            handoff.abortPending()
+            XCTAssertTrue(handoff.isCancelled)
+            XCTAssertFalse(handoff.commit())
+            XCTAssertFalse(handoff.isCommitted)
         }
     }
 
     #if canImport(Darwin)
-    @MainActor
+        @MainActor
     #endif
     func testCloseDuringFinalSaveKeepsReservationUntilQueryCleanupFinishes() async throws {
         try await performtestCloseDuringFinalSaveKeepsReservationUntilQueryCleanupFinishes()
@@ -71,7 +71,7 @@ final class OracleBackgroundRuntimeTests: XCTestCase {
     }
 
     #if canImport(Darwin)
-    @MainActor
+        @MainActor
     #endif
     func testDeletionFenceBlocksBackgroundInvocationStart() async {
         await performtestDeletionFenceBlocksBackgroundInvocationStart()

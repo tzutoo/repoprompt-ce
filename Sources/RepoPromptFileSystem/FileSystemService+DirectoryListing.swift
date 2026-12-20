@@ -17,7 +17,7 @@ import Foundation
 /// Using `UInt64(bitPattern: Int64(dev))` preserves the bit pattern instead of
 /// triggering a Swift overflow trap when `dev` is negative.
 @inline(__always)
-package func safeDeviceID<T: BinaryInteger>(_ dev: T) -> UInt64 {
+package func safeDeviceID(_ dev: some BinaryInteger) -> UInt64 {
     UInt64(bitPattern: Int64(truncatingIfNeeded: dev))
 }
 

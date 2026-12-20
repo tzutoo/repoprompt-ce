@@ -1,12 +1,12 @@
 import Foundation
 import RepoPromptPlatform
 #if canImport(os)
-import os
+    import os
 #endif
 
 /// One invocation can reserve work that may only start once its result passes publication checks.
 package final class OracleBackgroundPublicationHandoff: Sendable {
-    private struct Hooks: Sendable {
+    private struct Hooks {
         let commit: @Sendable () async throws -> Void
         let abort: @Sendable () -> Void
     }

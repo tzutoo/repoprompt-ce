@@ -6,7 +6,7 @@
 import Foundation
 @testable import RepoPromptCodeMapCore
 
-struct CodeMapFixture: Sendable {
+struct CodeMapFixture {
     let relativePath: String
     let content: String
 

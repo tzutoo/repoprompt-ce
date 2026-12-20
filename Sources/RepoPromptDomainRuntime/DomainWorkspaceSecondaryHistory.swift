@@ -1,5 +1,5 @@
 #if canImport(Darwin)
-import Darwin
+    import Darwin
 #endif
 import Foundation
 
@@ -108,7 +108,9 @@ package extension DomainWorkspaceStoragePath {
                     for part in parts {
                         let next = openat(walked, part, flags | O_NOFOLLOW)
                         if next < 0 {
-                            if errno == ENOENT { missing = true; break }
+                            if errno == ENOENT { missing = true
+                                break
+                            }
                             if walked != root { close(walked) }
                             throw CocoaError(.fileReadUnknown)
                         }

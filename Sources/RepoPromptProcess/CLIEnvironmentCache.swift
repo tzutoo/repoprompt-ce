@@ -5,7 +5,7 @@
 #endif
 import Foundation
 #if canImport(os)
-import os
+    import os
 #endif
 import RepoPromptFoundation
 import RepoPromptPlatform
@@ -131,13 +131,13 @@ package actor CLIEnvironmentCache {
         }
     }
 
-    private enum SubprocessWaitOutcome: Sendable {
+    private enum SubprocessWaitOutcome {
         case exited
         case timedOut
         case cancelled
     }
 
-    private struct SubprocessWaitState: Sendable {
+    private struct SubprocessWaitState {
         var isProcessExited = false
         var isCompleted = false
         var isTimedOut = false
@@ -166,8 +166,8 @@ package actor CLIEnvironmentCache {
                     source: .previousCapturedFallback
                 )
             }
-            return CLIEnvironmentSnapshot(
-                environment: await buildFinalEnvironment(captured: [:], baseEnv: baseEnv, enableLogging: enableLogging),
+            return await CLIEnvironmentSnapshot(
+                environment: buildFinalEnvironment(captured: [:], baseEnv: baseEnv, enableLogging: enableLogging),
                 source: .enrichedFallback
             )
         }
@@ -205,8 +205,8 @@ package actor CLIEnvironmentCache {
                 captured = mergeEnvironments(primary: retry, fallback: captured)
             }
         }
-        return CLIEnvironmentSnapshot(
-            environment: await buildFinalEnvironment(captured: captured, baseEnv: baseEnv, enableLogging: enableLogging),
+        return await CLIEnvironmentSnapshot(
+            environment: buildFinalEnvironment(captured: captured, baseEnv: baseEnv, enableLogging: enableLogging),
             source: .capturedLoginShell
         )
     }
@@ -428,11 +428,10 @@ package actor CLIEnvironmentCache {
         var finalEnv = mergeEnvironments(primary: captured, fallback: baseEnv)
         let home = finalEnv["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
         finalEnv["HOME"] = home
-        let fallbackPath: String
-        if let existing = finalEnv["PATH"], !existing.isEmpty {
-            fallbackPath = existing
+        let fallbackPath: String = if let existing = finalEnv["PATH"], !existing.isEmpty {
+            existing
         } else {
-            fallbackPath = await defaultSystemPathAsync() ?? fallbackSystemPath
+            await defaultSystemPathAsync() ?? fallbackSystemPath
         }
         let enriched = enrichedPath(existing: fallbackPath, home: home, enableLogging: enableLogging)
         finalEnv["PATH"] = enriched
@@ -658,7 +657,7 @@ final class ShellOutputCapture: @unchecked Sendable {
         return queue.sync { readError == 0 ? data : nil }
     }
 
-    private struct AsyncDrainState: Sendable {
+    private struct AsyncDrainState {
         var resumed = false
         var continuation: CheckedContinuation<Data?, Never>?
         var timeout: CLIEnvironmentCache.CancellableDispatchTimer?

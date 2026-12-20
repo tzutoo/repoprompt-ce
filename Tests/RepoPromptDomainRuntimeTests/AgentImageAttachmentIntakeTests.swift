@@ -6,27 +6,33 @@ import RepoPromptDomainRuntime
 import XCTest
 
 #if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
-final class AgentAttachmentDropClassifierTests: XCTestCase {
-    func testFileURLsAreAcceptedWithoutAnExtensionAllowlistOrHoverRead() {
-        for identifier in [UTType.pdf.identifier, UTType.swiftSource.identifier, UTType.data.identifier] {
-            XCTAssertTrue(AgentAttachmentDropClassifier.accepts(typeIdentifiers: [UTType.fileURL.identifier, identifier]))
+    final class AgentAttachmentDropClassifierTests: XCTestCase {
+        func testFileURLsAreAcceptedWithoutAnExtensionAllowlistOrHoverRead() {
+            for identifier in [UTType.pdf.identifier, UTType.swiftSource.identifier, UTType.data.identifier] {
+                XCTAssertTrue(AgentAttachmentDropClassifier.accepts(typeIdentifiers: [UTType.fileURL.identifier, identifier]))
+            }
+            XCTAssertTrue(AgentAttachmentDropClassifier.accepts(typeIdentifiers: [UTType.fileURL.identifier]))
         }
-        XCTAssertTrue(AgentAttachmentDropClassifier.accepts(typeIdentifiers: [UTType.fileURL.identifier]))
-    }
 
-    func testRawImagesIncludingLegacyPasteboardTypesAreAccepted() {
-        for identifier in [UTType.png.identifier, UTType.jpeg.identifier, UTType.tiff.identifier,
-                           UTType.image.identifier, "Apple PNG pasteboard type", "NeXT TIFF v4.0 pasteboard type"] {
-            XCTAssertTrue(AgentAttachmentDropClassifier.accepts(typeIdentifiers: [identifier]), identifier)
+        func testRawImagesIncludingLegacyPasteboardTypesAreAccepted() {
+            for identifier in [
+                UTType.png.identifier,
+                UTType.jpeg.identifier,
+                UTType.tiff.identifier,
+                UTType.image.identifier,
+                "Apple PNG pasteboard type",
+                "NeXT TIFF v4.0 pasteboard type"
+            ] {
+                XCTAssertTrue(AgentAttachmentDropClassifier.accepts(typeIdentifiers: [identifier]), identifier)
+            }
         }
-    }
 
-    func testTextWebLinksAndUnaddressableBinaryDataRemainUnclaimed() {
-        for identifier in [UTType.utf8PlainText.identifier, UTType.rtf.identifier, UTType.url.identifier, UTType.data.identifier] {
-            XCTAssertFalse(AgentAttachmentDropClassifier.accepts(typeIdentifiers: [identifier]), identifier)
+        func testTextWebLinksAndUnaddressableBinaryDataRemainUnclaimed() {
+            for identifier in [UTType.utf8PlainText.identifier, UTType.rtf.identifier, UTType.url.identifier, UTType.data.identifier] {
+                XCTAssertFalse(AgentAttachmentDropClassifier.accepts(typeIdentifiers: [identifier]), identifier)
+            }
         }
     }
-}
 #endif
 
 final class AgentAttachmentDropTrackerTests: XCTestCase {

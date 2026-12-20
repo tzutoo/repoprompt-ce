@@ -27,9 +27,9 @@ import Foundation
 #endif
 
 #if !canImport(os)
-    // DispatchSerialQueue (Apple `os` module) is a serial DispatchQueue;
-    // Linux/Windows Dispatch has no such type, and a default DispatchQueue
-    // is already serial.
+    /// DispatchSerialQueue (Apple `os` module) is a serial DispatchQueue;
+    /// Linux/Windows Dispatch has no such type, and a default DispatchQueue
+    /// is already serial.
     public typealias DispatchSerialQueue = DispatchQueue
 #endif
 

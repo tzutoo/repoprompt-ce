@@ -154,7 +154,7 @@ package enum SecureKeyValueStorageFactory {
     }
 
     static func selection(for decision: RuntimeSecureStorageDecision) -> SecureKeyValueStorageSelection {
-#if canImport(Security) && os(macOS)
+        #if canImport(Security) && os(macOS)
             let backend: SecureKeyValueStorageBackend = switch decision.domain {
             case .officialDeveloperID:
                 KeychainService.officialV2Shared

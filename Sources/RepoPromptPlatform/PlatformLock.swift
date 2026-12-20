@@ -10,8 +10,8 @@
 /// uses a plain `NSLock`: `Synchronization.Mutex.withLock` demands a
 /// `sending`-parameter closure on Linux/Windows toolchains, which cannot
 /// accept this type's `@Sendable` body signature without data-race warnings.
-// `@unchecked` because the non-Apple storage is a lock-guarded mutable
-// property, which the compiler cannot verify as Sendable-safe.
+/// `@unchecked` because the non-Apple storage is a lock-guarded mutable
+/// property, which the compiler cannot verify as Sendable-safe.
 public final class PlatformLockedState<State: Sendable>: @unchecked Sendable {
     #if canImport(os)
         private let storage: OSAllocatedUnfairLock<State>

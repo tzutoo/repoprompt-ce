@@ -4,7 +4,7 @@ import RepoPromptPlatform
     import FoundationNetworking
 #endif
 #if canImport(os)
-import os
+    import os
 #endif
 import RepoPromptFoundation
 

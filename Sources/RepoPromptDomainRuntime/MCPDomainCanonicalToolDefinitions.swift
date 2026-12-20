@@ -1906,7 +1906,7 @@ package enum MCPDomainCanonicalToolDefinitions {
             ("- open_in_new_window: boolean                   (optional for 'switch' or 'create'; when true, opens workspace in a new window and binds the connection to it)", "- open_in_new_window: boolean — App-backed switch/create: when true, open a new window and bind to it. Headless rejects true; false or omission requests no new-window effect."),
             ("- focus: boolean                                (optional for 'select_tab' or 'create_tab'; if true, also switches the UI to show the tab)", "- focus: boolean — App-backed select_tab/create_tab: true also switches the visible tab; use only when the user requests a UI switch. Headless accepts and ignores this compatibility flag; it has no UI effect."),
             ("- close_window: boolean                         (optional for 'delete'; when true, switches away without saving, deletes the workspace, then requests window close)", "- close_window: boolean — App-backed delete: true requests window closure after deletion. Headless accepts and ignores this compatibility flag; it does not prevent the delete action."),
-            ("- switch_to_created: boolean                    (optional for 'create'; when true, switches to the newly created workspace)", "- switch_to_created: boolean — For create: when true, switch to the new workspace in the app target window, or bind its context on headless."),
+            ("- switch_to_created: boolean                    (optional for 'create'; when true, switches to the newly created workspace)", "- switch_to_created: boolean — For create: when true, switch to the new workspace in the app target window, or bind its context on headless.")
         ] {
             description = description.replacingOccurrences(of: needle, with: replacement)
         }
@@ -4297,8 +4297,8 @@ package enum MCPDefaultRepositoryElectionCopy {
     package static let manageWorktreeRepoRootProperty =
         "Optional loaded root path/name or repo/worktree specifier. When omitted, app-backed calls use the session's sole worktree binding, or declared PRIMARY with no bindings; multiple bindings require an identifying selector."
 
-    // `agent_run` startup keeps its own rules: explicit and created startup worktrees are PRIMARY-only, and
-    // inheritance copies the source session's complete binding set. The agent control provider reuses these.
+    /// `agent_run` startup keeps its own rules: explicit and created startup worktrees are PRIMARY-only, and
+    /// inheritance copies the source session's complete binding set. The agent control provider reuses these.
     static let agentRunObsoleteWorktreeArgs =
         "Optional start-only worktree args can bind the new session to an existing worktree (`worktree`/`worktree_id`) or create an app-managed worktree (`worktree_create=true`) before provider startup; explicit worktree args take precedence, suppress parent inheritance, and bind only the requested worktree."
     package static let agentRunStartAction = "Launch an Agent run. Without an explicit app target tab, this creates a new session."

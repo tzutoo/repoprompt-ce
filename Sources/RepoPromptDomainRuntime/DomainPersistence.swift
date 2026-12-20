@@ -5,7 +5,7 @@
 #endif
 import Foundation
 #if canImport(os)
-import os
+    import os
 #endif
 import RepoPromptPlatform
 
@@ -136,7 +136,7 @@ struct DomainDeletionTombstone: Codable {
     }
 }
 
-struct DomainFileMetadata: Codable, Equatable, Sendable {
+struct DomainFileMetadata: Codable, Equatable {
     let exists: Bool
     let byteCount: UInt64
     let modificationNanoseconds: Int64
@@ -193,7 +193,7 @@ struct DomainPersistenceBootstrap {
     let catalogRevision: UInt64
 }
 
-struct DomainPersistenceFastCatalogSummary: Sendable {
+struct DomainPersistenceFastCatalogSummary {
     let entries: [DomainWorkspaceCatalogEntry]
     let unavailableWorkspaceIDs: Set<UUID>
     let health: DomainAuthorityHealth
@@ -598,9 +598,17 @@ package struct DomainPersistenceCoordinator {
             .appendingPathComponent("agent-sessions.json")
     }
 
-    private var catalogURL: URL { runtimeRoot.appendingPathComponent("workspace-catalog.json") }
-    private var catalogCacheURL: URL { runtimeRoot.appendingPathComponent("workspace-catalog-cache.json") }
-    private var indexURL: URL { workspaceRoot.appendingPathComponent("workspacesIndex.json") }
+    private var catalogURL: URL {
+        runtimeRoot.appendingPathComponent("workspace-catalog.json")
+    }
+
+    private var catalogCacheURL: URL {
+        runtimeRoot.appendingPathComponent("workspace-catalog-cache.json")
+    }
+
+    private var indexURL: URL {
+        workspaceRoot.appendingPathComponent("workspacesIndex.json")
+    }
 
     private func journalURL(_ workspaceID: UUID) -> URL {
         journalDirectory.appendingPathComponent("\(workspaceID.uuidString).json")
@@ -1110,8 +1118,8 @@ package struct DomainPersistenceCoordinator {
         }
     }
 
-    // Another runtime can change membership while this authority's snapshot is still cached.
-    // Match both the revision and the registered URLs, including legacy profiles at revision zero.
+    /// Another runtime can change membership while this authority's snapshot is still cached.
+    /// Match both the revision and the registered URLs, including legacy profiles at revision zero.
     private func catalogMatches(revision: UInt64, registrations: [UUID: URL]) throws -> Bool {
         try validateMetadata(catalogURL)
         var info = stat()
@@ -1391,22 +1399,21 @@ package struct DomainPersistenceCoordinator {
         )
         let loadEntry: @Sendable (Int) -> Void = { index in
             let entry = uniqueEntries[index]
-            let outcome: BootstrapEntryOutcome
-            if duplicateWorkspaceIDs.contains(entry.workspaceID) {
-                outcome = .unavailable(.init(
+            let outcome: BootstrapEntryOutcome = if duplicateWorkspaceIDs.contains(entry.workspaceID) {
+                .unavailable(.init(
                     workspaceID: entry.workspaceID,
                     fileURL: entry.fileURL,
                     reason: "duplicate_workspace_catalog_id",
-                    fileMetadata: self.fileMetadata(at: entry.fileURL)
+                    fileMetadata: fileMetadata(at: entry.fileURL)
                 ))
-            } else if let result = self.loadWorkspace(workspaceID: entry.workspaceID, fileURL: entry.fileURL) {
-                outcome = .loaded(result.workspace)
+            } else if let result = loadWorkspace(workspaceID: entry.workspaceID, fileURL: entry.fileURL) {
+                .loaded(result.workspace)
             } else {
-                outcome = .unavailable(.init(
+                .unavailable(.init(
                     workspaceID: entry.workspaceID,
                     fileURL: entry.fileURL,
                     reason: "workspace_document_unavailable",
-                    fileMetadata: self.fileMetadata(at: entry.fileURL)
+                    fileMetadata: fileMetadata(at: entry.fileURL)
                 ))
             }
             outcomes.withLock { $0[index] = outcome }

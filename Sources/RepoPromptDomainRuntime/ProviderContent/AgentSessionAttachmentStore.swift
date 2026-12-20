@@ -439,7 +439,7 @@ package struct AgentSessionAttachmentStore {
         return kind.isDirectory == true && kind.isSymbolicLink == false
     }
 
-    // The session filename includes its UUID, but different stores can contain the same session.
+    /// The session filename includes its UUID, but different stores can contain the same session.
     package static func queuedFileMarker(for sessionURL: URL, temporaryRoot: URL) -> URL {
         let folder = sessionURL.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
         let owner = folder.appendingPathComponent(sessionURL.lastPathComponent).path

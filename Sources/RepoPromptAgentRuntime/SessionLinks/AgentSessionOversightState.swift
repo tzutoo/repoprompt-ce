@@ -2,10 +2,10 @@
     import Combine
 #endif
 import Foundation
-import RepoPromptPlatform
 import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 
 package struct ClaudeContextAutoWakeHold: Equatable {
     package let id: UUID

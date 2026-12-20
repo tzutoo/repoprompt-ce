@@ -2,8 +2,8 @@
     import Combine
 #endif
 import Foundation
-import RepoPromptPlatform
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 
 /// In-memory projection scope; no persisted or reflected type identity is changed.
 package enum AgentSessionPresentationRefreshScope: String, Equatable, Hashable {

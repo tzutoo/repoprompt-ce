@@ -4,10 +4,9 @@ import RepoPromptDomainRuntime
 import XCTest
 
 #if canImport(Darwin)
-@MainActor
+    @MainActor
 #endif
 final class AgentSessionPayloadWriterTests: XCTestCase {
-
     func testPayloadPersistsWithoutPresentationAndDoesNotInventAcknowledgment() async throws {
         try await performtestPayloadPersistsWithoutPresentationAndDoesNotInventAcknowledgment()
     }
@@ -81,9 +80,9 @@ final class AgentSessionPayloadWriterTests: XCTestCase {
                 }
             }
             #if os(Linux)
-            await waitForFulfillment(of: [entered], timeout: 5)
+                await waitForFulfillment(of: [entered], timeout: 5)
             #else
-            await fulfillment(of: [entered], timeout: 5)
+                await fulfillment(of: [entered], timeout: 5)
             #endif
             var competingScope: AgentSessionRuntimeStore.Scope?
             switch change {
@@ -144,9 +143,9 @@ final class AgentSessionPayloadWriterTests: XCTestCase {
                 }
             }
             #if os(Linux)
-            await waitForFulfillment(of: [entered], timeout: 5)
+                await waitForFulfillment(of: [entered], timeout: 5)
             #else
-            await fulfillment(of: [entered], timeout: 5)
+                await fulfillment(of: [entered], timeout: 5)
             #endif
             fixture.scope.replaceSessions([:])
             fixture.scope.replaceSessions([fixture.session.tabID: fixture.session])

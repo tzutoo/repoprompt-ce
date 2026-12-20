@@ -599,7 +599,7 @@ extension FileSystemService {
     /// Undelivered macOS FSEvents remain outside that contract, matching `awaitAppliedIngress`.
     package func canUseCachedSearchContent(afterAppliedWatcherWatermark appliedWatcherWatermark: UInt64) -> Bool {
         #if DEBUG
-            let watcherIsActive = cachedSearchContentWatcherActiveOverrideForTesting ?? self.watcherIsActive
+            let watcherIsActive = cachedSearchContentWatcherActiveOverrideForTesting ?? watcherIsActive
         #else
             let watcherIsActive = self.watcherIsActive
         #endif
@@ -1460,7 +1460,7 @@ extension FileSystemService {
             let raw = UInt32(flags)
             var parts: [String] = []
 
-            func check<T: BinaryInteger>(_ flag: T, _ name: String) {
+            func check(_ flag: some BinaryInteger, _ name: String) {
                 if (raw & UInt32(truncatingIfNeeded: flag)) != 0 {
                     parts.append(name)
                 }
@@ -1517,7 +1517,7 @@ extension FileSystemService {
         let raw = UInt32(flags)
 
         /// FSEvents constants are Int on macOS, UInt32 in the platform shim.
-        func has<T: BinaryInteger>(_ flag: T) -> Bool {
+        func has(_ flag: some BinaryInteger) -> Bool {
             (raw & UInt32(truncatingIfNeeded: flag)) != 0
         }
 

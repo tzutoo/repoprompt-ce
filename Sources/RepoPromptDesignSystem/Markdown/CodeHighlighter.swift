@@ -9,10 +9,10 @@
 //
 
 import AppKit
-import RepoPromptPlatform
 import Foundation
+import RepoPromptPlatform
 #if canImport(os)
-import os
+    import os
 #endif
 
 /// Centralised, lightweight regex-based syntax highlighter.

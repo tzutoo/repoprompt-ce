@@ -1,11 +1,12 @@
 #if canImport(Darwin)
-import Darwin
+    import Darwin
 #endif
 import Foundation
+
 #if canImport(OSLog)
-#if canImport(OSLog)
-import OSLog
-#endif
+    #if canImport(OSLog)
+        import OSLog
+    #endif
 #endif
 import RepoPromptDomainRuntime
 import RepoPromptFileSystem

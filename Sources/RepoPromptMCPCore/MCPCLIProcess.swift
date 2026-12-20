@@ -2104,13 +2104,13 @@ package actor MCPService: Service {
     /// so fully correlated bridge states can be resumed and ambiguous states fail closed.
     private let bridgeLedger: JSONRPCBridgeLedger
 
-    // Kill signal watcher state
+    /// Kill signal watcher state
     private var killSignalFD: Int32 = -1
     #if canImport(Darwin)
         private var killSignalSource: DispatchSourceFileSystemObject?
     #else
-        // No vnode dispatch source off Darwin; the watcher stays unset and
-        // waitForKillSignal polls the signal file instead.
+        /// No vnode dispatch source off Darwin; the watcher stays unset and
+        /// waitForKillSignal polls the signal file instead.
         private var killSignalSource: DispatchSourceRead?
     #endif
     private var killSignalContinuation: CheckedContinuation<CLIKillSignal.SignalContent?, Never>?
@@ -2136,42 +2136,42 @@ package actor MCPService: Service {
         try? fm.createDirectory(at: signalsDir, withIntermediateDirectories: true)
 
         #if canImport(Darwin)
-        let fd = open(signalsDir.path, O_EVTONLY)
-        guard fd >= 0 else {
-            log.warning("Failed to open kill signals directory for watching")
-            return
-        }
-        do {
-            try POSIXDescriptorSupport.setCloseOnExec(fd)
-        } catch {
-            close(fd)
-            log.warning("Failed to configure kill signals directory watcher descriptor: \(error)")
-            return
-        }
-        killSignalFD = fd
+            let fd = open(signalsDir.path, O_EVTONLY)
+            guard fd >= 0 else {
+                log.warning("Failed to open kill signals directory for watching")
+                return
+            }
+            do {
+                try POSIXDescriptorSupport.setCloseOnExec(fd)
+            } catch {
+                close(fd)
+                log.warning("Failed to configure kill signals directory watcher descriptor: \(error)")
+                return
+            }
+            killSignalFD = fd
 
-        let source = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: fd,
-            eventMask: [.write, .rename],
-            queue: .global(qos: .utility)
-        )
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: fd,
+                eventMask: [.write, .rename],
+                queue: .global(qos: .utility)
+            )
 
-        source.setEventHandler { [weak self, sessionToken] in
-            // Check if our kill signal file exists
-            if let signal = CLIKillSignal.readKillSignal(forSessionToken: sessionToken) {
-                Task { [weak self] in
-                    await self?.handleKillSignal(signal)
+            source.setEventHandler { [weak self, sessionToken] in
+                // Check if our kill signal file exists
+                if let signal = CLIKillSignal.readKillSignal(forSessionToken: sessionToken) {
+                    Task { [weak self] in
+                        await self?.handleKillSignal(signal)
+                    }
                 }
             }
-        }
 
-        source.setCancelHandler {
-            close(fd)
-        }
+            source.setCancelHandler {
+                close(fd)
+            }
 
-        killSignalSource = source
-        source.resume()
-        log.debug("Kill signal watcher set up for session \(sessionToken.prefix(8))...")
+            killSignalSource = source
+            source.resume()
+            log.debug("Kill signal watcher set up for session \(sessionToken.prefix(8))...")
         #endif
     }
 

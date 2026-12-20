@@ -11,7 +11,7 @@ import Foundation
 import XCTest
 
 #if canImport(Darwin)
-@MainActor
+    @MainActor
 #endif
 final class DeferredAgentModelsProfileSaveTests: XCTestCase {
     func testSlowWriteLeavesMainActorFreeAndLatestEditSurvivesQuitSettlement() async throws {
@@ -130,36 +130,36 @@ final class DeferredAgentModelsProfileSaveTests: XCTestCase {
 
     func testRecoveryAfterQueuedSaveClearsFailurePreservesUnknownFields() throws {
         try MainActor.assumeIsolated {
-        let url = try makeSettingsURL()
-        let rejectWrites = OSAllocatedUnfairLock(initialState: false)
-        let store = GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url, atomicWriter: { data, url in
-            if rejectWrites.withLock({ $0 }) { throw CocoaError(.fileWriteNoPermission) }
-            try data.write(to: url, options: .atomic)
-        }))
-        rejectWrites.withLock { $0 = true }
-        store.setAppearanceModeRaw("Dark")
-        XCTAssertEqual(store.persistenceBlockReason, .saveFailed)
-        rejectWrites.withLock { $0 = false }
+            let url = try makeSettingsURL()
+            let rejectWrites = OSAllocatedUnfairLock(initialState: false)
+            let store = GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url, atomicWriter: { data, url in
+                if rejectWrites.withLock({ $0 }) { throw CocoaError(.fileWriteNoPermission) }
+                try data.write(to: url, options: .atomic)
+            }))
+            rejectWrites.withLock { $0 = true }
+            store.setAppearanceModeRaw("Dark")
+            XCTAssertEqual(store.persistenceBlockReason, .saveFailed)
+            rejectWrites.withLock { $0 = false }
 
-        XCTAssertTrue(apply("queued save", to: store))
-        XCTAssertTrue(store.recoverBlockedPersistenceAfterBackup())
-        XCTAssertNil(store.persistenceBlockReason)
-        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        XCTAssertEqual(raw["fixtureFutureField"] as? String, "keep me")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: url.deletingLastPathComponent().appendingPathComponent("Backups").path))
+            XCTAssertTrue(apply("queued save", to: store))
+            XCTAssertTrue(store.recoverBlockedPersistenceAfterBackup())
+            XCTAssertNil(store.persistenceBlockReason)
+            let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+            XCTAssertEqual(raw["fixtureFutureField"] as? String, "keep me")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.deletingLastPathComponent().appendingPathComponent("Backups").path))
         }
     }
 
     func testSynchronousSaveCommitsAfterQueuedProfileSnapshot() throws {
         try MainActor.assumeIsolated {
-        let url = try makeSettingsURL()
-        let store = GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url))
-        XCTAssertTrue(apply("profile edit", to: store))
-        store.setAppearanceModeRaw("Dark")
+            let url = try makeSettingsURL()
+            let store = GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url))
+            XCTAssertTrue(apply("profile edit", to: store))
+            store.setAppearanceModeRaw("Dark")
 
-        let onDisk = try GlobalSettingsFileStore(fileURL: url).load()
-        XCTAssertEqual(onDisk.scalarPreferences?.modelSelection?.oracleReconciliationGuidance, "profile edit")
-        XCTAssertEqual(onDisk.scalarPreferences?.ui?.appearanceMode, "Dark")
+            let onDisk = try GlobalSettingsFileStore(fileURL: url).load()
+            XCTAssertEqual(onDisk.scalarPreferences?.modelSelection?.oracleReconciliationGuidance, "profile edit")
+            XCTAssertEqual(onDisk.scalarPreferences?.ui?.appearanceMode, "Dark")
         }
     }
 

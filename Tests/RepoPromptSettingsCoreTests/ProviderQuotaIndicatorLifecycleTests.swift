@@ -8,12 +8,12 @@ import Foundation
 @testable import RepoPromptSettingsCore
 import XCTest
 
-/// Sticky usage indicator and stale-triggered refresh, end to end through the MainActor store.
-///
-/// Contract: once the pill has a value it stays visible; aging, refreshing, failed reads and
-/// account changes change its *state*, never its presence. Only display-off / source-off hide it.
+// Sticky usage indicator and stale-triggered refresh, end to end through the MainActor store.
+//
+// Contract: once the pill has a value it stays visible; aging, refreshing, failed reads and
+// account changes change its *state*, never its presence. Only display-off / source-off hide it.
 #if canImport(Darwin)
-@MainActor
+    @MainActor
 #endif
 final class ProviderQuotaIndicatorLifecycleTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_700_000_000)

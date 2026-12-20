@@ -92,7 +92,7 @@
 
         public func map<T>(_ transform: @escaping (Output) -> T) -> AnyPublisher<T, Failure> {
             AnyPublisher<T, Failure> { receiveValue in
-                self.sink { receiveValue(transform($0)) }
+                sink { receiveValue(transform($0)) }
             }
         }
     }
@@ -161,7 +161,9 @@
                     cancellables.append(upstream.sink(receiveValue: receiveValue))
                 }
                 return AnyCancellable {
-                    for cancellable in cancellables { cancellable.cancel() }
+                    for cancellable in cancellables {
+                        cancellable.cancel()
+                    }
                 }
             }
         }

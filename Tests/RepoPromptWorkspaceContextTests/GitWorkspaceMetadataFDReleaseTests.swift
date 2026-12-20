@@ -19,7 +19,7 @@ import XCTest
 #if canImport(Darwin)
     private let rlimitNoFile: Int32 = RLIMIT_NOFILE
 #else
-    private let rlimitNoFile: Int32 = Int32(RLIMIT_NOFILE.rawValue)
+    private let rlimitNoFile: Int32 = .init(RLIMIT_NOFILE.rawValue)
 #endif
 
 #if DEBUG && canImport(Darwin)

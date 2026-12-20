@@ -2,8 +2,8 @@
     import Combine
 #endif
 import Foundation
-import RepoPromptPlatform
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 
 package extension AgentTabSession {
     var persistentSessionBindingIdentity: AgentPersistentSessionBindingIdentity? {

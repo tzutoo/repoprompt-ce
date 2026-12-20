@@ -5,10 +5,9 @@ import RepoPromptInstrumentation
 import XCTest
 
 #if canImport(Darwin)
-@MainActor
+    @MainActor
 #endif
 final class AgentSessionSaveRuntimeTests: XCTestCase {
-
     func testConfiguredFirstSaveAcknowledgesExactPayloadWithoutPresentation() async throws {
         try await performtestConfiguredFirstSaveAcknowledgesExactPayloadWithoutPresentation()
     }
@@ -93,9 +92,9 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
                 }
             }
             #if os(Linux)
-            await waitForFulfillment(of: [entered], timeout: 5)
+                await waitForFulfillment(of: [entered], timeout: 5)
             #else
-            await fulfillment(of: [entered], timeout: 5)
+                await fulfillment(of: [entered], timeout: 5)
             #endif
             switch change {
             case .configuration: f.session.autoEditEnabled.toggle()
@@ -243,9 +242,9 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
             completed = true
         }
         #if os(Linux)
-        await waitForFulfillment(of: [waiting], timeout: 5)
+            await waitForFulfillment(of: [waiting], timeout: 5)
         #else
-        await fulfillment(of: [waiting], timeout: 5)
+            await fulfillment(of: [waiting], timeout: 5)
         #endif
         waiter.cancel()
         XCTAssertFalse(completed, "Cancellation is not a writer drain receipt")

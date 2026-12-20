@@ -3,7 +3,7 @@ import XCTest
 
 final class AgentSessionMessageDeliveryTests: XCTestCase {
     #if canImport(Darwin)
-    @MainActor
+        @MainActor
     #endif
     func testPublicationTransfersInputBeforeObservation() async {
         await performtestPublicationTransfersInputBeforeObservation()
@@ -44,56 +44,56 @@ final class AgentSessionMessageDeliveryTests: XCTestCase {
     }
 
     #if canImport(Darwin)
-    @MainActor
+        @MainActor
     #endif
     func testUncertainDeliveryNeverRestoresDraftAndSettlesOnlyOnce() {
         MainActor.assumeIsolated {
-        let delivery = AgentSessionMessageDelivery()
-        var receipt: AgentSessionMessageDelivery.Receipt?
-        var diagnostics: [String] = []
+            let delivery = AgentSessionMessageDelivery()
+            var receipt: AgentSessionMessageDelivery.Receipt?
+            var diagnostics: [String] = []
 
-        let result = delivery.submit(
-            publicationFailure: "missing input",
-            publish: { "message" },
-            restore: { _, _ in XCTFail("A possible write must not restore the draft")
-                return false
-            },
-            record: { _, kind, reason in diagnostics.append("\(kind.rawValue): \(reason)") },
-            enqueue: { _, admitted in
-                receipt = admitted
-                return nil
-            },
-            didEnqueue: { _ in }
-        )
+            let result = delivery.submit(
+                publicationFailure: "missing input",
+                publish: { "message" },
+                restore: { _, _ in XCTFail("A possible write must not restore the draft")
+                    return false
+                },
+                record: { _, kind, reason in diagnostics.append("\(kind.rawValue): \(reason)") },
+                enqueue: { _, admitted in
+                    receipt = admitted
+                    return nil
+                },
+                didEnqueue: { _ in }
+            )
 
-        XCTAssertEqual(result, .queued)
-        receipt?.settle(.deliveryUncertain("connection closed"))
-        receipt?.settle(.notDispatched("late callback"))
-        XCTAssertEqual(diagnostics, ["deliveryUncertain: connection closed"])
+            XCTAssertEqual(result, .queued)
+            receipt?.settle(.deliveryUncertain("connection closed"))
+            receipt?.settle(.notDispatched("late callback"))
+            XCTAssertEqual(diagnostics, ["deliveryUncertain: connection closed"])
         }
     }
 
     #if canImport(Darwin)
-    @MainActor
+        @MainActor
     #endif
     func testTransferRefusalRestoresFirstAndPublishesNoAcceptance() {
         MainActor.assumeIsolated {
-        let delivery = AgentSessionMessageDelivery()
-        var restored: [String] = []
+            let delivery = AgentSessionMessageDelivery()
+            var restored: [String] = []
 
-        let result = delivery.submit(
-            publicationFailure: "missing input",
-            publish: { "original draft" },
-            restore: { draft, _ in restored.append(draft)
-                return true
-            },
-            record: { _, _, _ in XCTFail("Successful rollback must not retain a failure row") },
-            enqueue: { _, _ in "writer was withdrawn" },
-            didEnqueue: { _ in XCTFail("A refused message must not be published as accepted") }
-        )
+            let result = delivery.submit(
+                publicationFailure: "missing input",
+                publish: { "original draft" },
+                restore: { draft, _ in restored.append(draft)
+                    return true
+                },
+                record: { _, _, _ in XCTFail("Successful rollback must not retain a failure row") },
+                enqueue: { _, _ in "writer was withdrawn" },
+                didEnqueue: { _ in XCTFail("A refused message must not be published as accepted") }
+            )
 
-        XCTAssertEqual(result, .refused("writer was withdrawn"))
-        XCTAssertEqual(restored, ["original draft"])
+            XCTAssertEqual(result, .refused("writer was withdrawn"))
+            XCTAssertEqual(restored, ["original draft"])
         }
     }
 }

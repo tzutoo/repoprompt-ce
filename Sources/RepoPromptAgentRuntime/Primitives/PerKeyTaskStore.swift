@@ -1,7 +1,7 @@
 import Foundation
 import RepoPromptPlatform
 #if canImport(os)
-import os
+    import os
 #endif
 
 package final class PerKeyTaskStore<Key: Hashable & Sendable>: Sendable {

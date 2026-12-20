@@ -154,24 +154,24 @@ final class ExecutableFileIdentityTests: XCTestCase {
     }
 
     #if canImport(Darwin) // chmod +a extended ACLs are macOS-only
-    func testDirectoryHasNoExtendedACLRejectsExtendedEntriesWhilePreservingPOSIXMode() throws {
-        let entries = [
-            "user:nobody allow add_file,delete_child",
-            "user:nobody allow read"
-        ]
+        func testDirectoryHasNoExtendedACLRejectsExtendedEntriesWhilePreservingPOSIXMode() throws {
+            let entries = [
+                "user:nobody allow add_file,delete_child",
+                "user:nobody allow read"
+            ]
 
-        for entry in entries {
-            let directory = try makeTestDirectory(name: "ExecutableFileIdentityExtendedACL")
-            try FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: directory.path)
-            try addExtendedACL(entry, to: directory)
+            for entry in entries {
+                let directory = try makeTestDirectory(name: "ExecutableFileIdentityExtendedACL")
+                try FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: directory.path)
+                try addExtendedACL(entry, to: directory)
 
-            XCTAssertEqual(try posixPermissions(of: directory), 0o775)
-            XCTAssertFalse(
-                ExecutableFileIdentity.directoryHasNoExtendedACL(atPath: directory.path),
-                "Expected extended ACL to be rejected: \(entry)"
-            )
+                XCTAssertEqual(try posixPermissions(of: directory), 0o775)
+                XCTAssertFalse(
+                    ExecutableFileIdentity.directoryHasNoExtendedACL(atPath: directory.path),
+                    "Expected extended ACL to be rejected: \(entry)"
+                )
+            }
         }
-    }
     #endif
 
     func testDirectoryHasNoExtendedACLFailsClosedForMissingNonDirectoryAndSymlinkPaths() throws {
