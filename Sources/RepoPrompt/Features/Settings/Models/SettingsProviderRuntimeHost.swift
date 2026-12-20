@@ -8,6 +8,7 @@ protocol SettingsProviderRuntimeHost: AnyObject {
     var codexQuotaUI: ProviderQuotaUIStore { get }
     var claudeQuotaUI: ProviderQuotaUIStore { get }
     var antigravityQuotaUI: ProviderQuotaUIStore { get }
+    var museCodeQuotaUI: ProviderQuotaUIStore { get }
     var currentClaudeUsageProfileID: String { get }
     var remoteGatewayController: RemoteGatewayController { get }
 
@@ -17,6 +18,7 @@ protocol SettingsProviderRuntimeHost: AnyObject {
     func applyCodexUsageEnabled(_ enabled: Bool)
     func applyUsageDisplayEnabled(_ enabled: Bool)
     func applyAntigravityUsageEnabled(_ enabled: Bool)
+    func applyMuseCodeUsageEnabled(_ enabled: Bool)
     func connectClaudeUsage(startReading: Bool)
     func disconnectClaudeUsage()
     func prepareClaudeUsageSetup() async throws -> URL

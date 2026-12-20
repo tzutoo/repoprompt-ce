@@ -105,6 +105,7 @@ struct AgentUsageLimitsPill: View {
         case .codex: runtime.codexIndicator
         case .claude: runtime.claudeIndicator
         case .antigravity: runtime.antigravityIndicator
+        case .museCode: runtime.museCodeIndicator
         }
         AgentUsageLimitsPillContent(target: target, windowID: windowID, indicator: indicator)
             // A provider switch is a different store and surface lease.
@@ -125,6 +126,7 @@ private struct AgentUsageLimitsPillContent: View {
         case .codex: "Codex"
         case .claude: "Claude"
         case .antigravity: "Google Antigravity"
+        case .museCode: "Muse Code"
         }
     }
 

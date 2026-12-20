@@ -18,9 +18,11 @@ final class ProviderQuotaRuntime {
     let codexUI: ProviderQuotaUIStore
     let claudeUI: ProviderQuotaUIStore
     let antigravityUI: ProviderQuotaUIStore
+    let museCodeUI: ProviderQuotaUIStore
     let codexIndicator: ProviderQuotaIndicatorStore
     let claudeIndicator: ProviderQuotaIndicatorStore
     let antigravityIndicator: ProviderQuotaIndicatorStore
+    let museCodeIndicator: ProviderQuotaIndicatorStore
     private let claudeSource: ClaudeCLIUsageSource
     private let settingsStore: GlobalSettingsStore
     private var claudeConnectionGeneration: UInt64 = 0
@@ -75,7 +77,18 @@ final class ProviderQuotaRuntime {
             }
             return snapshot
         }
-        data = ProviderUsageHub(sources: [.codex: codex, .claude: claude, .antigravity: antigravity])
+        // Display only; same manual-refresh contract as Antigravity above.
+        let museCode = ProviderAccountQuotaService(manualOnly: true) { context in
+            guard await settingsStore.museCodeUsageQuotaEnabled(), await settingsStore.usageLimitsDisplayEnabled() else {
+                throw ProviderQuotaReadError.needsConsent
+            }
+            let snapshot = try await MuseCodeCLIUsageSource.read(context)
+            guard await settingsStore.museCodeUsageQuotaEnabled(), await settingsStore.usageLimitsDisplayEnabled() else {
+                throw ProviderQuotaReadError.needsConsent
+            }
+            return snapshot
+        }
+        data = ProviderUsageHub(sources: [.codex: codex, .claude: claude, .antigravity: antigravity, .museCode: museCode])
         codexUI = ProviderQuotaUIStore(
             service: codex,
             settingsProvider: { settingsStore.codexUsageQuotaEnabled() },
@@ -98,6 +111,13 @@ final class ProviderQuotaRuntime {
             showsDetailsOnlyIndicator: true
         )
         antigravityIndicator = ProviderQuotaIndicatorStore(store: antigravityUI)
+        museCodeUI = ProviderQuotaUIStore(
+            service: museCode,
+            settingsProvider: { settingsStore.museCodeUsageQuotaEnabled() },
+            presentationProvider: { settingsStore.usageLimitsDisplayEnabled() },
+            showsDetailsOnlyIndicator: true
+        )
+        museCodeIndicator = ProviderQuotaIndicatorStore(store: museCodeUI)
         consentObservation = settingsStore.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in self?.applyAcquisitionConsent() }
         applyAcquisitionConsent()
         routingObservation = ProviderUsageRoutingObservation(settings: settingsStore, codex: codex, claude: claude, advisor: usageAdvisor, accountID: accountIDProvider)
@@ -160,12 +180,18 @@ final class ProviderQuotaRuntime {
         codexUI.setPresentationEnabled(enabled)
         claudeUI.setPresentationEnabled(enabled)
         antigravityUI.setPresentationEnabled(enabled)
+        museCodeUI.setPresentationEnabled(enabled)
         applyAcquisitionConsent()
     }
 
     func applyAntigravityUsageEnabled(_ enabled: Bool) {
         settingsStore.setAntigravityUsageQuotaEnabled(enabled)
         antigravityUI.setEnabled(enabled)
+    }
+
+    func applyMuseCodeUsageEnabled(_ enabled: Bool) {
+        settingsStore.setMuseCodeUsageQuotaEnabled(enabled)
+        museCodeUI.setEnabled(enabled)
     }
 
     func applyCodexUsageEnabled(_ enabled: Bool) {

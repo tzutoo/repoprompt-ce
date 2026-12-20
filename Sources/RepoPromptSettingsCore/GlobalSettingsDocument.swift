@@ -1172,6 +1172,8 @@ package struct GlobalScalarPreferences: Codable, Equatable {
         package var codexUsageQuotaEnabled: Bool?
         /// Allows explicit Antigravity CLI usage reads, never background collection.
         package var antigravityUsageQuotaEnabled: Bool?
+        /// Allows explicit Muse Code CLI usage reads, never background collection.
+        package var museCodeUsageQuotaEnabled: Bool?
         /// Legacy name. Gates passive Claude run rate-limit telemetry only; it never authorizes
         /// an account usage read and is never migrated into `claudeAccountUsageGrant`.
         package var claudeUsageQuotaEnabled: Bool?
@@ -1219,6 +1221,7 @@ package struct GlobalScalarPreferences: Codable, Equatable {
             codexHookApprovalStrictModeWorkspaceOverrides: [String: Bool]? = nil,
             codexUsageQuotaEnabled: Bool? = nil,
             antigravityUsageQuotaEnabled: Bool? = nil,
+            museCodeUsageQuotaEnabled: Bool? = nil,
             claudeUsageQuotaEnabled: Bool? = nil,
             usageLimitsDisplayEnabled: Bool? = nil,
             claudeAccountUsageGrant: ClaudeAccountUsageGrant? = nil,
@@ -1256,6 +1259,7 @@ package struct GlobalScalarPreferences: Codable, Equatable {
             self.codexHookApprovalStrictModeWorkspaceOverrides = codexHookApprovalStrictModeWorkspaceOverrides
             self.codexUsageQuotaEnabled = codexUsageQuotaEnabled
             self.antigravityUsageQuotaEnabled = antigravityUsageQuotaEnabled
+            self.museCodeUsageQuotaEnabled = museCodeUsageQuotaEnabled
             self.claudeUsageQuotaEnabled = claudeUsageQuotaEnabled
             self.usageLimitsDisplayEnabled = usageLimitsDisplayEnabled
             self.claudeAccountUsageGrant = claudeAccountUsageGrant

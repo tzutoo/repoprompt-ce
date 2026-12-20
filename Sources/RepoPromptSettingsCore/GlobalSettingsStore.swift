@@ -1386,6 +1386,14 @@ package class GlobalSettingsStore: ObservableObject, CodexHookApprovalSettingsPr
         updateAgentModeScalar(commit: true) { $0.antigravityUsageQuotaEnabled = enabled }
     }
 
+    package func museCodeUsageQuotaEnabled() -> Bool {
+        scalarPreferences.agentMode?.museCodeUsageQuotaEnabled ?? false
+    }
+
+    package func setMuseCodeUsageQuotaEnabled(_ enabled: Bool) {
+        updateAgentModeScalar(commit: true) { $0.museCodeUsageQuotaEnabled = enabled }
+    }
+
     package func claudeUsageQuotaEnabled() -> Bool {
         scalarPreferences.agentMode?.claudeUsageQuotaEnabled ?? false
     }

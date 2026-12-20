@@ -26,6 +26,7 @@ enum ProviderQuotaSettingsTarget: Hashable {
     case codex
     case claude
     case antigravity
+    case museCode
 
     /// Only providers with a first-party quota source are eligible.
     init?(agent: AgentProviderKind) {
@@ -33,6 +34,7 @@ enum ProviderQuotaSettingsTarget: Hashable {
         case .codexExec: self = .codex
         case .claudeCode: self = .claude
         case .antigravity: self = .antigravity
+        case .museCode: self = .museCode
         default: return nil
         }
     }
@@ -157,6 +159,7 @@ struct ProviderUsageQuotaSection: View {
             case .codex: runtime.codexQuotaUI
             case .claude: runtime.claudeQuotaUI
             case .antigravity: runtime.antigravityQuotaUI
+            case .museCode: runtime.museCodeQuotaUI
             }
         }
         _store = ObservedObject(wrappedValue: resolvedStore)
@@ -327,6 +330,25 @@ struct ProviderUsageQuotaSection: View {
                 ),
                 activateSource: { SettingsProviderRuntimeAccess.current?.applyAntigravityUsageEnabled(true) },
                 deactivateSource: { SettingsProviderRuntimeAccess.current?.applyAntigravityUsageEnabled(false) },
+                diagnosticsToggle: nil
+            )
+        case .museCode:
+            return ProviderUsageSectionConfiguration(
+                displayName: "Muse Code",
+                sourceSentence: "Reads your Muse subscription allowance with `muse usage` when you click Refresh.",
+                detailLines: ["Requires Muse Code (`muse`) installed and signed in with `muse login`.", "Only the tier name, used percentages, and reset times are kept in memory until you disconnect or quit."],
+                sourceState: settingsStore.museCodeUsageQuotaEnabled() ? .active(deactivateTitle: "Disconnect") : .inactive(
+                    activateTitle: "Connect Muse usage…",
+                    explanation: "Connect Muse Code to check its rolling-window and weekly limits.",
+                    requiresConsent: true
+                ),
+                consent: ProviderUsageConsentCopy(
+                    title: "Connect Muse usage?",
+                    message: "Refresh runs `muse usage --json` locally and reads only the reported percentages and reset times. RepoPrompt does not read login credentials, send prompts, or change your Muse settings. Nothing runs automatically.",
+                    confirmTitle: "Connect Muse usage"
+                ),
+                activateSource: { SettingsProviderRuntimeAccess.current?.applyMuseCodeUsageEnabled(true) },
+                deactivateSource: { SettingsProviderRuntimeAccess.current?.applyMuseCodeUsageEnabled(false) },
                 diagnosticsToggle: nil
             )
         case .claude:
