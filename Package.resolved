@@ -1,5 +1,5 @@
 {
-  "originHash" : "cadbb38a359afdb4c2036c4a2b8e3b5be231b103126cbad2a93ce782fca96b3c",
+  "originHash" : "4d31bed3e95ec9817e497ed3e833404b7db6958f8db591ba76a670532c5eebdb",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -298,17 +298,17 @@
     {
       "identity" : "swiftanthropic",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/jamesrochabrun/SwiftAnthropic",
+      "location" : "https://github.com/tzutoo/SwiftAnthropic",
       "state" : {
-        "revision" : "b7d030cd7453f314c780f5492385f73d704cbd5d"
+        "revision" : "424413beaee90267e4ead24f3d7776630703fb76"
       }
     },
     {
       "identity" : "swiftopenai",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/repoprompt/SwiftOpenAI",
+      "location" : "https://github.com/tzutoo/SwiftOpenAI",
       "state" : {
-        "revision" : "1211782eb337e7968124448a20d9260df1952012"
+        "revision" : "4c1ad666e2c3b5803d7ef20ba22d3a45e60236da"
       }
     },
     {

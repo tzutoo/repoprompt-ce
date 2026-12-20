@@ -45,8 +45,8 @@ var packageDependencies: [Package.Dependency] = [
     .package(url: "https://github.com/tree-sitter/tree-sitter-c-sharp.git", exact: "0.23.5"),
     .package(url: "https://github.com/tree-sitter/tree-sitter-cpp", exact: "0.23.4"),
     .package(url: "https://github.com/tree-sitter/tree-sitter-php.git", exact: "0.24.2"),
-    .package(url: "https://github.com/jamesrochabrun/SwiftAnthropic", revision: "b7d030cd7453f314c780f5492385f73d704cbd5d"),
-    .package(url: "https://github.com/repoprompt/SwiftOpenAI", revision: "1211782eb337e7968124448a20d9260df1952012"),
+    .package(url: "https://github.com/tzutoo/SwiftAnthropic", revision: "424413beaee90267e4ead24f3d7776630703fb76"),
+    .package(url: "https://github.com/tzutoo/SwiftOpenAI", revision: "4c1ad666e2c3b5803d7ef20ba22d3a45e60236da"),
     .package(url: "https://github.com/loopwork-ai/JSONSchema.git", exact: "1.3.0"),
     .package(url: "https://github.com/loopwork-ai/ontology.git", exact: "0.6.0"),
     remoteNetworking
