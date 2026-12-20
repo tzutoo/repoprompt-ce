@@ -184,6 +184,18 @@ let swift6LanguageMode: [SwiftSetting] = [
     .swiftLanguageMode(.v6)
 ]
 
+// The Sparkle XCFramework binary target cannot map artifacts on
+// Linux/Windows ("binary target 'Sparkle' could not be mapped"), which fails
+// graph loading for every target. On non-macOS hosts, substitute a stub
+// target with the same module name; the consuming app target is macOS-only
+// and is never built there.
+let sparkleTarget: Target
+#if os(macOS)
+    sparkleTarget = .binaryTarget(name: "Sparkle", path: "Vendor/Sparkle/Sparkle.xcframework")
+#else
+    sparkleTarget = .target(name: "Sparkle", path: "Vendor/SparkleStub")
+#endif
+
 let package = Package(
     name: "RepoPromptCE",
     platforms: [.macOS(.v14)],
@@ -832,7 +844,7 @@ let package = Package(
         // Exact-snapshot scanner ABI fallback for the JavaScript/Python manifests, whose
         // FileManager source probe evaluates false in this root package graph.
         .target(name: "TreeSitterScannerSupport", path: "Sources/TreeSitterScannerSupport", sources: ["src/javascript/scanner.c", "src/python/scanner.c"], publicHeadersPath: "include"),
-        .binaryTarget(name: "Sparkle", path: "Vendor/Sparkle/Sparkle.xcframework"),
+        sparkleTarget,
         .testTarget(
             name: "RepoPromptDomainRuntimeTests",
             dependencies: [

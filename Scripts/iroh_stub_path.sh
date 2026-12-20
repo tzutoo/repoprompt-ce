@@ -36,4 +36,7 @@ cat > "$stub/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
-printf '%s\n' "$stub"
+# SwiftPM requires binary-target paths to be relative to the consuming
+# package root (.build/checkouts/repoprompt-remote), hence ../../ from there
+# back to the workspace .build directory.
+printf '%s\n' "../../iroh-stub/IrohTransportFFI.xcframework"
