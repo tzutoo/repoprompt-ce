@@ -3,8 +3,8 @@ import Foundation
 @testable import RepoPromptSettingsCore
 import XCTest
 
-// Run telemetry reaches the Claude usage pill by default once Claude usage display is
-// connected; the diagnostics toggle is neither required nor sufficient for the pill.
+/// Run telemetry reaches the Claude usage pill by default once Claude usage display is
+/// connected; the diagnostics toggle is neither required nor sufficient for the pill.
 @MainActor
 final class ClaudeRunTelemetryDisplayGateTests: XCTestCase {
     private let profile = "/Users/fixture/.claude"

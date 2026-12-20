@@ -8,11 +8,11 @@ import Foundation
 @testable import RepoPromptSettingsCore
 import XCTest
 
-// View-lifetime behaviour of the MainActor quota store.
-//
-// The store is the only quota type on the main actor, so the contract under test is about
-// lifetime and publication discipline: nothing starts while opted out, everything
-// view-scoped stops on disappear, and freshness ages without spending a provider read.
+/// View-lifetime behaviour of the MainActor quota store.
+///
+/// The store is the only quota type on the main actor, so the contract under test is about
+/// lifetime and publication discipline: nothing starts while opted out, everything
+/// view-scoped stops on disappear, and freshness ages without spending a provider read.
 @MainActor
 final class ProviderQuotaUIStoreTests: XCTestCase {
     // MARK: - Test doubles
