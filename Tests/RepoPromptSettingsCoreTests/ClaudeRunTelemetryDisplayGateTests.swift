@@ -5,9 +5,7 @@ import XCTest
 
 // Run telemetry reaches the Claude usage pill by default once Claude usage display is
 // connected; the diagnostics toggle is neither required nor sufficient for the pill.
-#if canImport(Darwin)
-    @MainActor
-#endif
+@MainActor
 final class ClaudeRunTelemetryDisplayGateTests: XCTestCase {
     private let profile = "/Users/fixture/.claude"
 
@@ -39,8 +37,8 @@ final class ClaudeRunTelemetryDisplayGateTests: XCTestCase {
 
     func testConnectedDisplayShowsRunTelemetryWithDiagnosticsOff() async throws {
         try await withAsyncStore { settings in
-            await settings.setUsageLimitsDisplayEnabled(true)
-            await settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date()))
+            settings.setUsageLimitsDisplayEnabled(true)
+            settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date()))
             let shown = await usedPercentAfterRunEvent(settings: settings)
             XCTAssertEqual(shown, 61, "an SDK event updates the pill without the diagnostics toggle")
         }
@@ -48,20 +46,20 @@ final class ClaudeRunTelemetryDisplayGateTests: XCTestCase {
 
     func testDisconnectedOrDisplayOffDoesNotUpdateThePill() async throws {
         try await withAsyncStore { settings in
-            await settings.setUsageLimitsDisplayEnabled(true)
+            settings.setUsageLimitsDisplayEnabled(true)
             let disconnected = await usedPercentAfterRunEvent(settings: settings)
             XCTAssertEqual(disconnected, 42, "no Claude usage connection: run telemetry is not recorded")
         }
         try await withAsyncStore { settings in
-            await settings.setUsageLimitsDisplayEnabled(false)
-            await settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date()))
+            settings.setUsageLimitsDisplayEnabled(false)
+            settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date()))
             let displayOff = await usedPercentAfterRunEvent(settings: settings)
             XCTAssertEqual(displayOff, 42, "display off: run telemetry is not recorded")
         }
         try await withAsyncStore { settings in
-            await settings.setUsageLimitsDisplayEnabled(false)
-            await settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date()))
-            await settings.setClaudeUsageQuotaEnabled(true)
+            settings.setUsageLimitsDisplayEnabled(false)
+            settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date()))
+            settings.setClaudeUsageQuotaEnabled(true)
             let diagnosticsOnly = await usedPercentAfterRunEvent(settings: settings)
             XCTAssertEqual(diagnosticsOnly, 42, "diagnostics may record, but never puts telemetry on a non-consented display")
         }
@@ -71,8 +69,8 @@ final class ClaudeRunTelemetryDisplayGateTests: XCTestCase {
 
     func testANewRunKeepsTheEarlierRunsNewerWindows() async throws {
         try await withAsyncStore { settings in
-            await settings.setUsageLimitsDisplayEnabled(true)
-            await settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date()))
+            settings.setUsageLimitsDisplayEnabled(true)
+            settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date()))
             let t0 = Date().addingTimeInterval(-600)
             let pipeline = await Pipeline.start(settings: settings, base: cliSnapshot(fiveHour: 20, weekly: 60, observedAt: t0), profile: profile)
             let base = await waitUntil { pipeline.store.indicatorState?.usedPercent == 60 }
@@ -89,7 +87,7 @@ final class ClaudeRunTelemetryDisplayGateTests: XCTestCase {
             await pipeline.event("five_hour", 0.35, lease: run2, at: t0.addingTimeInterval(120))
             let secondRun = await waitUntil { rowValues(pipeline.store).contains { $0.hasPrefix("35%") } }
             XCTAssertTrue(secondRun, "run 2's 5-hour reading is displayed")
-            let indicatorState = await pipeline.store.indicatorState
+            let indicatorState = pipeline.store.indicatorState
             XCTAssertEqual(indicatorState?.usedPercent, 85, "run 1's newer weekly reading is kept, not the older CLI 60%")
             await pipeline.stop()
         }
@@ -97,20 +95,20 @@ final class ClaudeRunTelemetryDisplayGateTests: XCTestCase {
 
     func testAnEventWithoutUtilizationNeverErasesTheDisplayedFigure() async throws {
         try await withAsyncStore { settings in
-            await settings.setUsageLimitsDisplayEnabled(true)
-            await settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date()))
+            settings.setUsageLimitsDisplayEnabled(true)
+            settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date()))
             let t0 = Date().addingTimeInterval(-600)
             let pipeline = await Pipeline.start(settings: settings, base: cliSnapshot(fiveHour: 40, weekly: 10, observedAt: t0), profile: profile)
             let base = await waitUntil { pipeline.store.indicatorState?.shortWindowPercent == 40 }
             XCTAssertTrue(base)
-            let indicatorState2 = await pipeline.store.indicatorState
+            let indicatorState2 = pipeline.store.indicatorState
             XCTAssertEqual(indicatorState2?.usedPercent, 10, "the weekly window is the primary figure")
 
             let run = await pipeline.beginRun()
             await pipeline.event("five_hour", 0.70, lease: run, at: t0.addingTimeInterval(60))
             let seventy = await waitUntil { pipeline.store.indicatorState?.shortWindowPercent == 70 }
             XCTAssertTrue(seventy)
-            let indicatorState3 = await pipeline.store.indicatorState
+            let indicatorState3 = pipeline.store.indicatorState
             XCTAssertEqual(indicatorState3?.usedPercent, 10, "a 5-hour event does not change the weekly figure")
 
             // Same window, no utilization; then an unrelated weekly event as a sync point.
@@ -118,9 +116,9 @@ final class ClaudeRunTelemetryDisplayGateTests: XCTestCase {
             await pipeline.event("seven_day", 0.20, lease: run, at: t0.addingTimeInterval(180))
             let synced = await waitUntil { rowValues(pipeline.store).contains { $0.hasPrefix("20%") } }
             XCTAssertTrue(synced, "later telemetry was displayed")
-            let indicatorState4 = await pipeline.store.indicatorState
+            let indicatorState4 = pipeline.store.indicatorState
             XCTAssertEqual(indicatorState4?.shortWindowPercent, 70, "a missing utilization keeps 70%, not the older CLI 40%")
-            let indicatorState5 = await pipeline.store.indicatorState
+            let indicatorState5 = pipeline.store.indicatorState
             XCTAssertEqual(indicatorState5?.usedPercent, 20, "the unrelated weekly event updates the primary figure")
             await pipeline.stop()
         }

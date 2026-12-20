@@ -53,25 +53,27 @@ final class ProviderQuotaIndicatorTests: XCTestCase {
         }
     }
 
-    #if canImport(Darwin)
-        @MainActor
-    #endif
     func testMasterOffDoesNotSubscribeEvenWithAcquisitionEnabledAndVisibleSurface() async {
+        await performMasterOffDoesNotSubscribeEvenWithAcquisitionEnabledAndVisibleSurface()
+    }
+
+    @MainActor
+    private func performMasterOffDoesNotSubscribeEvenWithAcquisitionEnabledAndVisibleSurface() async {
         let source = CountedSource()
-        let store = await ProviderQuotaUIStore(service: source, settingsProvider: { true }, presentationProvider: { false })
-        await store.activate()
-        await store.refresh()
-        await store.refreshOnForeground()
+        let store = ProviderQuotaUIStore(service: source, settingsProvider: { true }, presentationProvider: { false })
+        store.activate()
+        store.refresh()
+        store.refreshOnForeground()
         await Task.yield()
         let subscriptions = await source.subscriptions
         let reads = await source.reads
         XCTAssertEqual(subscriptions, 0)
         XCTAssertEqual(reads, 0)
-        let hoistedProp1 = await store.state
+        let hoistedProp1 = store.state
         XCTAssertEqual(hoistedProp1, .hidden)
-        let hoistedProp2 = await store.indicatorState
+        let hoistedProp2 = store.indicatorState
         XCTAssertNil(hoistedProp2)
-        await store.deactivate()
+        store.deactivate()
     }
 
     private actor CountedSource: ProviderQuotaObserving {

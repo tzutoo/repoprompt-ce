@@ -9,9 +9,7 @@ import XCTest
 // credentials once when it starts and does not pick up a sign-in or restored access that
 // happens in another process. Recovery must therefore come from replacing the owned
 // transport, never from asking the same process again.
-#if canImport(Darwin)
-    @MainActor
-#endif
+@MainActor
 final class CodexQuotaCredentialTransitionTests: XCTestCase {
     // MARK: - Test doubles
 
@@ -223,15 +221,15 @@ final class CodexQuotaCredentialTransitionTests: XCTestCase {
     // MARK: - Tests
 
     func testLoggedOutStartShowsUsageAfterAuthoritySignInWithoutRefreshOrSettings() async {
-        let harness = await makeHarness(initial: nil)
+        let harness = makeHarness(initial: nil)
         await harness.service.setEnabled(true)
-        await harness.store.activate()
+        harness.store.activate()
 
         let unavailable = await waitUntil {
             if case .unavailable = await harness.service.test_status() { true } else { false }
         }
         XCTAssertTrue(unavailable)
-        let hoisted3 = await harness.store.indicatorState
+        let hoisted3 = harness.store.indicatorState
         XCTAssertNil(hoisted3, "nothing was ever observed, so the pill stays hidden")
 
         harness.credentials.set(Credential(accountID: "acct-123", token: 1, usedPercent: 62))
@@ -250,12 +248,12 @@ final class CodexQuotaCredentialTransitionTests: XCTestCase {
         XCTAssertEqual(harness.transports.value, 2, "a fresh transport reads the new credentials")
         let shown = await waitUntil { harness.store.indicatorState?.usedPercent == 62 }
         XCTAssertTrue(shown, "the pill appears without a Settings toggle or relaunch")
-        await harness.store.deactivate()
+        harness.store.deactivate()
         await harness.service.shutdown()
     }
 
     func testExplicitRefreshAfterFailedReadReplacesTransportButAutomaticRefreshDoesNot() async {
-        let harness = await makeHarness(initial: Credential(accountID: "acct-123", token: 1, usedPercent: 40))
+        let harness = makeHarness(initial: Credential(accountID: "acct-123", token: 1, usedPercent: 40))
         await harness.service.setEnabled(true)
         let stream = await harness.service.subscribe()
         let firstLoaded = await waitForLoaded(harness, account: "acct-123", percent: 40)
@@ -265,7 +263,7 @@ final class CodexQuotaCredentialTransitionTests: XCTestCase {
         harness.credentials.revoke(token: 1)
         await harness.service.refreshNow()
         let failed = await harness.service.test_status()
-        let hoistedValue3 = await reading(failed, now: harness.clock.now)?.percent
+        let hoistedValue3 = reading(failed, now: harness.clock.now)?.percent
         XCTAssertEqual(hoistedValue3, 40)
         guard case .failed = failed else { return XCTFail("expected a failed refresh with the previous value: \(failed)") }
         XCTAssertEqual(harness.transports.value, 1, "the first failure is reported on the existing transport")
@@ -291,40 +289,40 @@ final class CodexQuotaCredentialTransitionTests: XCTestCase {
     }
 
     func testIndicatorStaysVisibleThroughFailedRefreshRecoveryAndSignOut() async {
-        let harness = await makeHarness(initial: Credential(accountID: "acct-123", token: 1, usedPercent: 40))
+        let harness = makeHarness(initial: Credential(accountID: "acct-123", token: 1, usedPercent: 40))
         await harness.service.setEnabled(true)
-        await harness.store.activate()
+        harness.store.activate()
         let shown = await waitUntil { harness.store.indicatorState?.usedPercent == 40 }
         XCTAssertTrue(shown)
 
         harness.credentials.revoke(token: 1)
-        await harness.store.refresh()
+        harness.store.refresh()
         let failedInPlace = await waitUntil {
             !harness.store.isRefreshing && harness.store.indicatorState?.refreshFailed == true
         }
         XCTAssertTrue(failedInPlace)
-        let hoisted2 = await harness.store.indicatorState
+        let hoisted2 = harness.store.indicatorState
         XCTAssertEqual(hoisted2?.usedPercent, 40, "a denied refresh keeps the last value visible")
 
         harness.credentials.set(Credential(accountID: "acct-123", token: 2, usedPercent: 55))
-        await harness.store.refresh()
+        harness.store.refresh()
         let refreshed = await waitUntil {
             !harness.store.isRefreshing && harness.store.indicatorState?.usedPercent == 55
         }
         XCTAssertTrue(refreshed)
-        let hoisted1 = await harness.store.indicatorState
+        let hoisted1 = harness.store.indicatorState
         XCTAssertEqual(hoisted1?.refreshFailed, false)
 
         await harness.service.handleSignOutOrAccountChange(authGeneration: 0)
         let neutral = await waitUntil { harness.store.indicatorState == .unavailable }
         XCTAssertTrue(neutral, "sign-out clears the reading but leaves the neutral pill, not nothing")
-        await harness.store.deactivate()
+        harness.store.deactivate()
         await harness.service.shutdown()
     }
 
     func testTransitionDiscardsReadingsFromAnotherOrUnknownAccount() async {
         for (label, establishedAccount) in [("different account", Optional("acct-B")), ("unknown account", nil)] {
-            let harness = await makeHarness(initial: Credential(accountID: "acct-A", token: 1, usedPercent: 30))
+            let harness = makeHarness(initial: Credential(accountID: "acct-A", token: 1, usedPercent: 30))
             await harness.service.setEnabled(true)
             let stream = await harness.service.subscribe()
             let loaded = await waitForLoaded(harness, account: "acct-A", percent: 30)
@@ -335,7 +333,7 @@ final class CodexQuotaCredentialTransitionTests: XCTestCase {
             await harness.service.handleManagedAuthenticationEstablished(accountID: establishedAccount, authGeneration: 0)
 
             let afterTransition = await harness.service.test_status()
-            let hoistedValue2 = await reading(afterTransition, now: harness.clock.now)
+            let hoistedValue2 = reading(afterTransition, now: harness.clock.now)
             XCTAssertNil(hoistedValue2, "\(label): prior reading is not shown for the new identity")
             await harness.gate.release()
             let replaced = await waitForLoaded(harness, account: "acct-B", percent: 70)
@@ -346,7 +344,7 @@ final class CodexQuotaCredentialTransitionTests: XCTestCase {
     }
 
     func testTransitionKeepsSameAccountReadingWhileReplacementReads() async {
-        let harness = await makeHarness(initial: Credential(accountID: "acct-A", token: 1, usedPercent: 30))
+        let harness = makeHarness(initial: Credential(accountID: "acct-A", token: 1, usedPercent: 30))
         await harness.service.setEnabled(true)
         let stream = await harness.service.subscribe()
         let loaded = await waitForLoaded(harness, account: "acct-A", percent: 30)
@@ -357,7 +355,7 @@ final class CodexQuotaCredentialTransitionTests: XCTestCase {
         await harness.service.handleManagedAuthenticationEstablished(accountID: "acct-A", authGeneration: 0)
 
         let afterTransition = await harness.service.test_status()
-        let hoistedValue1 = await reading(afterTransition, now: harness.clock.now)?.percent
+        let hoistedValue1 = reading(afterTransition, now: harness.clock.now)?.percent
         XCTAssertEqual(hoistedValue1, 30, "the same account's value stays in place")
         await harness.gate.release()
         let refreshed = await waitForLoaded(harness, account: "acct-A", percent: 35)
@@ -368,7 +366,7 @@ final class CodexQuotaCredentialTransitionTests: XCTestCase {
     }
 
     func testLaterSignOutWinsOverSignInReportedFromEarlierGeneration() async {
-        let harness = await makeHarness(initial: Credential(accountID: "acct-123", token: 1, usedPercent: 40))
+        let harness = makeHarness(initial: Credential(accountID: "acct-123", token: 1, usedPercent: 40))
         await harness.service.setEnabled(true)
         let stream = await harness.service.subscribe()
         let loaded = await waitForLoaded(harness, account: "acct-123", percent: 40)
@@ -395,14 +393,14 @@ final class CodexQuotaCredentialTransitionTests: XCTestCase {
     }
 
     func testTransitionStartsNoTransportWhileDisabledOrUnobserved() async {
-        let disabled = await makeHarness(initial: Credential(accountID: "acct-123", token: 1, usedPercent: 40))
+        let disabled = makeHarness(initial: Credential(accountID: "acct-123", token: 1, usedPercent: 40))
         let observer = await disabled.service.subscribe()
         await disabled.service.handleManagedAuthenticationEstablished(accountID: "acct-123", authGeneration: 0)
         let disabledStatus = await disabled.service.test_status()
         XCTAssertEqual(disabledStatus, .disabled)
         XCTAssertEqual(disabled.transports.value, 0, "a disabled source starts nothing")
 
-        let unobserved = await makeHarness(initial: Credential(accountID: "acct-123", token: 1, usedPercent: 40))
+        let unobserved = makeHarness(initial: Credential(accountID: "acct-123", token: 1, usedPercent: 40))
         await unobserved.service.setEnabled(true)
         await unobserved.service.handleManagedAuthenticationEstablished(accountID: "acct-123", authGeneration: 0)
         let hasTransport = await unobserved.service.test_hasTransport()

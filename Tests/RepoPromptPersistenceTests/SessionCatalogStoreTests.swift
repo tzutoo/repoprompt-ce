@@ -307,10 +307,12 @@ final class SessionCatalogStoreTests: XCTestCase {
 
     private enum OwnerTestError: Error { case revoked, incoherentSnapshot }
 
-    #if canImport(Darwin)
-        @MainActor
-    #endif
     func testOwnerCommitRevalidatesEvenForReplayAndDenialChangesNothing() async throws {
+        try await performOwnerCommitRevalidatesEvenForReplayAndDenialChangesNothing()
+    }
+
+    @MainActor
+    private func performOwnerCommitRevalidatesEvenForReplayAndDenialChangesNothing() async throws {
         let (root, _, catalog) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
         let workspace = workspace(root)
@@ -323,10 +325,10 @@ final class SessionCatalogStoreTests: XCTestCase {
             checks += 1
             guard live else { throw OwnerTestError.revoked }
         }
-        let first = try await catalog.commitFromOwner(operationID: operationID, mutations: mutations, revalidate: revalidate)
+        let first = try catalog.commitFromOwner(operationID: operationID, mutations: mutations, revalidate: revalidate)
         live = false
         do {
-            _ = try await catalog.commitFromOwner(operationID: operationID, mutations: mutations, revalidate: revalidate)
+            _ = try catalog.commitFromOwner(operationID: operationID, mutations: mutations, revalidate: revalidate)
             XCTFail("A persisted replay receipt cannot replace live owner authorization")
         } catch {
             guard case OwnerTestError.revoked = error else { return XCTFail("Unexpected error: \(error)") }

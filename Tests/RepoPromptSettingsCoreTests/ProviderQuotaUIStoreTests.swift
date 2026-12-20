@@ -13,9 +13,7 @@ import XCTest
 // The store is the only quota type on the main actor, so the contract under test is about
 // lifetime and publication discipline: nothing starts while opted out, everything
 // view-scoped stops on disappear, and freshness ages without spending a provider read.
-#if canImport(Darwin)
-    @MainActor
-#endif
+@MainActor
 final class ProviderQuotaUIStoreTests: XCTestCase {
     // MARK: - Test doubles
 
@@ -40,8 +38,8 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
         }
 
         func request(method: String, params _: [String: CodexJSONValue]?, timeout _: TimeInterval?) async throws -> [String: CodexJSONValue] {
-            await requestedMethods.append(method)
-            return await emptyAfterFirstRead && requestedMethods.count > 1 ? [:] : response
+            requestedMethods.append(method)
+            return emptyAfterFirstRead && requestedMethods.count > 1 ? [:] : response
         }
 
         func answerEmptyAfterFirstRead() {
@@ -155,18 +153,18 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testSharedProjectionStaysObservedUntilLastSurfaceDisappears() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(true)
-        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
-        let (store, service) = await makeStore(enabled: true, clock: clock, flag: flag, client: client)
+        let client = FakeQuotaClient(response: readResponse(usedPercent: 62))
+        let (store, service) = makeStore(enabled: true, clock: clock, flag: flag, client: client)
         let first = UUID()
         let second = UUID()
-        await store.activate(surfaceID: first)
-        await store.activate(surfaceID: second)
+        store.activate(surfaceID: first)
+        store.activate(surfaceID: second)
         let observed = await waitUntil { await service.test_subscriberCount() == 1 }
         XCTAssertTrue(observed, "surfaces share one provider subscription")
-        await store.deactivate(surfaceID: first)
+        store.deactivate(surfaceID: first)
         let stillObserved = await service.test_subscriberCount()
         XCTAssertEqual(stillObserved, 1)
-        await store.deactivate(surfaceID: second)
+        store.deactivate(surfaceID: second)
         let released = await waitUntil { await service.test_subscriberCount() == 0 }
         XCTAssertTrue(released, "last surface releases provider observation")
         await service.shutdown()
@@ -175,13 +173,13 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testActivateWhileOptedOutStartsNothing() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(false)
-        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
-        let (store, service) = await makeStore(enabled: false, clock: clock, flag: flag, client: client)
+        let client = FakeQuotaClient(response: readResponse(usedPercent: 62))
+        let (store, service) = makeStore(enabled: false, clock: clock, flag: flag, client: client)
 
-        await store.activate()
+        store.activate()
         try? await Task.sleep(nanoseconds: 150_000_000)
 
-        let hoistedProp1 = await store.state
+        let hoistedProp1 = store.state
         XCTAssertEqual(hoistedProp1, .hidden)
         let subscribers = await service.test_subscriberCount()
         XCTAssertEqual(subscribers, 0, "an opted-out surface never subscribes")
@@ -192,16 +190,16 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testEnablingWhileSurfaceIsInactiveStartsNothing() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(true)
-        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
-        let (store, service) = await makeStore(enabled: true, clock: clock, flag: flag, client: client)
+        let client = FakeQuotaClient(response: readResponse(usedPercent: 62))
+        let (store, service) = makeStore(enabled: true, clock: clock, flag: flag, client: client)
 
         // Models an app_settings write while the Settings pane is closed. Persisted intent
         // may change, but surface observation remains the activation boundary.
-        await store.setEnabled(true)
+        store.setEnabled(true)
         let enabled = await waitUntil { await service.test_status() == .idle }
         XCTAssertTrue(enabled)
 
-        let hoistedProp2 = await store.state
+        let hoistedProp2 = store.state
         XCTAssertEqual(hoistedProp2, .hidden)
         let subscribers = await service.test_subscriberCount()
         let hasTransport = await service.test_hasTransport()
@@ -214,10 +212,10 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testActivateSubscribesAndDeactivateReleases() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(true)
-        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
-        let (store, service) = await makeStore(enabled: true, clock: clock, flag: flag, client: client)
+        let client = FakeQuotaClient(response: readResponse(usedPercent: 62))
+        let (store, service) = makeStore(enabled: true, clock: clock, flag: flag, client: client)
 
-        await store.activate()
+        store.activate()
         let subscribed = await waitUntil { await service.test_subscriberCount() == 1 }
         XCTAssertTrue(subscribed, "an enabled surface observes")
 
@@ -226,7 +224,7 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
         }
         XCTAssertTrue(loaded, "and projects a snapshot")
 
-        await store.deactivate()
+        store.deactivate()
         let released = await waitUntil { await service.test_subscriberCount() == 0 }
         XCTAssertTrue(released, "disappearing releases the subscription")
         let tornDown = await waitUntil { await service.test_hasTransport() == false }
@@ -236,20 +234,20 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testActivateDeactivateActivateReSubscribesExactlyOnce() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(true)
-        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
-        let (store, service) = await makeStore(enabled: true, clock: clock, flag: flag, client: client)
+        let client = FakeQuotaClient(response: readResponse(usedPercent: 62))
+        let (store, service) = makeStore(enabled: true, clock: clock, flag: flag, client: client)
 
-        await store.activate()
+        store.activate()
         _ = await waitUntil { await service.test_subscriberCount() == 1 }
-        await store.deactivate()
+        store.deactivate()
         _ = await waitUntil { await service.test_subscriberCount() == 0 }
-        await store.activate()
+        store.activate()
 
         let resubscribed = await waitUntil { await service.test_subscriberCount() == 1 }
         XCTAssertTrue(resubscribed, "reappearing observes again")
 
         // Repeated activate must not stack observers.
-        await store.activate()
+        store.activate()
         try? await Task.sleep(nanoseconds: 120_000_000)
         let subscribers = await service.test_subscriberCount()
         XCTAssertEqual(subscribers, 1, "activate is idempotent")
@@ -258,17 +256,17 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testDisablingViaSettingsTearsDownWhileTheSurfaceStaysVisible() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(true)
-        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
-        let (store, service) = await makeStore(enabled: true, clock: clock, flag: flag, client: client)
+        let client = FakeQuotaClient(response: readResponse(usedPercent: 62))
+        let (store, service) = makeStore(enabled: true, clock: clock, flag: flag, client: client)
 
-        await store.activate()
+        store.activate()
         _ = await waitUntil { await service.test_subscriberCount() == 1 }
 
         // The pane is still on screen; only the setting changed.
-        await flag.set(false)
-        await store.setEnabled(false)
+        flag.set(false)
+        store.setEnabled(false)
 
-        let hoistedProp3 = await store.state
+        let hoistedProp3 = store.state
         XCTAssertEqual(hoistedProp3, .hidden)
         let tornDown = await waitUntil { await service.test_hasTransport() == false }
         XCTAssertTrue(tornDown, "disabling stops the process without waiting for the pane to close")
@@ -281,10 +279,10 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testFreshnessRevalidationAgesWordingAndSpendsAtMostOneGatedRead() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(true)
-        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
+        let client = FakeQuotaClient(response: readResponse(usedPercent: 62))
         await client.answerEmptyAfterFirstRead()
         // Fast interval so the test does not wait a real minute.
-        let (store, service) = await makeStore(
+        let (store, service) = makeStore(
             enabled: true,
             clock: clock,
             flag: flag,
@@ -292,20 +290,20 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
             freshnessInterval: 0.05
         )
 
-        await store.activate()
+        store.activate()
         let loaded = await waitUntil {
             if case .loaded = store.state { true } else { false }
         }
         XCTAssertTrue(loaded)
         let readsAfterPriming = await client.readCount()
 
-        guard case let .loaded(_, freshFootnote, _) = await store.state else {
+        guard case let .loaded(_, freshFootnote, _) = store.state else {
             return XCTFail("expected loaded")
         }
         XCTAssertNil(freshFootnote, "a fresh reading carries no age caveat")
 
         // Age the clock past the 5-hour window's horizon without any provider event.
-        await clock.advance(by: 3 * 3600)
+        clock.advance(by: 3 * 3600)
 
         let aged = await waitUntil {
             if case let .loaded(_, footnote, _) = store.state { return footnote != nil }
@@ -313,7 +311,7 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
         }
         XCTAssertTrue(aged, "wording ages on its own")
 
-        guard case let .loaded(_, staleFootnote, _) = await store.state else {
+        guard case let .loaded(_, staleFootnote, _) = store.state else {
             return XCTFail("expected loaded")
         }
         XCTAssertEqual(try? XCTUnwrap(staleFootnote), "Last seen 3 hours ago — may be out of date")
@@ -323,7 +321,7 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
         try? await Task.sleep(nanoseconds: 300_000_000)
         let readsAfterAging = await client.readCount()
         XCTAssertEqual(readsAfterAging, readsAfterPriming + 1, "an aged reading spends exactly one admission-gated read")
-        guard case let .loaded(_, stillStale, _) = await store.state else { return XCTFail("expected loaded") }
+        guard case let .loaded(_, stillStale, _) = store.state else { return XCTFail("expected loaded") }
         XCTAssertEqual(stillStale, "Last seen 3 hours ago — may be out of date", "an empty answer is not evidence of refill")
         _ = service
     }
@@ -331,8 +329,8 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testFreshnessRevalidationIsEqualityGated() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(true)
-        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
-        let (store, _) = await makeStore(
+        let client = FakeQuotaClient(response: readResponse(usedPercent: 62))
+        let (store, _) = makeStore(
             enabled: true,
             clock: clock,
             flag: flag,
@@ -340,14 +338,14 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
             freshnessInterval: 0.05
         )
 
-        await store.activate()
+        store.activate()
         let loaded = await waitUntil {
             if case .loaded = store.state { true } else { false }
         }
         XCTAssertTrue(loaded)
 
         var publications = 0
-        let cancellable = await store.$state.sink { _ in publications += 1 }
+        let cancellable = store.$state.sink { _ in publications += 1 }
         defer { cancellable.cancel() }
 
         // The clock does not move, so every revalidation projects an identical value.
@@ -363,8 +361,8 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testFreshnessRevalidationStopsOnDeactivate() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(true)
-        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
-        let (store, _) = await makeStore(
+        let client = FakeQuotaClient(response: readResponse(usedPercent: 62))
+        let (store, _) = makeStore(
             enabled: true,
             clock: clock,
             flag: flag,
@@ -372,18 +370,18 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
             freshnessInterval: 0.05
         )
 
-        await store.activate()
+        store.activate()
         let loaded = await waitUntil {
             if case .loaded = store.state { true } else { false }
         }
         XCTAssertTrue(loaded)
 
-        await store.deactivate()
-        let stateAtDeactivate = await store.state
-        await clock.advance(by: 3 * 3600)
+        store.deactivate()
+        let stateAtDeactivate = store.state
+        clock.advance(by: 3 * 3600)
         try? await Task.sleep(nanoseconds: 250_000_000)
 
-        let hoistedStateValue1 = await store.state
+        let hoistedStateValue1 = store.state
         XCTAssertEqual(
             hoistedStateValue1,
             stateAtDeactivate,
@@ -396,13 +394,13 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testRefreshIsIgnoredWhileHidden() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(false)
-        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
-        let (store, _) = await makeStore(enabled: false, clock: clock, flag: flag, client: client)
+        let client = FakeQuotaClient(response: readResponse(usedPercent: 62))
+        let (store, _) = makeStore(enabled: false, clock: clock, flag: flag, client: client)
 
-        await store.activate()
-        await store.refresh()
+        store.activate()
+        store.refresh()
 
-        let hoistedProp4 = await store.isRefreshing
+        let hoistedProp4 = store.isRefreshing
         XCTAssertFalse(hoistedProp4, "a hidden surface never latches")
         try? await Task.sleep(nanoseconds: 150_000_000)
         let reads = await client.readCount()
@@ -412,22 +410,22 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
     func testDeactivateReleasesTheRefreshLatch() async {
         let clock = MutableClock(start)
         let flag = SettingsFlag(true)
-        let client = await FakeQuotaClient(response: readResponse(usedPercent: 62))
-        let (store, service) = await makeStore(enabled: true, clock: clock, flag: flag, client: client)
+        let client = FakeQuotaClient(response: readResponse(usedPercent: 62))
+        let (store, service) = makeStore(enabled: true, clock: clock, flag: flag, client: client)
 
-        await store.activate()
+        store.activate()
         _ = await waitUntil { await service.test_subscriberCount() == 1 }
         let loaded = await waitUntil {
             if case .loaded = store.state { true } else { false }
         }
         XCTAssertTrue(loaded)
 
-        await store.refresh()
-        let hoistedProp5 = await store.isRefreshing
+        store.refresh()
+        let hoistedProp5 = store.isRefreshing
         XCTAssertTrue(hoistedProp5, "a manual refresh latches the spinner")
 
-        await store.deactivate()
-        let hoistedStateValue2 = await store.isRefreshing
+        store.deactivate()
+        let hoistedStateValue2 = store.isRefreshing
         XCTAssertFalse(
             hoistedStateValue2,
             "a surface that disappears mid-refresh must not come back stuck in a spinner"

@@ -10,16 +10,14 @@ import Foundation
 @testable import RepoPromptSettingsCore
 import XCTest
 
-#if canImport(Darwin)
-    @MainActor
-#endif
+@MainActor
 final class DeferredAgentModelsProfileSaveTests: XCTestCase {
     func testSlowWriteLeavesMainActorFreeAndLatestEditSurvivesQuitSettlement() async throws {
-        let url = try await makeSettingsURL()
+        let url = try makeSettingsURL()
         let firstWriteStarted = expectation(description: "first profile snapshot reached the writer")
         let releaseFirstWrite = DispatchSemaphore(value: 0)
         defer { releaseFirstWrite.signal() }
-        let store = await GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url, atomicWriter: { data, url in
+        let store = GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url, atomicWriter: { data, url in
             if data.range(of: Data("first edit".utf8)) != nil {
                 XCTAssertFalse(Thread.isMainThread)
                 firstWriteStarted.fulfill()
@@ -32,25 +30,25 @@ final class DeferredAgentModelsProfileSaveTests: XCTestCase {
         }))
         let initialBytes = try Data(contentsOf: url)
 
-        let hoistedValue14 = await apply("first edit", to: store)
+        let hoistedValue14 = apply("first edit", to: store)
         XCTAssertTrue(hoistedValue14)
         await fulfillment(of: [firstWriteStarted], timeout: 5)
-        let hoistedValue13 = await store.globalAgentModelsProfile().oracleReconciliationGuidance
+        let hoistedValue13 = store.globalAgentModelsProfile().oracleReconciliationGuidance
         XCTAssertEqual(hoistedValue13, "first edit")
-        let hoistedValue12 = await apply("second edit", to: store)
+        let hoistedValue12 = apply("second edit", to: store)
         XCTAssertTrue(hoistedValue12)
-        let hoistedValue11 = await store.globalAgentModelsProfile().oracleReconciliationGuidance
+        let hoistedValue11 = store.globalAgentModelsProfile().oracleReconciliationGuidance
         XCTAssertEqual(hoistedValue11, "second edit")
         XCTAssertEqual(try Data(contentsOf: url), initialBytes)
-        let hoistedValue10 = await store.reloadFontScaleBodySizeFromDisk(normalize: { $0 })
+        let hoistedValue10 = store.reloadFontScaleBodySizeFromDisk(normalize: { $0 })
         XCTAssertNil(hoistedValue10)
-        await store.freezeDeferredProfileSavesForTermination()
-        let hoistedValue9 = await apply("late edit", to: store)
+        store.freezeDeferredProfileSavesForTermination()
+        let hoistedValue9 = apply("late edit", to: store)
         XCTAssertFalse(hoistedValue9)
         releaseFirstWrite.signal()
 
         await store.settleDeferredProfileSavesForTermination()
-        let hoisted6 = await store.persistenceBlockReason
+        let hoisted6 = store.persistenceBlockReason
         XCTAssertNil(hoisted6)
         let onDisk = try GlobalSettingsFileStore(fileURL: url).load()
         XCTAssertEqual(onDisk.scalarPreferences?.modelSelection?.oracleReconciliationGuidance, "second edit")
@@ -59,9 +57,9 @@ final class DeferredAgentModelsProfileSaveTests: XCTestCase {
     }
 
     func testFailedDeferredWritePublishesBlockAndRetryKeepsTheLiveEdit() async throws {
-        let url = try await makeSettingsURL()
+        let url = try makeSettingsURL()
         let rejectWrites = OSAllocatedUnfairLock(initialState: false)
-        let store = await GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url, atomicWriter: { data, url in
+        let store = GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url, atomicWriter: { data, url in
             if rejectWrites.withLock({ $0 }) {
                 throw CocoaError(.fileWriteNoPermission)
             }
@@ -70,60 +68,60 @@ final class DeferredAgentModelsProfileSaveTests: XCTestCase {
         let initialBytes = try Data(contentsOf: url)
         rejectWrites.withLock { $0 = true }
         let failed = expectation(description: "deferred failure reached the main actor")
-        let observation = await store.$persistenceBlockReason.sink { reason in
+        let observation = store.$persistenceBlockReason.sink { reason in
             if reason == .saveFailed {
                 failed.fulfill()
             }
         }
         defer { observation.cancel() }
 
-        let hoistedValue8 = await apply("keep this edit", to: store)
+        let hoistedValue8 = apply("keep this edit", to: store)
         XCTAssertTrue(hoistedValue8)
         await fulfillment(of: [failed], timeout: 5)
-        let hoisted5 = await store.persistenceBlockReason
+        let hoisted5 = store.persistenceBlockReason
         XCTAssertEqual(hoisted5, .saveFailed)
         XCTAssertEqual(try Data(contentsOf: url), initialBytes)
-        let hoistedValue7 = await store.globalAgentModelsProfile().oracleReconciliationGuidance
+        let hoistedValue7 = store.globalAgentModelsProfile().oracleReconciliationGuidance
         XCTAssertEqual(hoistedValue7, "keep this edit")
 
         rejectWrites.withLock { $0 = false }
-        let hoistedValue6 = await store.retryBlockedPersistenceSave()
+        let hoistedValue6 = store.retryBlockedPersistenceSave()
         XCTAssertTrue(hoistedValue6)
-        let hoisted4 = await store.persistenceBlockReason
+        let hoisted4 = store.persistenceBlockReason
         XCTAssertNil(hoisted4)
         let onDisk = try GlobalSettingsFileStore(fileURL: url).load()
         XCTAssertEqual(onDisk.scalarPreferences?.modelSelection?.oracleReconciliationGuidance, "keep this edit")
     }
 
     func testDeferredWriteRefusesAnExternalGeneration() async throws {
-        let url = try await makeSettingsURL()
-        let store = await GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url))
-        let externalStore = await GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url))
-        await externalStore.setAppearanceModeRaw("Dark")
+        let url = try makeSettingsURL()
+        let store = GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url))
+        let externalStore = GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url))
+        externalStore.setAppearanceModeRaw("Dark")
         let externalBytes = try Data(contentsOf: url)
 
-        let hoistedValue5 = await apply("stale edit", to: store)
+        let hoistedValue5 = apply("stale edit", to: store)
         XCTAssertTrue(hoistedValue5)
-        await store.freezeDeferredProfileSavesForTermination()
+        store.freezeDeferredProfileSavesForTermination()
         await store.settleDeferredProfileSavesForTermination()
-        let hoisted3 = await store.persistenceBlockReason
+        let hoisted3 = store.persistenceBlockReason
         XCTAssertEqual(hoisted3, .changedOnDisk)
-        let hoistedValue4 = await store.retryBlockedPersistenceSave()
+        let hoistedValue4 = store.retryBlockedPersistenceSave()
         XCTAssertFalse(hoistedValue4)
         XCTAssertEqual(try Data(contentsOf: url), externalBytes)
     }
 
     func testEncodingFailureBeforeAtomicWriteStillPublishesSaveFailure() async throws {
-        let url = try await makeSettingsURL()
-        let store = await GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url))
+        let url = try makeSettingsURL()
+        let store = GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url))
         let initialBytes = try Data(contentsOf: url)
-        await store.setModelTemperature(.infinity, commit: false)
+        store.setModelTemperature(.infinity, commit: false)
 
-        let hoistedValue3 = await apply("unencodable snapshot", to: store)
+        let hoistedValue3 = apply("unencodable snapshot", to: store)
         XCTAssertTrue(hoistedValue3)
-        await store.freezeDeferredProfileSavesForTermination()
+        store.freezeDeferredProfileSavesForTermination()
         await store.settleDeferredProfileSavesForTermination()
-        let hoisted2 = await store.persistenceBlockReason
+        let hoisted2 = store.persistenceBlockReason
         XCTAssertEqual(hoisted2, .saveFailed)
         XCTAssertEqual(try Data(contentsOf: url), initialBytes)
     }
@@ -164,13 +162,13 @@ final class DeferredAgentModelsProfileSaveTests: XCTestCase {
     }
 
     func testRapidDeferredEditsCoalesceIntermediateDiskWritesToLatestSnapshot() async throws {
-        let url = try await makeSettingsURL()
+        let url = try makeSettingsURL()
         let firstWriteStarted = expectation(description: "first write paused")
         let releaseFirstWrite = DispatchSemaphore(value: 0)
         defer { releaseFirstWrite.signal() }
         let writeCount = OSAllocatedUnfairLock(initialState: 0)
 
-        let store = await GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url, atomicWriter: { data, url in
+        let store = GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url, atomicWriter: { data, url in
             let currentWrite = writeCount.withLock { count -> Int in
                 count += 1
                 return count
@@ -186,20 +184,20 @@ final class DeferredAgentModelsProfileSaveTests: XCTestCase {
             try data.write(to: url, options: .atomic)
         }))
 
-        let hoistedValue2 = await apply("edit 1", to: store)
+        let hoistedValue2 = apply("edit 1", to: store)
         XCTAssertTrue(hoistedValue2)
         await fulfillment(of: [firstWriteStarted], timeout: 5)
 
         for index in 2 ... 11 {
-            let hoistedValue1 = await apply("edit \(index)", to: store)
+            let hoistedValue1 = apply("edit \(index)", to: store)
             XCTAssertTrue(hoistedValue1)
         }
         releaseFirstWrite.signal()
 
-        await store.freezeDeferredProfileSavesForTermination()
+        store.freezeDeferredProfileSavesForTermination()
         await store.settleDeferredProfileSavesForTermination()
 
-        let hoisted1 = await store.persistenceBlockReason
+        let hoisted1 = store.persistenceBlockReason
         XCTAssertNil(hoisted1)
         XCTAssertEqual(
             writeCount.withLock { $0 },
@@ -213,15 +211,15 @@ final class DeferredAgentModelsProfileSaveTests: XCTestCase {
     }
 
     func testModelOverrideReaderStartsWithDiskValuesAndTracksOnlyItsStore() async throws {
-        let url = try await makeSettingsURL()
-        let seed = await GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url))
-        await seed.updateModelOverrides {
+        let url = try makeSettingsURL()
+        let seed = GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url))
+        seed.updateModelOverrides {
             $0.diffOverrides = ["old": true]
             $0.streamOverrides = ["old": false]
             $0.temperatureOverrides = ["old": 0.4]
             $0.responsesOverrides = ["old": true]
         }
-        let store = await GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url))
+        let store = GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url))
         let reader = store.modelOverrideReader
         let initial = reader.snapshot
         XCTAssertEqual(initial.streamOverrides?["old"], false)
@@ -229,7 +227,7 @@ final class DeferredAgentModelsProfileSaveTests: XCTestCase {
         XCTAssertEqual(initial.responsesOverrides?["old"], true)
 
         // No suspension or chance for a deferred load before this first edit.
-        await store.updateModelOverrides { $0.streamOverrides?["new"] = true }
+        store.updateModelOverrides { $0.streamOverrides?["new"] = true }
         let current = await Task.detached { reader.snapshot }.value
         XCTAssertEqual(current.streamOverrides, ["old": false, "new": true])
         XCTAssertEqual(current.diffOverrides, ["old": true])
@@ -237,7 +235,7 @@ final class DeferredAgentModelsProfileSaveTests: XCTestCase {
         XCTAssertEqual(current.responsesOverrides, initial.responsesOverrides)
         XCTAssertEqual(try GlobalSettingsFileStore(fileURL: url).load().scalarPreferences?.modelOverrides, current)
 
-        await store.setModelTemperatureOverrides([:], commit: false)
+        store.setModelTemperatureOverrides([:], commit: false)
         XCTAssertNil(reader.snapshot.temperatureOverrides?["old"])
         XCTAssertEqual(seed.modelOverrideReader.snapshot.temperatureOverrides?["old"], 0.4)
         XCTAssertEqual(initial.streamOverrides, ["old": false])
