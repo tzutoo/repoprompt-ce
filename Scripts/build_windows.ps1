@@ -20,6 +20,9 @@ $Arch = if ([Environment]::Is64BitOperatingSystem) {
 
 Push-Location $RootDir
 try {
+    if ([string]::IsNullOrWhiteSpace($env:REPOPROMPT_IROH_LOCAL_ARTIFACT)) {
+        $env:REPOPROMPT_IROH_LOCAL_ARTIFACT = (& bash (Join-Path $RootDir "Scripts/iroh_stub_path.sh")).Trim()
+    }
     Write-Host "==> Building repoprompt-mcp.exe ($Configuration, arch=$Arch)"
     & swift build -c $Configuration --product repoprompt-mcp
     if ($LASTEXITCODE -ne 0) { throw "swift build failed with exit code $LASTEXITCODE" }

@@ -30,6 +30,8 @@ jobs:
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+      - name: Stub macOS-only Iroh binary artifact
+        run: echo "REPOPROMPT_IROH_LOCAL_ARTIFACT=$(bash Scripts/iroh_stub_path.sh)" >> "$GITHUB_ENV"
       - name: Install build prerequisites
         run: |
           apt-get update
@@ -49,6 +51,9 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+      - name: Stub macOS-only Iroh binary artifact
+        shell: bash
+        run: echo "REPOPROMPT_IROH_LOCAL_ARTIFACT=$(bash Scripts/iroh_stub_path.sh)" >> "$GITHUB_ENV"
       - name: Install Swift 6.2.3 toolchain
         uses: compnerd/gha-setup-swift@main
         with:

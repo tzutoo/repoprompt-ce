@@ -38,6 +38,12 @@ jobs:
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+      - name: Stub macOS-only Iroh binary artifact
+        # repoprompt-remote declares a downloadable macOS XCFramework binary
+        # target unconditionally; SwiftPM on Linux tries to download it during
+        # resolution (and crashes in libcurl). Point it at a local stub: the
+        # Iroh transport is never built on Linux.
+        run: echo "REPOPROMPT_IROH_LOCAL_ARTIFACT=$(bash Scripts/iroh_stub_path.sh)" >> "$GITHUB_ENV"
       - name: Install native C/SQLite build prerequisites
         run: |
           apt-get update

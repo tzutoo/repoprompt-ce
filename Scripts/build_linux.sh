@@ -32,6 +32,10 @@ if [[ "$STATIC_STDLIB" -eq 1 ]]; then
   BUILD_FLAGS+=(--static-swift-stdlib)
 fi
 
+if [[ -z "${REPOPROMPT_IROH_LOCAL_ARTIFACT:-}" ]]; then
+  export REPOPROMPT_IROH_LOCAL_ARTIFACT="$(bash "$ROOT_DIR/Scripts/iroh_stub_path.sh")"
+fi
+
 echo "==> Building repoprompt-mcp ($CONFIGURATION, arch=$ARCH, static_stdlib=$STATIC_STDLIB)"
 swift build "${BUILD_FLAGS[@]}"
 
