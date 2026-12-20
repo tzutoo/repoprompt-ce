@@ -759,7 +759,7 @@ package final class AgentPermissionSecureStore: @unchecked Sendable {
         }
     }
 
-    func museCodePermissions() -> SecureMuseCodePermissionDocument {
+    package func museCodePermissions() -> SecureMuseCodePermissionDocument {
         withLockAndDeferredSideEffects { effects in
             loadMuseCodePermissionsLocked(deferred: &effects)
         }
@@ -925,7 +925,7 @@ package final class AgentPermissionSecureStore: @unchecked Sendable {
     }
 
     @discardableResult
-    func updateMuseCodePermissions(_ mutation: (inout SecureMuseCodePermissionDocument) -> Void) -> Bool {
+    package func updateMuseCodePermissions(_ mutation: (inout SecureMuseCodePermissionDocument) -> Void) -> Bool {
         withLockAndDeferredSideEffects { effects in
             var document = loadMuseCodePermissionsLocked(deferred: &effects)
             mutation(&document)
@@ -936,7 +936,7 @@ package final class AgentPermissionSecureStore: @unchecked Sendable {
     }
 
     @discardableResult
-    func setMuseCodePermissionLevel(_ level: MuseCodePermissionLevel) -> Bool {
+    package func setMuseCodePermissionLevel(_ level: MuseCodePermissionLevel) -> Bool {
         updateMuseCodePermissions { document in
             document.permissionLevelRaw = level.rawValue
         }
