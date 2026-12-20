@@ -301,7 +301,16 @@ fi
             encoding="utf-8",
         )
         manifest = {
-            "schemaVersion": 2,
+            "schemaVersion": 3,
+            "platformSupport": {
+                "bundledTargets": ["aarch64-apple-darwin", "x86_64-apple-darwin"],
+                "externalFallbackPlatforms": ["linux", "windows"],
+                "optionalTargets": [
+                    "x86_64-unknown-linux-gnu",
+                    "aarch64-unknown-linux-gnu",
+                    "x86_64-pc-windows-msvc",
+                ],
+            },
             "version": "0.177.3",
             "tag": "rust-v0.177.3",
             "releaseURL": "https://github.com/openai/codex/releases/tag/rust-v0.177.3",
