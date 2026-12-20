@@ -5,22 +5,23 @@ import Foundation
 
 enum ClaudeProviderJSONBool {
     static func boolValue(_ value: Any) -> Bool? {
-        #if canImport(CoreFoundation)
-            guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
-                return nil
-            }
-            return number.boolValue
-        #else
+        // Windows has no Bool -> NSNumber bridging: a Swift Bool stored in
+        // `Any` by the DTO path fails the NSNumber cast there, while numeric
+        // NSNumber(0/1) must never be accepted as a boolean on any platform.
+        guard let number = value as? NSNumber else {
             return value as? Bool
-        #endif
+        }
+        return isBoolean(number) ? number.boolValue : nil
     }
 
     static func isBoolean(_ number: NSNumber) -> Bool {
         #if canImport(CoreFoundation)
-            return CFGetTypeID(number) == CFBooleanGetTypeID()
-        #else
-            return number is Bool
+            if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                return true
+            }
         #endif
+        let objCType = String(cString: number.objCType)
+        return objCType == "c" || objCType == "B"
     }
 }
 
