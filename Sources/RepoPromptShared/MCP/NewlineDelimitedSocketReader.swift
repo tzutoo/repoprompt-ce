@@ -28,7 +28,7 @@ import Foundation
     import ucrt
 
     private func systemRead(_ fd: Int32, _ buffer: UnsafeMutableRawPointer?, _ count: Int) -> Int {
-        _read(fd, buffer, UInt32(count))
+        Int(_read(fd, buffer, UInt32(count)))
     }
 #endif
 
