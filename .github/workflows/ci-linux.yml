@@ -23,9 +23,8 @@ jobs:
   linux-headless-and-daemon:
     name: Linux Core, Daemon & Headless Smoke (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    # Advisory until external forks (repoprompt-remote, swift-sdk, SwiftOpenAI, SwiftAnthropic)
-    # publish Linux/Windows tags in Package.resolved; flip to false to promote to required gate.
-    continue-on-error: true
+    # Required gate: both arches passed at job level on 989b4784b with the
+    # fork pins carrying the Linux FoundationNetworking fixes.
     container:
       image: swift:6.2.3-noble
     strategy:
