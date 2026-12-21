@@ -478,9 +478,14 @@ package enum ProcessTermination {
     }
 
     private static func processGroupExists(_ processGroupID: pid_t?) -> Bool {
-        guard let processGroupID = safeProcessGroupID(processGroupID) else { return false }
-        if killpg(processGroupID, 0) == 0 { return true }
-        return errno == EPERM
+        #if os(Windows)
+            // No process groups on Windows; safeProcessGroupID is always nil there.
+            return false
+        #else
+            guard let processGroupID = safeProcessGroupID(processGroupID) else { return false }
+            if killpg(processGroupID, 0) == 0 { return true }
+            return errno == EPERM
+        #endif
     }
 
     @discardableResult

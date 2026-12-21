@@ -45,7 +45,7 @@ package struct OracleImagePhysicalRootCapture: Equatable {
         let resolvedPhysicalRootPath: String
         #if os(Windows)
             // No portable realpath; Foundation resolves symlinks through URL.
-            resolvedPhysicalRootPath = physicalRootPath.resolvingSymlinksInPath().path
+            resolvedPhysicalRootPath = URL(fileURLWithPath: physicalRootPath).resolvingSymlinksInPath().path
         #else
             guard let resolvedPath = physicalRootPath.withCString({ realpath($0, nil) }) else {
                 throw OracleAttachmentLoadError.missingOrUnreadable(index: index)
