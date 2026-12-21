@@ -14,6 +14,12 @@
 #define SQLITE_OMIT_LOAD_EXTENSION 1
 #endif
 #include <sqlite3.h>
+// On Windows the extension header can reach this TU through the CSQLite3
+// module before the defines above are seen; drop its macro redefinitions
+// so the calls below bind to the real vendored functions.
+#undef sqlite3_bind_text
+#undef sqlite3_bind_blob
+#undef sqlite3_bind_zeroblob
 #include <limits.h>
 #include <stddef.h>
 
