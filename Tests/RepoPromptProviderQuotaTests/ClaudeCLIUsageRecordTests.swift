@@ -38,6 +38,7 @@ final class ClaudeCLIUsageRecordTests: XCTestCase {
     }
 
     func testCachePersistsAndIsolatesByProfileID() throws {
+        #if canImport(Darwin) || canImport(Glibc)
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("ClaudeCLIUsageRecordTests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempRoot) }
@@ -54,5 +55,6 @@ final class ClaudeCLIUsageRecordTests: XCTestCase {
 
         cache.clear()
         XCTAssertNil(cache.load(profileID: "profile-a"))
+        #endif
     }
 }

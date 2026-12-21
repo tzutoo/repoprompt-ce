@@ -5,7 +5,10 @@ import Foundation
 import RepoPromptPlatform
 
 /// Bounded private files for provider status-line collectors. No credential IO.
+/// The owner/permissions/no-follow guarantees are POSIX-only; on Windows the
+/// collector surface fails closed (nothing is read, written, or collected).
 package enum CLIUsagePrivateFiles {
+#if canImport(Darwin) || canImport(Glibc)
     package static func isPrivateDirectory(_ url: URL) -> Bool {
         var info = stat()
         return lstat(url.path, &info) == 0 && info.st_uid == getuid() && info.st_mode & S_IFMT == S_IFDIR && info.st_mode & 0o777 == 0o700
@@ -57,4 +60,19 @@ package enum CLIUsagePrivateFiles {
         }
         return nil
     }
+#else
+    package static func isPrivateDirectory(_ url: URL) -> Bool { false }
+
+    package static func createDirectory(_ url: URL) throws {
+        throw ProviderQuotaReadError.invalidResponse
+    }
+
+    package static func read(_ url: URL, limit: Int = 4096) -> Data? { nil }
+
+    package static func write(_ data: Data, to url: URL) throws {
+        throw ProviderQuotaReadError.invalidResponse
+    }
+
+    package static func readStatusLineInput() -> Data? { nil }
+#endif
 }
