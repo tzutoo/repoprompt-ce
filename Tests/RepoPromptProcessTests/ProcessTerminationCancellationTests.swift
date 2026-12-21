@@ -7,7 +7,7 @@ import Foundation
 @testable import RepoPromptProcess
 import XCTest
 
-#if DEBUG
+#if DEBUG && !os(Windows)
     /// Regression coverage for #481: cancelling a task that is waiting on a child must not turn the
     /// SIGTERM → SIGKILL escalation into a busy poll. Both tests count reaper sleeps through the
     /// DEBUG task-local seam; before the fix each count was in the thousands because `Task.sleep`

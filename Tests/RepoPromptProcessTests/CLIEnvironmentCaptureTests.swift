@@ -97,33 +97,35 @@ final class CLIEnvironmentCaptureTests: XCTestCase {
         await fulfillment(of: [readerReleased, pipesClosed], timeout: 2)
     }
 
-    func testPipeDrainStopsWithoutEOFWhenAnotherWriterRemainsOpen() async throws {
-        let pipe = Pipe()
-        let duplicate = dup(pipe.fileHandleForWriting.fileDescriptor)
-        guard duplicate >= 0 else {
-            XCTFail("Could not duplicate the fixture pipe writer")
-            return
-        }
-        // This duplicate has the same EOF semantics as a descriptor inherited by
-        // a shell descendant, without creating a process the test cannot reap.
-        let inheritedWriter = FileHandle(fileDescriptor: duplicate, closeOnDealloc: true)
-        defer { try? inheritedWriter.close() }
-        try pipe.fileHandleForWriting.close()
-        try inheritedWriter.write(contentsOf: Data("COMPLETE=yes\n".utf8))
-        let readSubmitted = expectation(description: "active pipe read submitted")
-        let pipeClosed = expectation(description: "active pipe closed while writer remained open")
-        let capture = ShellOutputCapture(
-            fileHandle: pipe.fileHandleForReading,
-            onReadSubmitted: { readSubmitted.fulfill() },
-            onClosed: { pipeClosed.fulfill() }
-        )
-        defer { capture.stop() }
+    #if !os(Windows)
+        func testPipeDrainStopsWithoutEOFWhenAnotherWriterRemainsOpen() async throws {
+            let pipe = Pipe()
+            let duplicate = dup(pipe.fileHandleForWriting.fileDescriptor)
+            guard duplicate >= 0 else {
+                XCTFail("Could not duplicate the fixture pipe writer")
+                return
+            }
+            // This duplicate has the same EOF semantics as a descriptor inherited by
+            // a shell descendant, without creating a process the test cannot reap.
+            let inheritedWriter = FileHandle(fileDescriptor: duplicate, closeOnDealloc: true)
+            defer { try? inheritedWriter.close() }
+            try pipe.fileHandleForWriting.close()
+            try inheritedWriter.write(contentsOf: Data("COMPLETE=yes\n".utf8))
+            let readSubmitted = expectation(description: "active pipe read submitted")
+            let pipeClosed = expectation(description: "active pipe closed while writer remained open")
+            let capture = ShellOutputCapture(
+                fileHandle: pipe.fileHandleForReading,
+                onReadSubmitted: { readSubmitted.fulfill() },
+                onClosed: { pipeClosed.fulfill() }
+            )
+            defer { capture.stop() }
 
-        await fulfillment(of: [readSubmitted], timeout: 2)
-        XCTAssertNil(capture.drainedData(deadline: .now()), "No EOF is possible while the inherited writer remains open")
-        capture.stop()
-        await fulfillment(of: [pipeClosed], timeout: 2)
-    }
+            await fulfillment(of: [readSubmitted], timeout: 2)
+            XCTAssertNil(capture.drainedData(deadline: .now()), "No EOF is possible while the inherited writer remains open")
+            capture.stop()
+            await fulfillment(of: [pipeClosed], timeout: 2)
+        }
+    #endif
 
     func testCancellationAfterChildExitDoesNotPublishCapturedOutput() async {
         let drain = DispatchSemaphore(value: 0)

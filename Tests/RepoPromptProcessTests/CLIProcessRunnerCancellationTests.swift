@@ -59,41 +59,45 @@ final class CLIProcessRunnerCancellationTests: XCTestCase {
         XCTAssertEqual(control.status, 0)
     }
 
-    func testNonStreamingRetainedOutputPipeFailsAtDeadline() async throws {
-        let pidFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer {
-            if let text = try? String(contentsOf: pidFile, encoding: .utf8), let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) { kill(pid, SIGKILL) }
-            try? FileManager.default.removeItem(at: pidFile)
-        }
-        let runner = CLIProcessRunner(
-            config: CLIProcessConfiguration(command: "/bin/sh", processPurpose: .tool, enableDebugLogging: false),
-            outputDrainTimeout: 0.2
-        )
-        do {
-            _ = try await runner.run(
-                args: ["-c", "(/bin/sleep 30) & echo $! > '\(pidFile.path)'; exit 0"],
-                stdin: nil, outputMode: .none, timeout: 2
+    #if !os(Windows)
+        func testNonStreamingRetainedOutputPipeFailsAtDeadline() async throws {
+            let pidFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer {
+                if let text = try? String(contentsOf: pidFile, encoding: .utf8), let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) { kill(pid, SIGKILL) }
+                try? FileManager.default.removeItem(at: pidFile)
+            }
+            let runner = CLIProcessRunner(
+                config: CLIProcessConfiguration(command: "/bin/sh", processPurpose: .tool, enableDebugLogging: false),
+                outputDrainTimeout: 0.2
             )
-            XCTFail("A retained output writer must not return truncated success")
-        } catch let CLIProcessRunnerError.waitFailed(message) {
-            XCTAssertTrue(message.contains("did not drain successfully before deadline"))
+            do {
+                _ = try await runner.run(
+                    args: ["-c", "(/bin/sleep 30) & echo $! > '\(pidFile.path)'; exit 0"],
+                    stdin: nil, outputMode: .none, timeout: 2
+                )
+                XCTFail("A retained output writer must not return truncated success")
+            } catch let CLIProcessRunnerError.waitFailed(message) {
+                XCTAssertTrue(message.contains("did not drain successfully before deadline"))
+            }
         }
-    }
+    #endif
 
-    func testNonStreamingBlockedInputDoesNotPreventCompletion() async throws {
-        let pidFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer {
-            if let text = try? String(contentsOf: pidFile, encoding: .utf8), let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) { kill(pid, SIGKILL) }
-            try? FileManager.default.removeItem(at: pidFile)
+    #if !os(Windows)
+        func testNonStreamingBlockedInputDoesNotPreventCompletion() async throws {
+            let pidFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer {
+                if let text = try? String(contentsOf: pidFile, encoding: .utf8), let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) { kill(pid, SIGKILL) }
+                try? FileManager.default.removeItem(at: pidFile)
+            }
+            let runner = CLIProcessRunner(config: CLIProcessConfiguration(command: "/bin/sh", processPurpose: .tool, enableDebugLogging: false))
+            let result = try await runner.run(
+                args: ["-c", "exec 3<&0; (/bin/sleep 30 <&3) >/dev/null 2>&1 & echo $! > '\(pidFile.path)'; printf done"],
+                stdin: String(repeating: "x", count: 2_000_000), outputMode: .none, timeout: 2
+            )
+            XCTAssertEqual(result.stdout, Data("done".utf8))
+            XCTAssertEqual(result.status, 0)
         }
-        let runner = CLIProcessRunner(config: CLIProcessConfiguration(command: "/bin/sh", processPurpose: .tool, enableDebugLogging: false))
-        let result = try await runner.run(
-            args: ["-c", "exec 3<&0; (/bin/sleep 30 <&3) >/dev/null 2>&1 & echo $! > '\(pidFile.path)'; printf done"],
-            stdin: String(repeating: "x", count: 2_000_000), outputMode: .none, timeout: 2
-        )
-        XCTAssertEqual(result.stdout, Data("done".utf8))
-        XCTAssertEqual(result.status, 0)
-    }
+    #endif
 
     func testNonStreamingTimeoutReapsChildAndReusesGate() async throws {
         let runner = CLIProcessRunner(config: CLIProcessConfiguration(command: "/bin/sh", processPurpose: .tool, enableDebugLogging: false))

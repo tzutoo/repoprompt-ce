@@ -122,36 +122,40 @@ final class ExecutableFileIdentityTests: XCTestCase {
         }
     }
 
-    func testCaptureForTrustedPathLaunchRejectsSymlinkEscapeIntoGroupWritableDirectory() throws {
-        let root = try makeTestDirectory(name: "ExecutableFileIdentitySymlinkEscape")
-        let trustedDirectory = root.appendingPathComponent("trusted", isDirectory: true)
-        let escapedDirectory = root.appendingPathComponent("escaped", isDirectory: true)
-        try FileManager.default.createDirectory(at: trustedDirectory, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: escapedDirectory, withIntermediateDirectories: true)
-        let escapedExecutable = escapedDirectory.appendingPathComponent("opencode")
-        try "#!/bin/sh\nexit 0\n".write(to: escapedExecutable, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: escapedExecutable.path)
-        try FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: escapedDirectory.path)
-        let canonicalEscapedDirectory = try XCTUnwrap(realpathString(escapedDirectory.path))
+    #if !os(Windows)
+        func testCaptureForTrustedPathLaunchRejectsSymlinkEscapeIntoGroupWritableDirectory() throws {
+            let root = try makeTestDirectory(name: "ExecutableFileIdentitySymlinkEscape")
+            let trustedDirectory = root.appendingPathComponent("trusted", isDirectory: true)
+            let escapedDirectory = root.appendingPathComponent("escaped", isDirectory: true)
+            try FileManager.default.createDirectory(at: trustedDirectory, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: escapedDirectory, withIntermediateDirectories: true)
+            let escapedExecutable = escapedDirectory.appendingPathComponent("opencode")
+            try "#!/bin/sh\nexit 0\n".write(to: escapedExecutable, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: escapedExecutable.path)
+            try FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: escapedDirectory.path)
+            let canonicalEscapedDirectory = try XCTUnwrap(realpathString(escapedDirectory.path))
 
-        let alias = trustedDirectory.appendingPathComponent("opencode")
-        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: escapedExecutable)
+            let alias = trustedDirectory.appendingPathComponent("opencode")
+            try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: escapedExecutable)
 
-        XCTAssertThrowsError(try ExecutableFileIdentity.captureForTrustedPathLaunch(atPath: alias.path)) { error in
-            guard case let ExecutableFileIdentityError.untrustedWritableDirectory(path, _) = error else {
-                return XCTFail("Unexpected error: \(error)")
+            XCTAssertThrowsError(try ExecutableFileIdentity.captureForTrustedPathLaunch(atPath: alias.path)) { error in
+                guard case let ExecutableFileIdentityError.untrustedWritableDirectory(path, _) = error else {
+                    return XCTFail("Unexpected error: \(error)")
+                }
+                XCTAssertEqual(path, canonicalEscapedDirectory)
             }
-            XCTAssertEqual(path, canonicalEscapedDirectory)
         }
-    }
+    #endif
 
-    func testDirectoryHasNoExtendedACLAcceptsCleanDirectory() throws {
-        let directory = try makeTestDirectory(name: "ExecutableFileIdentityCleanACL")
-        try FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: directory.path)
+    #if !os(Windows)
+        func testDirectoryHasNoExtendedACLAcceptsCleanDirectory() throws {
+            let directory = try makeTestDirectory(name: "ExecutableFileIdentityCleanACL")
+            try FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: directory.path)
 
-        XCTAssertTrue(ExecutableFileIdentity.directoryHasNoExtendedACL(atPath: directory.path))
-        XCTAssertEqual(try posixPermissions(of: directory), 0o775)
-    }
+            XCTAssertTrue(ExecutableFileIdentity.directoryHasNoExtendedACL(atPath: directory.path))
+            XCTAssertEqual(try posixPermissions(of: directory), 0o775)
+        }
+    #endif
 
     #if canImport(Darwin) // chmod +a extended ACLs are macOS-only
         func testDirectoryHasNoExtendedACLRejectsExtendedEntriesWhilePreservingPOSIXMode() throws {
@@ -188,35 +192,37 @@ final class ExecutableFileIdentityTests: XCTestCase {
         XCTAssertFalse(ExecutableFileIdentity.directoryHasNoExtendedACL(atPath: symlink.path))
     }
 
-    private func realpathString(_ path: String) -> String? {
-        path.withCString { cPath in
-            guard let resolved = realpath(cPath, nil) else { return nil }
-            defer { free(resolved) }
-            return String(cString: resolved)
+    #if !os(Windows)
+        private func realpathString(_ path: String) -> String? {
+            path.withCString { cPath in
+                guard let resolved = realpath(cPath, nil) else { return nil }
+                defer { free(resolved) }
+                return String(cString: resolved)
+            }
         }
-    }
 
-    private func addExtendedACL(_ entry: String, to directory: URL) throws {
-        let process = Process()
-        let standardError = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/bin/chmod")
-        process.arguments = ["+a", entry, directory.path]
-        process.standardError = standardError
-        try process.run()
-        process.waitUntilExit()
+        private func addExtendedACL(_ entry: String, to directory: URL) throws {
+            let process = Process()
+            let standardError = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/bin/chmod")
+            process.arguments = ["+a", entry, directory.path]
+            process.standardError = standardError
+            try process.run()
+            process.waitUntilExit()
 
-        guard process.terminationStatus == 0 else {
-            let error = standardError.fileHandleForReading.readDataToEndOfFile()
-            throw NSError(
-                domain: "ExecutableFileIdentityTests.chmod",
-                code: Int(process.terminationStatus),
-                userInfo: [NSLocalizedDescriptionKey: String(decoding: error, as: UTF8.self)]
-            )
+            guard process.terminationStatus == 0 else {
+                let error = standardError.fileHandleForReading.readDataToEndOfFile()
+                throw NSError(
+                    domain: "ExecutableFileIdentityTests.chmod",
+                    code: Int(process.terminationStatus),
+                    userInfo: [NSLocalizedDescriptionKey: String(decoding: error, as: UTF8.self)]
+                )
+            }
         }
-    }
 
-    private func posixPermissions(of url: URL) throws -> Int {
-        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        return try XCTUnwrap(attributes[.posixPermissions] as? NSNumber).intValue & 0o777
-    }
+        private func posixPermissions(of url: URL) throws -> Int {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            return try XCTUnwrap(attributes[.posixPermissions] as? NSNumber).intValue & 0o777
+        }
+    #endif
 }
