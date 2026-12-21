@@ -41,6 +41,22 @@ int rpce_waitid_probe_exited(int64_t pid, int *out_errno);
 // Returns 0 on success, or an OS/POSIX error code on failure.
 int rpce_process_executable_path(int64_t pid, char *out_path, size_t capacity);
 
+// Windows process primitives backing the Swift process layer's os(Windows)
+// branches. POSIX builds stub these with ENOTSUP. Handle ownership for
+// spawned children lives in a C-side pid->HANDLE registry: wait consumes
+// (and closes) the handle, terminate/probe do not.
+int rpce_windows_spawn(const char *command, char *const *arguments, char *const *env_pairs,
+                       const char *cwd, int merge_stderr,
+                       int32_t *out_pid, int *out_stdin_fd, int *out_stdout_fd, int *out_stderr_fd);
+// Returns 1 when the child exited (exit code consumed), 0 while still
+// running, -1 on error (errno set; ESRCH when the PID is unknown).
+int rpce_windows_process_wait(int64_t pid, int32_t timeout_ms, int32_t *out_exit_code);
+// Returns 0 when termination was requested, -1 on error (errno set).
+int rpce_windows_process_terminate(int64_t pid);
+// Non-consuming exit probe: 1 exited, 0 running, -1 error (errno set;
+// ECHILD when the PID is unknown, mirroring waitid ownership loss).
+int rpce_windows_process_probe_exited(int64_t pid);
+
 #ifdef __cplusplus
 }
 #endif

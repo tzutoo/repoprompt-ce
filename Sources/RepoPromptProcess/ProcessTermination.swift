@@ -2,6 +2,8 @@
     import Darwin
 #elseif canImport(Glibc)
     import Glibc
+#elseif canImport(ucrt)
+    import ucrt
 #endif
 import Dispatch
 import Foundation
@@ -10,6 +12,13 @@ import RepoPromptPlatform
     import os
 #endif
 import RepoPromptC
+
+#if os(Windows)
+    /// MSVC's CRT has no SIGKILL. The value only flows through the
+    /// termination escalation state machine, where Windows maps every
+    /// signal to TerminateProcess.
+    let SIGKILL: Int32 = 9
+#endif
 
 /// Detailed child termination outcome preserving the exited-vs-signaled
 /// distinction that the normalized `Int32` APIs collapse into `128 + signal`.
@@ -74,13 +83,6 @@ private final class ChildStatusReaperRegistry: @unchecked Sendable {
     private enum ReapMode {
         case nonblockingProbe
         case exitNotification
-
-        var waitOptions: Int32 {
-            switch self {
-            case .nonblockingProbe: WNOHANG
-            case .exitNotification: 0
-            }
-        }
     }
 
     private final class Entry {
@@ -232,40 +234,37 @@ private final class ChildStatusReaperRegistry: @unchecked Sendable {
         }
 
         entry.beforeReap()
-        var status: Int32 = 0
-        while true {
-            let result = waitpid(pid, &status, mode.waitOptions)
-            if result == pid {
+        let outcome = switch mode {
+        case .nonblockingProbe:
+            ProcessTermination.platformWaitNoHang(pid: pid)
+        case .exitNotification:
+            ProcessTermination.platformWaitBlocking(pid: pid)
+        }
+        switch outcome {
+        case let .exited(status):
+            complete(
+                pid: pid,
+                token: token,
+                result: .success(ProcessTermination.decodeWaitStatus(status))
+            )
+        case .stillRunning:
+            switch mode {
+            case .nonblockingProbe:
+                return
+            case .exitNotification:
                 complete(
                     pid: pid,
                     token: token,
-                    result: .success(ProcessTermination.decodeWaitStatus(status))
+                    result: .failure(.waitFailed("waitpid returned no status after process exit notification"))
                 )
-                return
             }
-            if result == 0 {
-                switch mode {
-                case .nonblockingProbe:
-                    return
-                case .exitNotification:
-                    complete(
-                        pid: pid,
-                        token: token,
-                        result: .failure(.waitFailed("waitpid returned no status after process exit notification"))
-                    )
-                    return
-                }
-            }
-            if result == -1, errno == EINTR {
-                continue
-            }
-            if result == -1, errno == ECHILD {
+        case let .failed(err):
+            if err == ECHILD {
                 complete(pid: pid, token: token, result: .failure(.childOwnershipLost(pid: pid)))
-                return
+            } else {
+                let message = String(cString: strerror(err))
+                complete(pid: pid, token: token, result: .failure(.waitFailed(message)))
             }
-            let message = String(cString: strerror(errno))
-            complete(pid: pid, token: token, result: .failure(.waitFailed(message)))
-            return
         }
     }
 
@@ -385,38 +384,88 @@ package enum ProcessTermination {
         )
     }
 
-    @inline(__always)
-    private static func waitStatusExited(_ status: Int32) -> Bool {
-        (status & 0x7F) == 0
+    enum PlatformWaitOutcome {
+        case exited(status: Int32)
+        case stillRunning
+        case failed(errno: Int32)
     }
 
-    @inline(__always)
-    private static func waitStatusExitCode(_ status: Int32) -> Int32 {
-        (status >> 8) & 0xFF
+    static func platformWaitNoHang(pid: pid_t) -> PlatformWaitOutcome {
+        platformWait(pid: pid, blocking: false)
     }
 
-    @inline(__always)
-    private static func waitStatusSignaled(_ status: Int32) -> Bool {
-        let signal = status & 0x7F
-        return signal != 0 && signal != 0x7F
+    static func platformWaitBlocking(pid: pid_t) -> PlatformWaitOutcome {
+        platformWait(pid: pid, blocking: true)
     }
 
-    @inline(__always)
-    private static func waitStatusSignal(_ status: Int32) -> Int32 {
-        status & 0x7F
+    private static func platformWait(pid: pid_t, blocking: Bool) -> PlatformWaitOutcome {
+        #if os(Windows)
+            var exitCode: Int32 = 0
+            let result = rpce_windows_process_wait(Int64(pid), blocking ? -1 : 0, &exitCode)
+            switch result {
+            case 1:
+                return .exited(status: exitCode)
+            case 0:
+                return .stillRunning
+            default:
+                return .failed(errno: errno)
+            }
+        #else
+            var status: Int32 = 0
+            while true {
+                let result = waitpid(pid, &status, blocking ? 0 : WNOHANG)
+                if result == pid { return .exited(status: status) }
+                if result == 0 { return .stillRunning }
+                if errno == EINTR { continue }
+                return .failed(errno: errno)
+            }
+        #endif
     }
+
+    #if !os(Windows)
+        @inline(__always)
+        private static func waitStatusExited(_ status: Int32) -> Bool {
+            (status & 0x7F) == 0
+        }
+
+        @inline(__always)
+        private static func waitStatusExitCode(_ status: Int32) -> Int32 {
+            (status >> 8) & 0xFF
+        }
+
+        @inline(__always)
+        private static func waitStatusSignaled(_ status: Int32) -> Bool {
+            let signal = status & 0x7F
+            return signal != 0 && signal != 0x7F
+        }
+
+        @inline(__always)
+        private static func waitStatusSignal(_ status: Int32) -> Int32 {
+            status & 0x7F
+        }
+    #endif
 
     /// Decodes a raw `waitpid` status into a detailed exit status. Statuses that
     /// are neither a normal exit nor an uncaught signal (for example a stopped
     /// child) fall back to `.exited(code: rawStatus)`, matching the historical
-    /// normalized fallback of returning the raw status unchanged.
+    /// normalized fallback of returning the raw status unchanged. On Windows
+    /// the platform wait leaves synthesize the raw exit code as the status.
     static func decodeWaitStatus(_ rawStatus: Int32) -> ProcessExitStatus {
-        if waitStatusExited(rawStatus) { return .exited(code: waitStatusExitCode(rawStatus)) }
-        if waitStatusSignaled(rawStatus) { return .uncaughtSignal(signal: waitStatusSignal(rawStatus)) }
-        return .exited(code: rawStatus)
+        #if os(Windows)
+            return .exited(code: rawStatus)
+        #else
+            if waitStatusExited(rawStatus) { return .exited(code: waitStatusExitCode(rawStatus)) }
+            if waitStatusSignaled(rawStatus) { return .uncaughtSignal(signal: waitStatusSignal(rawStatus)) }
+            return .exited(code: rawStatus)
+        #endif
     }
 
     private static func safeProcessGroupID(_ processGroupID: pid_t?) -> pid_t? {
+        #if os(Windows)
+            // Windows has no process groups in this layer; signaling always
+            // targets the root PID directly.
+            return nil
+        #else
         guard let processGroupID, processGroupID > 0 else { return nil }
         // Never signal our own group; provider cleanup must not be able to take down
         // RepoPrompt or the test runner if metadata is wrong or a PID/PGID was reused.
@@ -425,6 +474,7 @@ package enum ProcessTermination {
         // short and only pass PGIDs returned from ProcessLauncher.spawn.
         guard processGroupID != getpgrp() else { return nil }
         return processGroupID
+        #endif
     }
 
     private static func processGroupExists(_ processGroupID: pid_t?) -> Bool {
@@ -439,13 +489,17 @@ package enum ProcessTermination {
         signal: Int32,
         logger: (String) -> Void = { _ in }
     ) -> Bool {
-        guard let processGroupID = safeProcessGroupID(processGroupID) else { return false }
-        if killpg(processGroupID, signal) == 0 { return true }
-        if errno != ESRCH {
-            let message = String(cString: strerror(errno))
-            logger("killpg(\(processGroupID), \(signal)) failed: \(message)")
-        }
-        return false
+        #if os(Windows)
+            return false
+        #else
+            guard let processGroupID = safeProcessGroupID(processGroupID) else { return false }
+            if killpg(processGroupID, signal) == 0 { return true }
+            if errno != ESRCH {
+                let message = String(cString: strerror(errno))
+                logger("killpg(\(processGroupID), \(signal)) failed: \(message)")
+            }
+            return false
+        #endif
     }
 
     @discardableResult
@@ -455,19 +509,29 @@ package enum ProcessTermination {
         signal: Int32,
         logger: (String) -> Void = { _ in }
     ) -> Bool {
-        if let processGroupID = safeProcessGroupID(processGroupID) {
-            if killpg(processGroupID, signal) == 0 { return true }
+        #if os(Windows)
+            // No graceful signal exists; every escalation step terminates.
+            if rpce_windows_process_terminate(Int64(pid)) == 0 { return true }
             if errno != ESRCH {
                 let message = String(cString: strerror(errno))
-                logger("killpg(\(processGroupID), \(signal)) failed: \(message); falling back to pid \(pid)")
+                logger("terminate(\(pid)) failed: \(message)")
             }
-        }
-        if kill(pid, signal) == 0 { return true }
-        if errno != ESRCH {
-            let message = String(cString: strerror(errno))
-            logger("kill(\(pid), \(signal)) failed: \(message)")
-        }
-        return false
+            return false
+        #else
+            if let processGroupID = safeProcessGroupID(processGroupID) {
+                if killpg(processGroupID, signal) == 0 { return true }
+                if errno != ESRCH {
+                    let message = String(cString: strerror(errno))
+                    logger("killpg(\(processGroupID), \(signal)) failed: \(message); falling back to pid \(pid)")
+                }
+            }
+            if kill(pid, signal) == 0 { return true }
+            if errno != ESRCH {
+                let message = String(cString: strerror(errno))
+                logger("kill(\(pid), \(signal)) failed: \(message)")
+            }
+            return false
+        #endif
     }
 
     private static func waitForExitUntil(
@@ -482,17 +546,20 @@ package enum ProcessTermination {
     ) async -> Bool {
         while ProcessInfo.processInfo.systemUptime < deadline {
             if !rootExited {
-                let r = waitpid(pid, &status, WNOHANG)
-                if r == pid {
+                switch platformWaitNoHang(pid: pid) {
+                case let .exited(newStatus):
+                    status = newStatus
                     rootExited = true
-                } else if r == -1, errno == EINTR {
-                    continue
-                } else if r == -1, errno == ECHILD {
-                    rootExited = true
-                } else if r == -1 {
-                    let message = String(cString: strerror(errno))
-                    logger("waitpid failed while reaping process \(pid): \(message)")
-                    return false
+                case .stillRunning:
+                    break
+                case let .failed(err):
+                    if err == ECHILD {
+                        rootExited = true
+                    } else {
+                        let message = String(cString: strerror(err))
+                        logger("waitpid failed while reaping process \(pid): \(message)")
+                        return false
+                    }
                 }
             }
             if rootExited {
@@ -811,9 +878,11 @@ package enum ProcessTermination {
                     return (exitStatus, false)
                 }
 
-                let r = waitpid(pid, &status, WNOHANG)
-                if r == pid { return (decodeWaitStatus(status), false) }
-                if r == 0 {
+                switch platformWaitNoHang(pid: pid) {
+                case let .exited(newStatus):
+                    status = newStatus
+                    return (decodeWaitStatus(status), false)
+                case .stillRunning:
                     if ProcessInfo.processInfo.systemUptime >= deadline {
                         let cleanupPolicy = timeoutCleanupPolicy ?? currentTimeoutCleanupPolicy()
                         logger("Process timed out after \(timeout) seconds; sending SIGTERM")
@@ -829,14 +898,11 @@ package enum ProcessTermination {
                     }
                     try? await Task.sleep(nanoseconds: currentPollNs())
                     continue
-                }
-                if r == -1, errno == EINTR { continue }
-                if r == -1, errno == ECHILD {
-                    throw ProcessTerminationError.childOwnershipLost(pid: pid)
-                }
-                if r == -1 {
-                    let message = String(cString: strerror(errno))
-                    throw ProcessTerminationError.waitFailed(message)
+                case let .failed(err):
+                    if err == ECHILD {
+                        throw ProcessTerminationError.childOwnershipLost(pid: pid)
+                    }
+                    throw ProcessTerminationError.waitFailed(String(cString: strerror(err)))
                 }
             }
         }
@@ -856,19 +922,18 @@ package enum ProcessTermination {
                 return (exitStatus, false)
             }
 
-            let r = waitpid(pid, &status, WNOHANG)
-            if r == pid { return (decodeWaitStatus(status), false) }
-            if r == 0 {
+            switch platformWaitNoHang(pid: pid) {
+            case let .exited(newStatus):
+                status = newStatus
+                return (decodeWaitStatus(status), false)
+            case .stillRunning:
                 try? await Task.sleep(nanoseconds: currentPollNs())
                 continue
-            }
-            if r == -1, errno == EINTR { continue }
-            if r == -1, errno == ECHILD {
-                throw ProcessTerminationError.childOwnershipLost(pid: pid)
-            }
-            if r == -1 {
-                let message = String(cString: strerror(errno))
-                throw ProcessTerminationError.waitFailed(message)
+            case let .failed(err):
+                if err == ECHILD {
+                    throw ProcessTerminationError.childOwnershipLost(pid: pid)
+                }
+                throw ProcessTerminationError.waitFailed(String(cString: strerror(err)))
             }
         }
     }

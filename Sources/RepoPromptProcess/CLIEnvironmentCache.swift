@@ -301,7 +301,11 @@ package actor CLIEnvironmentCache {
                 }
                 if needsKill, process.isRunning {
                     log("Login shell did not exit after SIGTERM; sending SIGKILL", enabled: enableLogging)
-                    kill(pid, SIGKILL)
+                    _ = ProcessTermination.signalProcessGroupOrPID(
+                        pid: pid_t(pid),
+                        processGroupID: nil,
+                        signal: SIGKILL
+                    )
                 }
                 finishWait(outcome)
             }
@@ -609,8 +613,12 @@ package actor CLIEnvironmentCache {
     }
 
     private static func userLoginShell() -> String? {
-        guard let passwdPointer = getpwuid(getuid()), let shellPointer = passwdPointer.pointee.pw_shell else { return nil }
-        return String(cString: shellPointer)
+        #if os(Windows)
+            return nil
+        #else
+            guard let passwdPointer = getpwuid(getuid()), let shellPointer = passwdPointer.pointee.pw_shell else { return nil }
+            return String(cString: shellPointer)
+        #endif
     }
 }
 
@@ -630,10 +638,17 @@ final class ShellOutputCapture: @unchecked Sendable {
         onReadSubmitted: (@Sendable () -> Void)? = nil,
         onClosed: (@Sendable () -> Void)? = nil
     ) {
-        channel = DispatchIO(type: .stream, fileDescriptor: fileHandle.fileDescriptor, queue: queue) { _ in
-            try? fileHandle.close()
-            onClosed?()
-        }
+        #if os(Windows)
+            channel = DispatchIO(type: .stream, fileDescriptor: Int(fileHandle.fileDescriptor), queue: queue) { _ in
+                try? fileHandle.close()
+                onClosed?()
+            }
+        #else
+            channel = DispatchIO(type: .stream, fileDescriptor: fileHandle.fileDescriptor, queue: queue) { _ in
+                try? fileHandle.close()
+                onClosed?()
+            }
+        #endif
         completion.enter()
         queue.async { [self] in
             beforeRead?()

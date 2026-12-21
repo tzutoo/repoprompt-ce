@@ -26,6 +26,9 @@ jobs:
     # Advisory until external forks (repoprompt-remote, swift-sdk, SwiftOpenAI, SwiftAnthropic)
     # publish Linux/Windows tags in Package.resolved; flip to false to promote to required gate.
     continue-on-error: true
+    # Cap worst-case burn: a slow-failing full-graph build on the 4-core
+    # runner approaches two hours before llbuild gives up.
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
       - name: Stub macOS-only Iroh binary artifact

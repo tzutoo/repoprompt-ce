@@ -13,6 +13,8 @@
 #include <windows.h>
 #include <fcntl.h>
 #include <io.h>
+#include <stdlib.h>
+#include <wchar.h>
 
 int rpce_set_stdio_binary_mode(void) {
     if (_setmode(_fileno(stdin), _O_BINARY) == -1) return errno;
@@ -53,10 +55,407 @@ int rpce_host_open_handle_count(uint32_t *out_count) {
     return 0;
 }
 
-int rpce_waitid_probe_exited(int64_t pid, int *out_errno) {
-    (void)pid;
-    if (out_errno) *out_errno = ENOTSUP;
+/* ---- Windows child-process registry + spawn/wait/terminate ---- */
+
+typedef struct {
+    int64_t pid;
+    HANDLE handle;
+} rpce_child_slot_t;
+
+#define RPCE_CHILD_SLOTS 256
+static rpce_child_slot_t rpce_children[RPCE_CHILD_SLOTS];
+static CRITICAL_SECTION rpce_children_lock;
+
+static BOOL CALLBACK rpce_init_children_lock(PINIT_ONCE once, PVOID parameter, PVOID *context) {
+    (void)once;
+    (void)parameter;
+    (void)context;
+    InitializeCriticalSection(&rpce_children_lock);
+    return TRUE;
+}
+
+static void rpce_ensure_children_lock(void) {
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    InitOnceExecuteOnce(&once, rpce_init_children_lock, NULL, NULL);
+}
+
+/* Caller holds rpce_children_lock. */
+static HANDLE rpce_find_child_locked(int64_t pid) {
+    for (int i = 0; i < RPCE_CHILD_SLOTS; i++) {
+        if (rpce_children[i].pid == pid) return rpce_children[i].handle;
+    }
+    return NULL;
+}
+
+static int rpce_register_child(int64_t pid, HANDLE handle) {
+    rpce_ensure_children_lock();
+    EnterCriticalSection(&rpce_children_lock);
+    int free_index = -1;
+    for (int i = 0; i < RPCE_CHILD_SLOTS; i++) {
+        if (rpce_children[i].pid == pid) {
+            HANDLE stale = rpce_children[i].handle;
+            rpce_children[i].handle = handle;
+            LeaveCriticalSection(&rpce_children_lock);
+            if (stale) CloseHandle(stale);
+            return 0;
+        }
+        if (rpce_children[i].pid == 0 && free_index < 0) free_index = i;
+    }
+    if (free_index >= 0) {
+        rpce_children[free_index].pid = pid;
+        rpce_children[free_index].handle = handle;
+        LeaveCriticalSection(&rpce_children_lock);
+        return 0;
+    }
+    LeaveCriticalSection(&rpce_children_lock);
     return -1;
+}
+
+/* Removes and closes the registered handle for pid, if any. */
+static void rpce_unregister_child(int64_t pid) {
+    rpce_ensure_children_lock();
+    EnterCriticalSection(&rpce_children_lock);
+    for (int i = 0; i < RPCE_CHILD_SLOTS; i++) {
+        if (rpce_children[i].pid == pid) {
+            HANDLE handle = rpce_children[i].handle;
+            rpce_children[i].pid = 0;
+            rpce_children[i].handle = NULL;
+            LeaveCriticalSection(&rpce_children_lock);
+            if (handle) CloseHandle(handle);
+            return;
+        }
+    }
+    LeaveCriticalSection(&rpce_children_lock);
+}
+
+static HANDLE rpce_lookup_child(int64_t pid) {
+    rpce_ensure_children_lock();
+    EnterCriticalSection(&rpce_children_lock);
+    HANDLE handle = rpce_find_child_locked(pid);
+    LeaveCriticalSection(&rpce_children_lock);
+    return handle;
+}
+
+static int rpce_map_last_error(void) {
+    int mapped = _dosmaperr((unsigned long)GetLastError());
+    return mapped ? mapped : EIO;
+}
+
+int rpce_windows_process_probe_exited(int64_t pid) {
+    if (pid <= 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    HANDLE handle = rpce_lookup_child(pid);
+    BOOL opened = FALSE;
+    if (!handle) {
+        handle = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+        if (!handle) {
+            errno = ECHILD;
+            return -1;
+        }
+        opened = TRUE;
+    }
+    DWORD waited = WaitForSingleObject(handle, 0);
+    if (opened) CloseHandle(handle);
+    if (waited == WAIT_OBJECT_0) return 1;
+    if (waited == WAIT_TIMEOUT) return 0;
+    errno = ECHILD;
+    return -1;
+}
+
+int rpce_waitid_probe_exited(int64_t pid, int *out_errno) {
+    if (out_errno) *out_errno = 0;
+    int result = rpce_windows_process_probe_exited(pid);
+    if (result < 0 && out_errno) *out_errno = errno;
+    return result;
+}
+
+int rpce_windows_process_wait(int64_t pid, int32_t timeout_ms, int32_t *out_exit_code) {
+    if (pid <= 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    HANDLE handle = rpce_lookup_child(pid);
+    BOOL registered = handle != NULL;
+    BOOL opened = FALSE;
+    if (!handle) {
+        handle = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+        if (!handle) {
+            errno = ESRCH;
+            return -1;
+        }
+        opened = TRUE;
+    }
+    DWORD waited = WaitForSingleObject(handle, timeout_ms < 0 ? INFINITE : (DWORD)timeout_ms);
+    if (waited == WAIT_TIMEOUT) {
+        if (opened) CloseHandle(handle);
+        return 0;
+    }
+    if (waited != WAIT_OBJECT_0) {
+        int mapped = rpce_map_last_error();
+        if (opened) CloseHandle(handle);
+        errno = mapped;
+        return -1;
+    }
+    DWORD exit_code = STILL_ACTIVE;
+    if (!GetExitCodeProcess(handle, &exit_code)) {
+        int mapped = rpce_map_last_error();
+        if (opened) CloseHandle(handle);
+        errno = mapped;
+        return -1;
+    }
+    if (registered) {
+        rpce_unregister_child(pid);
+    } else if (opened) {
+        CloseHandle(handle);
+    }
+    if (out_exit_code) *out_exit_code = (int32_t)exit_code;
+    return 1;
+}
+
+int rpce_windows_process_terminate(int64_t pid) {
+    if (pid <= 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    HANDLE handle = rpce_lookup_child(pid);
+    BOOL opened = FALSE;
+    if (!handle) {
+        handle = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, (DWORD)pid);
+        if (!handle) {
+            errno = GetLastError() == ERROR_INVALID_PARAMETER ? ESRCH : EPERM;
+            return -1;
+        }
+        opened = TRUE;
+    }
+    BOOL ok = TerminateProcess(handle, 1);
+    DWORD last_error = ok ? 0 : GetLastError();
+    if (opened) CloseHandle(handle);
+    if (!ok) {
+        errno = last_error == ERROR_INVALID_PARAMETER ? ESRCH : rpce_map_last_error();
+        return -1;
+    }
+    return 0;
+}
+
+typedef struct {
+    wchar_t *buffer;
+    size_t length;
+    size_t capacity;
+} rpce_wstr_t;
+
+static int rpce_wstr_reserve(rpce_wstr_t *text, size_t extra) {
+    size_t needed = text->length + extra + 1;
+    if (needed <= text->capacity) return 0;
+    size_t capacity = text->capacity ? text->capacity : 64;
+    while (capacity < needed) capacity *= 2;
+    wchar_t *grown = (wchar_t *)realloc(text->buffer, capacity * sizeof(wchar_t));
+    if (!grown) return -1;
+    text->buffer = grown;
+    text->capacity = capacity;
+    return 0;
+}
+
+static int rpce_wstr_append(rpce_wstr_t *text, const wchar_t *piece) {
+    size_t count = wcslen(piece);
+    if (rpce_wstr_reserve(text, count) != 0) return -1;
+    memcpy(text->buffer + text->length, piece, count * sizeof(wchar_t));
+    text->length += count;
+    text->buffer[text->length] = L'\0';
+    return 0;
+}
+
+static int rpce_wstr_append_char(rpce_wstr_t *text, wchar_t ch) {
+    if (rpce_wstr_reserve(text, 1) != 0) return -1;
+    text->buffer[text->length++] = ch;
+    text->buffer[text->length] = L'\0';
+    return 0;
+}
+
+/* Standard MSVC command-line quoting for one argument. */
+static int rpce_wstr_append_quoted(rpce_wstr_t *text, const wchar_t *arg) {
+    int needs_quotes = arg[0] == L'\0';
+    for (const wchar_t *p = arg; *p && !needs_quotes; p++) {
+        if (*p == L' ' || *p == L'\t' || *p == L'"') needs_quotes = 1;
+    }
+    if (!needs_quotes) return rpce_wstr_append(text, arg);
+    if (rpce_wstr_append_char(text, L'"') != 0) return -1;
+    size_t backslashes = 0;
+    for (const wchar_t *p = arg;; p++) {
+        if (*p == L'\\') {
+            backslashes++;
+            continue;
+        }
+        size_t emit = (*p == L'"') ? backslashes * 2 + 1 : backslashes;
+        for (size_t i = 0; i < emit; i++) {
+            if (rpce_wstr_append_char(text, L'\\') != 0) return -1;
+        }
+        backslashes = 0;
+        if (*p == L'\0') break;
+        if (rpce_wstr_append_char(text, *p) != 0) return -1;
+    }
+    return rpce_wstr_append_char(text, L'"');
+}
+
+static wchar_t *rpce_utf8_to_wide(const char *text) {
+    if (!text) return NULL;
+    int length = MultiByteToWideChar(CP_UTF8, 0, text, -1, NULL, 0);
+    if (length <= 0) return NULL;
+    wchar_t *wide = (wchar_t *)malloc((size_t)length * sizeof(wchar_t));
+    if (!wide) return NULL;
+    if (MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, length) != length) {
+        free(wide);
+        return NULL;
+    }
+    return wide;
+}
+
+int rpce_windows_spawn(const char *command, char *const *arguments, char *const *env_pairs,
+                       const char *cwd, int merge_stderr,
+                       int32_t *out_pid, int *out_stdin_fd, int *out_stdout_fd, int *out_stderr_fd) {
+    if (!command || !out_pid || !out_stdin_fd || !out_stdout_fd || !out_stderr_fd) {
+        errno = EINVAL;
+        return -1;
+    }
+    HANDLE stdin_read = NULL, stdin_write = NULL;
+    HANDLE stdout_read = NULL, stdout_write = NULL;
+    HANDLE stderr_read = NULL, stderr_write = NULL;
+    rpce_wstr_t command_line = {0};
+    rpce_wstr_t environment = {0};
+    wchar_t *wide_command = NULL;
+    wchar_t *wide_cwd = NULL;
+    PROCESS_INFORMATION process_info;
+    ZeroMemory(&process_info, sizeof(process_info));
+
+    SECURITY_ATTRIBUTES inheritable = {sizeof(SECURITY_ATTRIBUTES), NULL, TRUE};
+    int failed = 0;
+    if (!CreatePipe(&stdin_read, &stdin_write, &inheritable)) failed = 1;
+    if (!failed && !CreatePipe(&stdout_read, &stdout_write, &inheritable)) failed = 1;
+    if (!failed && !merge_stderr && !CreatePipe(&stderr_read, &stderr_write, &inheritable)) failed = 1;
+
+    if (!failed) {
+        SetHandleInformation(stdin_write, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(stdout_read, HANDLE_FLAG_INHERIT, 0);
+        if (stderr_read) SetHandleInformation(stderr_read, HANDLE_FLAG_INHERIT, 0);
+        if (merge_stderr) stderr_write = stdout_write;
+    }
+
+    if (!failed) {
+        wide_command = rpce_utf8_to_wide(command);
+        if (!wide_command) failed = 1;
+    }
+    if (!failed && rpce_wstr_append_quoted(&command_line, wide_command) != 0) failed = 1;
+    for (char *const *arg = arguments; !failed && arg && *arg; arg++) {
+        wchar_t *wide_arg = rpce_utf8_to_wide(*arg);
+        if (!wide_arg) {
+            failed = 1;
+            break;
+        }
+        if (rpce_wstr_append_char(&command_line, L' ') != 0 ||
+            rpce_wstr_append_quoted(&command_line, wide_arg) != 0) {
+            failed = 1;
+        }
+        free(wide_arg);
+    }
+
+    if (!failed) {
+        for (char *const *pair = env_pairs; pair && *pair; pair++) {
+            wchar_t *wide_pair = rpce_utf8_to_wide(*pair);
+            if (!wide_pair) {
+                failed = 1;
+                break;
+            }
+            if (rpce_wstr_append(&environment, wide_pair) != 0 ||
+                rpce_wstr_append_char(&environment, L'\0') != 0) {
+                failed = 1;
+            }
+            free(wide_pair);
+            if (failed) break;
+        }
+        if (!failed && rpce_wstr_append_char(&environment, L'\0') != 0) failed = 1;
+    }
+
+    if (!failed && cwd) {
+        wide_cwd = rpce_utf8_to_wide(cwd);
+        if (!wide_cwd) failed = 1;
+    }
+
+    BOOL created = FALSE;
+    DWORD create_error = 0;
+    if (!failed) {
+        STARTUPINFOW startup;
+        ZeroMemory(&startup, sizeof(startup));
+        startup.cb = sizeof(startup);
+        startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdInput = stdin_read;
+        startup.hStdOutput = stdout_write;
+        startup.hStdError = stderr_write;
+        created = CreateProcessW(NULL, command_line.buffer, NULL, NULL, TRUE,
+                                 CREATE_UNICODE_ENVIRONMENT, environment.buffer,
+                                 wide_cwd, &startup, &process_info);
+        if (!created) create_error = GetLastError();
+    }
+
+    /* Child ends are owned by the child now; parent ends transfer to CRT fds below. */
+    if (stdin_read) CloseHandle(stdin_read);
+    if (stdout_write) CloseHandle(stdout_write);
+    if (stderr_write && stderr_write != stdout_write) CloseHandle(stderr_write);
+
+    int result = -1;
+    if (!failed && created) {
+        DWORD pid = GetProcessId(process_info.hProcess);
+        if (process_info.hThread) CloseHandle(process_info.hThread);
+        if (pid != 0 && rpce_register_child((int64_t)pid, process_info.hProcess) == 0) {
+            int stdin_fd = _open_osfhandle((intptr_t)stdin_write, _O_BINARY);
+            int stdout_fd = _open_osfhandle((intptr_t)stdout_read, _O_BINARY);
+            int stderr_fd = merge_stderr ? _dup(stdout_fd) : _open_osfhandle((intptr_t)stderr_read, _O_BINARY);
+            if (stdin_fd >= 0 && stdout_fd >= 0 && stderr_fd >= 0) {
+                *out_pid = (int32_t)pid;
+                *out_stdin_fd = stdin_fd;
+                *out_stdout_fd = stdout_fd;
+                *out_stderr_fd = stderr_fd;
+                result = 0;
+            } else {
+                if (stdin_fd >= 0) _close(stdin_fd);
+                if (stdout_fd >= 0) _close(stdout_fd);
+                if (stderr_fd >= 0) _close(stderr_fd);
+                TerminateProcess(process_info.hProcess, 1);
+                rpce_windows_process_wait((int64_t)pid, 5000, NULL);
+                errno = EBADF;
+            }
+        } else {
+            TerminateProcess(process_info.hProcess, 1);
+            WaitForSingleObject(process_info.hProcess, 5000);
+            CloseHandle(process_info.hProcess);
+            if (stdin_write) CloseHandle(stdin_write);
+            if (stdout_read) CloseHandle(stdout_read);
+            if (!merge_stderr && stderr_read) CloseHandle(stderr_read);
+            errno = ENOMEM;
+        }
+    }
+
+    if (result != 0) {
+        if (failed) {
+            /* Child ends were already closed above; only parent ends remain. */
+            if (stdin_write) CloseHandle(stdin_write);
+            if (stdout_read) CloseHandle(stdout_read);
+            if (!merge_stderr && stderr_read) CloseHandle(stderr_read);
+            errno = rpce_map_last_error();
+        } else if (!created) {
+            if (stdin_write) CloseHandle(stdin_write);
+            if (stdout_read) CloseHandle(stdout_read);
+            if (!merge_stderr && stderr_read) CloseHandle(stderr_read);
+            SetLastError(create_error);
+            errno = rpce_map_last_error();
+        }
+    }
+
+    free(command_line.buffer);
+    free(environment.buffer);
+    free(wide_command);
+    free(wide_cwd);
+    return result;
 }
 
 int rpce_process_executable_path(int64_t pid, char *out_path, size_t capacity) {
@@ -265,5 +664,41 @@ int rpce_process_executable_path(int64_t pid, char *out_path, size_t capacity) {
     (void)capacity;
     return ENOTSUP;
 #endif
+}
+
+int rpce_windows_spawn(const char *command, char *const *arguments, char *const *env_pairs,
+                       const char *cwd, int merge_stderr,
+                       int32_t *out_pid, int *out_stdin_fd, int *out_stdout_fd, int *out_stderr_fd) {
+    (void)command;
+    (void)arguments;
+    (void)env_pairs;
+    (void)cwd;
+    (void)merge_stderr;
+    (void)out_pid;
+    (void)out_stdin_fd;
+    (void)out_stdout_fd;
+    (void)out_stderr_fd;
+    errno = ENOTSUP;
+    return -1;
+}
+
+int rpce_windows_process_wait(int64_t pid, int32_t timeout_ms, int32_t *out_exit_code) {
+    (void)pid;
+    (void)timeout_ms;
+    (void)out_exit_code;
+    errno = ENOTSUP;
+    return -1;
+}
+
+int rpce_windows_process_terminate(int64_t pid) {
+    (void)pid;
+    errno = ENOTSUP;
+    return -1;
+}
+
+int rpce_windows_process_probe_exited(int64_t pid) {
+    (void)pid;
+    errno = ENOTSUP;
+    return -1;
 }
 #endif

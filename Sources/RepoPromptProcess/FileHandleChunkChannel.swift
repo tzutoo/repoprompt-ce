@@ -49,7 +49,7 @@ package final class FileHandleChunkChannel: @unchecked Sendable {
                 while !(self?.isClosed ?? true) {
                     let chunk: Data
                     do {
-                        chunk = try handle.read(upToCount: 64 * 1024)
+                        chunk = (try handle.read(upToCount: 64 * 1024)) ?? Data()
                     } catch {
                         break
                     }

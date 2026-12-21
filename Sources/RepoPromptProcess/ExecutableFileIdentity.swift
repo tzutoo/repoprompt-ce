@@ -23,11 +23,24 @@ package struct ExecutableFileIdentity: Equatable {
         }
     }
 
+    private static func isAbsolutePath(_ path: String) -> Bool {
+        #if os(Windows)
+            let characters = Array(path)
+            if characters.first == "\\" || characters.first == "/" { return true }
+            return characters.count >= 3 && characters[1] == ":" && (characters[2] == "\\" || characters[2] == "/")
+        #else
+            return path.hasPrefix("/")
+        #endif
+    }
+
     package static func capture(atPath rawPath: String) throws -> ExecutableFileIdentity {
-        guard rawPath.hasPrefix("/") else {
+        guard isAbsolutePath(rawPath) else {
             throw ExecutableFileIdentityError.pathMustBeAbsolute(rawPath)
         }
 
+        #if os(Windows)
+            return try captureWindows(atPath: rawPath)
+        #else
         guard let canonicalPath = realpathString(rawPath) else {
             throw ExecutableFileIdentityError.unavailable((rawPath as NSString).standardizingPath)
         }
@@ -64,7 +77,44 @@ package struct ExecutableFileIdentity: Equatable {
             statusChangeSeconds: ctimeSec,
             statusChangeNanoseconds: ctimeNsec
         )
+        #endif
     }
+
+    #if os(Windows)
+        private static func captureWindows(atPath rawPath: String) throws -> ExecutableFileIdentity {
+            let canonicalPath = (rawPath as NSString).resolvingSymlinksInPath
+            let attributes: [FileAttributeKey: Any]
+            do {
+                attributes = try FileManager.default.attributesOfItem(atPath: canonicalPath)
+            } catch {
+                throw ExecutableFileIdentityError.unavailable(canonicalPath)
+            }
+            guard (attributes[.type] as? FileAttributeType) == .typeRegular else {
+                throw ExecutableFileIdentityError.notRegularFile(canonicalPath)
+            }
+            let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+            let modification = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            let modificationSeconds = Int64(modification.rounded(.down))
+            let modificationNanoseconds = Int64((modification - Double(modificationSeconds)) * 1_000_000_000)
+            // No inode/device on Windows; a stable path hash plus size and
+            // timestamps still detect replacement at the same path.
+            var pathHash: UInt64 = 0xCBF2_9CE4_8422_2325
+            for byte in canonicalPath.utf8 {
+                pathHash ^= UInt64(byte)
+                pathHash &*= 0x0100_0000_01B3
+            }
+            return ExecutableFileIdentity(
+                canonicalPath: canonicalPath,
+                device: 0,
+                inode: pathHash,
+                size: size,
+                modificationSeconds: modificationSeconds,
+                modificationNanoseconds: modificationNanoseconds,
+                statusChangeSeconds: modificationSeconds,
+                statusChangeNanoseconds: modificationNanoseconds
+            )
+        }
+    #endif
 
     package static func captureForTrustedPathLaunch(atPath path: String) throws -> ExecutableFileIdentity {
         let identity = try capture(atPath: path)
@@ -99,6 +149,9 @@ package struct ExecutableFileIdentity: Equatable {
         groupGID: gid_t,
         effectiveUID: uid_t
     ) -> Bool {
+        #if os(Windows)
+            return false
+        #else
         guard mode & mode_t(S_IWGRP) != 0,
               mode & mode_t(S_IWOTH) == 0,
               ownerUID == 0 || ownerUID == effectiveUID,
@@ -126,6 +179,7 @@ package struct ExecutableFileIdentity: Equatable {
                     )
             }
         }
+        #endif
     }
 
     package static func directoryHasNoExtendedACL(atPath directoryPath: String) -> Bool {
@@ -149,15 +203,24 @@ package struct ExecutableFileIdentity: Equatable {
             let entryErrno = errno
             return entryResult == -1 && entryErrno == EINVAL
         #else
-            // No extended-ACL API off-Darwin. Stay fail-closed for anything
-            // that is not a real directory; POSIX ACL xattrs are not consulted.
-            var info = stat()
-            guard lstat(directoryPath, &info) == 0 else { return false }
-            return info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR)
+            #if os(Windows)
+                return false
+            #else
+                // No extended-ACL API off-Darwin. Stay fail-closed for anything
+                // that is not a real directory; POSIX ACL xattrs are not consulted.
+                var info = stat()
+                guard lstat(directoryPath, &info) == 0 else { return false }
+                return info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR)
+            #endif
         #endif
     }
 
     private static func validateTrustedOwnershipAndPermissions(atCanonicalPath canonicalPath: String) throws {
+        #if os(Windows)
+            // No POSIX ownership/permission trust model exists on Windows;
+            // trusted-path launching stays unavailable (fail closed).
+            throw ExecutableFileIdentityError.unavailable(canonicalPath)
+        #else
         let effectiveUID = geteuid()
         let trustedUIDs: Set<uid_t> = [0, effectiveUID]
         var executableInfo = stat()
@@ -204,6 +267,7 @@ package struct ExecutableFileIdentity: Equatable {
             if parent == directoryPath || parent.isEmpty { break }
             directoryPath = parent
         }
+        #endif
     }
 }
 

@@ -2,9 +2,21 @@
     import Darwin
 #elseif canImport(Glibc)
     import Glibc
+#elseif canImport(ucrt)
+    import ucrt
 #endif
 import Foundation
+import RepoPromptC
 import RepoPromptShared
+
+#if os(Windows)
+    // The ucrt overlay has no pid_t/mode_t/uid_t; the process layer's API
+    // is expressed in those types and Windows process IDs fit in Int32.
+    package typealias pid_t = Int32
+    package typealias mode_t = UInt16
+    package typealias uid_t = UInt32
+    package typealias gid_t = UInt32
+#endif
 
 package struct SpawnedProcess: @unchecked Sendable {
     package init(pid: pid_t, processGroupID: pid_t?, stdin: FileHandle?, stdinDescriptor: Int32?, stdout: FileHandle, stderr: FileHandle) {
@@ -153,6 +165,19 @@ package enum ProcessLauncher {
         if purpose == .provider {
             try ProviderProcessLaunchPolicy.check(allowsLaunchInTests: allowsProviderProcessLaunchForTesting)
         }
+
+        #if os(Windows)
+            if terminalDescriptor != nil {
+                throw ProcessLauncherError.spawnFailed(errno: ENOTSUP)
+            }
+            return try spawnWindows(
+                command: command,
+                arguments: arguments,
+                environment: environment,
+                workingDirectory: workingDirectory,
+                mergeStandardError: mergeStandardError
+            )
+        #endif
 
         var stdinPipe: [Int32] = [-1, -1]
         var stdoutPipe: [Int32] = [-1, -1]
@@ -425,4 +450,65 @@ package enum ProcessLauncher {
             stderr: stderrHandle
         )
     }
+
+    #if os(Windows)
+        private static func spawnWindows(
+            command: String,
+            arguments: [String],
+            environment: [String: String],
+            workingDirectory: String?,
+            mergeStandardError: Bool
+        ) throws -> SpawnedProcess {
+            var argv: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) }
+            argv.append(nil)
+            defer {
+                for pointer in argv where pointer != nil {
+                    free(pointer)
+                }
+            }
+            var envp: [UnsafeMutablePointer<CChar>?] = environment.map { strdup("\($0.key)=\($0.value)") }
+            envp.append(nil)
+            defer {
+                for pointer in envp where pointer != nil {
+                    free(pointer)
+                }
+            }
+
+            var pid: pid_t = 0
+            var stdinFD: Int32 = -1
+            var stdoutFD: Int32 = -1
+            var stderrFD: Int32 = -1
+            let result = rpce_windows_spawn(
+                command, argv, envp, workingDirectory,
+                mergeStandardError ? 1 : 0,
+                &pid, &stdinFD, &stdoutFD, &stderrFD
+            )
+            if result != 0 {
+                let failure = errno
+                if let workingDirectory, failure == ENOENT {
+                    var isDirectory: ObjCBool = false
+                    if !FileManager.default.fileExists(atPath: workingDirectory, isDirectory: &isDirectory) {
+                        throw ProcessLauncherError.changeDirectoryFailed(path: workingDirectory, errno: ENOENT)
+                    }
+                    if !isDirectory.boolValue {
+                        throw ProcessLauncherError.changeDirectoryFailed(path: workingDirectory, errno: ENOTDIR)
+                    }
+                }
+                throw ProcessLauncherError.spawnFailed(errno: failure)
+            }
+
+            #if DEBUG
+                onSpawnedOutputWritersForTesting?(stdoutFD, stderrFD)
+            #endif
+
+            return SpawnedProcess(
+                pid: pid,
+                processGroupID: nil,
+                stdin: FileHandle(fileDescriptor: stdinFD, closeOnDealloc: true),
+                stdinDescriptor: stdinFD,
+                stdout: FileHandle(fileDescriptor: stdoutFD, closeOnDealloc: true),
+                stderr: FileHandle(fileDescriptor: stderrFD, closeOnDealloc: true)
+            )
+        }
+    #endif
 }

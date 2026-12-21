@@ -110,9 +110,15 @@ package final class ProcessInputWriter: @unchecked Sendable {
     private let queue = DispatchQueue(label: "RepoPromptProcess.bufferedInput")
 
     package init(fileHandle: FileHandle, data: Data?) {
-        channel = DispatchIO(type: .stream, fileDescriptor: fileHandle.fileDescriptor, queue: queue) { _ in
-            try? fileHandle.close()
-        }
+        #if os(Windows)
+            channel = DispatchIO(type: .stream, fileDescriptor: Int(fileHandle.fileDescriptor), queue: queue) { _ in
+                try? fileHandle.close()
+            }
+        #else
+            channel = DispatchIO(type: .stream, fileDescriptor: fileHandle.fileDescriptor, queue: queue) { _ in
+                try? fileHandle.close()
+            }
+        #endif
         if let data, !data.isEmpty {
             let bytes = data.withUnsafeBytes { DispatchData(bytes: $0) }
             let channel = channel
@@ -261,7 +267,11 @@ package final class CLIProcessRunner: Sendable {
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue else {
             return false
         }
-        return access(path, X_OK) == 0
+        #if os(Windows)
+            return true
+        #else
+            return access(path, X_OK) == 0
+        #endif
     }
 
     /// Runs the command to completion with buffered output.
