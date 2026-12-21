@@ -25,9 +25,9 @@ var packageDependencies: [Package.Dependency] = [
     .package(url: "https://github.com/sindresorhus/KeyboardShortcuts.git", exact: "2.3.0"),
     .package(url: "https://github.com/gonzalezreal/swift-markdown-ui", exact: "2.4.1"),
     .package(url: "https://github.com/swiftlang/swift-markdown", exact: "0.6.0"),
-    .package(url: "https://github.com/swift-server/swift-service-lifecycle.git", exact: "2.8.0"),
+    .package(url: "https://github.com/tzutoo/swift-service-lifecycle.git", revision: "887c6adb40af59f367a30fc6aea89e46d9fe9056"),
     .package(url: "https://github.com/apple/swift-system.git", exact: "1.6.4"),
-    .package(url: "https://github.com/tzutoo/swift-sdk.git", revision: "877d170160e62958792db367b0670ac59013682b"),
+    .package(url: "https://github.com/tzutoo/swift-sdk.git", revision: "aec544420e8a5887c86a87e3b47ff39d81b02bba"),
     // RepoPromptApp and RepoPromptCodeMapCore share this customized wrapper/runtime graph.
     .package(
         url: "https://github.com/repoprompt/swift-tree-sitter.git",

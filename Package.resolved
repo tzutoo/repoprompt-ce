@@ -1,5 +1,5 @@
 {
-  "originHash" : "1274307dc833e6f1e7ee3ff4e667eb5bcb7228309b389e8c630b5d102ba67532",
+  "originHash" : "136621e4bcbceea460eb8c9c19c6a3a09ca530f86caa2e4b8938c40338336226",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -257,7 +257,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/tzutoo/swift-sdk.git",
       "state" : {
-        "revision" : "877d170160e62958792db367b0670ac59013682b"
+        "revision" : "aec544420e8a5887c86a87e3b47ff39d81b02bba"
       }
     },
     {
@@ -272,10 +272,9 @@
     {
       "identity" : "swift-service-lifecycle",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/swift-server/swift-service-lifecycle.git",
+      "location" : "https://github.com/tzutoo/swift-service-lifecycle.git",
       "state" : {
-        "revision" : "e7187309187695115033536e8fc9b2eb87fd956d",
-        "version" : "2.8.0"
+        "revision" : "887c6adb40af59f367a30fc6aea89e46d9fe9056"
       }
     },
     {
