@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptC
 import RepoPromptFoundation
 import RepoPromptPlatform
 #if canImport(Darwin)
@@ -115,19 +116,11 @@ package actor IgnoreRulesManager {
     /// Compute a unique cache key based on (device, inode, modification time).
     /// Falls back to a hash of the path if `stat()` fails.
     private func fileMetaKey(for url: URL) -> FileMetaKey {
-        var st = stat()
-        if stat(url.path, &st) == 0 {
+        var st = rpce_stat_t()
+        if rpce_stat_path(url.path, &st) == 0 {
             let dev = safeDeviceID(st.st_dev)
             let ino = UInt64(st.st_ino)
-            #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
-                #if canImport(Darwin)
-                    let mtime = UInt64(st.st_mtimespec.tv_sec)
-                #else
-                    let mtime = UInt64(st.st_mtim.tv_sec)
-                #endif
-            #else
-                let mtime = UInt64(st.st_mtim.tv_sec)
-            #endif
+            let mtime = UInt64(st.st_mtim.tv_sec)
             return FileMetaKey(dev: dev, ino: ino, mtime: mtime)
         }
         // Fallback – rare (e.g. file deleted between calls)
@@ -326,11 +319,11 @@ package actor IgnoreRulesManager {
         let descriptor = PlatformPOSIX.open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         guard descriptor >= 0 else { throw MandatoryGitIgnoreControlError.unavailable }
         defer { PlatformPOSIX.close(descriptor) }
-        var before = stat()
-        guard fstat(descriptor, &before) == 0 else {
+        var before = rpce_stat_t()
+        guard rpce_fstat_fd(descriptor, &before) == 0 else {
             throw MandatoryGitIgnoreControlError.unavailable
         }
-        guard before.st_mode & S_IFMT == S_IFREG else {
+        guard before.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG) else {
             throw MandatoryGitIgnoreControlError.notRegularFile
         }
         var data = Data()
@@ -353,30 +346,22 @@ package actor IgnoreRulesManager {
             }
             data.append(buffer.prefix(amount))
         }
-        var after = stat()
-        var rebound = stat()
-        guard fstat(descriptor, &after) == 0,
-              lstat(url.path, &rebound) == 0,
-              rebound.st_mode & S_IFMT == S_IFREG,
+        var after = rpce_stat_t()
+        var rebound = rpce_stat_t()
+        guard rpce_fstat_fd(descriptor, &after) == 0,
+              rpce_lstat_path(url.path, &rebound) == 0,
+              rebound.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG),
               before.st_dev == after.st_dev,
               before.st_ino == after.st_ino,
               before.st_size == after.st_size,
               rebound.st_dev == before.st_dev,
               rebound.st_ino == before.st_ino
         else { throw MandatoryGitIgnoreControlError.changedDuringRead }
-        #if canImport(Darwin)
-            guard before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
-                  before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
-                  before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec,
-                  before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec
-            else { throw MandatoryGitIgnoreControlError.changedDuringRead }
-        #else
-            guard before.st_mtim.tv_sec == after.st_mtim.tv_sec,
-                  before.st_mtim.tv_nsec == after.st_mtim.tv_nsec,
-                  before.st_ctim.tv_sec == after.st_ctim.tv_sec,
-                  before.st_ctim.tv_nsec == after.st_ctim.tv_nsec
-            else { throw MandatoryGitIgnoreControlError.changedDuringRead }
-        #endif
+        guard before.st_mtim.tv_sec == after.st_mtim.tv_sec,
+              before.st_mtim.tv_nsec == after.st_mtim.tv_nsec,
+              before.st_ctim.tv_sec == after.st_ctim.tv_sec,
+              before.st_ctim.tv_nsec == after.st_ctim.tv_nsec
+        else { throw MandatoryGitIgnoreControlError.changedDuringRead }
         return try decodeMandatoryGitIgnoreContent(data, maximumBytes: maximumBytes)
     }
 

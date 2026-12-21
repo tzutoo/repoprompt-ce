@@ -4,6 +4,7 @@
     import Glibc
 #endif
 import Foundation
+import RepoPromptC
 import RepoPromptPlatform
 
 package enum SpillBackedSortedArtifactOrdering {
@@ -315,7 +316,7 @@ package final class SpillBackedSortedArtifactStore: @unchecked Sendable {
         let workspaceName = ".work.\(UUID().uuidString.lowercased())"
         let workspaceURL = directoryURL.appendingPathComponent(workspaceName, isDirectory: true)
         try lock.withArtifactLock {
-            guard mkdir(workspaceURL.path, 0o700) == 0 else {
+            guard rpce_mkdir_at(AT_FDCWD, workspaceURL.path, 0o700) == 0 else {
                 throw format.error(.io(operation: "workspace-mkdir", code: errno))
             }
             activeWorkspaces.insert(workspaceName)
@@ -554,7 +555,7 @@ package final class SpillBackedSortedArtifactStore: @unchecked Sendable {
         at url: URL,
         format: some SpillBackedSortedArtifactFormat
     ) throws -> Int32 {
-        let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        let descriptor = rpce_open_at(AT_FDCWD, url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard descriptor >= 0 else {
             throw format.error(.io(operation: "file-create", code: errno))
         }
@@ -572,7 +573,7 @@ package final class SpillBackedSortedArtifactStore: @unchecked Sendable {
         at url: URL,
         format: some SpillBackedSortedArtifactFormat
     ) throws -> Int32 {
-        let descriptor = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        let descriptor = rpce_open_at(AT_FDCWD, url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW, 0)
         guard descriptor >= 0 else {
             throw format.error(.io(operation: "file-open", code: errno))
         }
@@ -586,13 +587,13 @@ package final class SpillBackedSortedArtifactStore: @unchecked Sendable {
     }
 
     private static func ensureSecureDirectory(_ url: URL) throws {
-        if mkdir(url.path, 0o700) != 0, errno != EEXIST {
+        if rpce_mkdir_at(AT_FDCWD, url.path, 0o700) != 0, errno != EEXIST {
             throw SpillBackedSortedArtifactStoreError.io(operation: "store-mkdir", code: errno)
         }
-        var status = stat()
-        guard lstat(url.path, &status) == 0,
-              status.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR),
-              status.st_uid == getuid(),
+        var status = rpce_stat_t()
+        guard rpce_lstat_path(url.path, &status) == 0,
+              status.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR),
+              status.st_uid == rpce_current_uid(),
               status.st_mode & 0o7777 == 0o700
         else { throw SpillBackedSortedArtifactStoreError.resourceAdmission }
     }
@@ -601,12 +602,12 @@ package final class SpillBackedSortedArtifactStore: @unchecked Sendable {
         _ descriptor: Int32,
         format: some SpillBackedSortedArtifactFormat
     ) throws {
-        var status = stat()
-        guard fstat(descriptor, &status) == 0 else {
+        var status = rpce_stat_t()
+        guard rpce_fstat_fd(descriptor, &status) == 0 else {
             throw format.error(.io(operation: "file-fstat", code: errno))
         }
-        guard status.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
-              status.st_uid == getuid(),
+        guard status.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG),
+              status.st_uid == rpce_current_uid(),
               status.st_mode & 0o7777 == 0o600
         else { throw format.error(.resourceAdmission) }
     }
@@ -615,24 +616,17 @@ package final class SpillBackedSortedArtifactStore: @unchecked Sendable {
         _ descriptor: Int32,
         format: some SpillBackedSortedArtifactFormat
     ) throws -> SpillBackedSortedArtifactDescriptorIdentity {
-        var status = stat()
-        guard fstat(descriptor, &status) == 0 else {
+        var status = rpce_stat_t()
+        guard rpce_fstat_fd(descriptor, &status) == 0 else {
             throw format.error(.io(operation: "artifact-fstat", code: errno))
         }
         guard status.st_size >= 0 else {
             throw format.error(.corrupt("negative artifact size"))
         }
-        #if canImport(Darwin)
-            let modificationSeconds = Int64(status.st_mtimespec.tv_sec)
-            let modificationNanoseconds = Int64(status.st_mtimespec.tv_nsec)
-            let statusChangeSeconds = Int64(status.st_ctimespec.tv_sec)
-            let statusChangeNanoseconds = Int64(status.st_ctimespec.tv_nsec)
-        #else
-            let modificationSeconds = Int64(status.st_mtim.tv_sec)
-            let modificationNanoseconds = Int64(status.st_mtim.tv_nsec)
-            let statusChangeSeconds = Int64(status.st_ctim.tv_sec)
-            let statusChangeNanoseconds = Int64(status.st_ctim.tv_nsec)
-        #endif
+        let modificationSeconds = status.st_mtim.tv_sec
+        let modificationNanoseconds = status.st_mtim.tv_nsec
+        let statusChangeSeconds = status.st_ctim.tv_sec
+        let statusChangeNanoseconds = status.st_ctim.tv_nsec
         return SpillBackedSortedArtifactDescriptorIdentity(
             device: safeDeviceID(status.st_dev),
             inode: UInt64(status.st_ino),
@@ -645,25 +639,18 @@ package final class SpillBackedSortedArtifactStore: @unchecked Sendable {
     }
 
     private static func pathIdentity(at url: URL) -> SpillBackedSortedArtifactDescriptorIdentity? {
-        var status = stat()
-        guard lstat(url.path, &status) == 0,
-              status.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
-              status.st_uid == getuid(),
+        var status = rpce_stat_t()
+        guard rpce_lstat_path(url.path, &status) == 0,
+              status.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG),
+              status.st_uid == rpce_current_uid(),
               status.st_mode & 0o7777 == 0o600,
               status.st_nlink == 1,
               status.st_size >= 0
         else { return nil }
-        #if canImport(Darwin)
-            let modificationSeconds = Int64(status.st_mtimespec.tv_sec)
-            let modificationNanoseconds = Int64(status.st_mtimespec.tv_nsec)
-            let statusChangeSeconds = Int64(status.st_ctimespec.tv_sec)
-            let statusChangeNanoseconds = Int64(status.st_ctimespec.tv_nsec)
-        #else
-            let modificationSeconds = Int64(status.st_mtim.tv_sec)
-            let modificationNanoseconds = Int64(status.st_mtim.tv_nsec)
-            let statusChangeSeconds = Int64(status.st_ctim.tv_sec)
-            let statusChangeNanoseconds = Int64(status.st_ctim.tv_nsec)
-        #endif
+        let modificationSeconds = status.st_mtim.tv_sec
+        let modificationNanoseconds = status.st_mtim.tv_nsec
+        let statusChangeSeconds = status.st_ctim.tv_sec
+        let statusChangeNanoseconds = status.st_ctim.tv_nsec
         return SpillBackedSortedArtifactDescriptorIdentity(
             device: safeDeviceID(status.st_dev),
             inode: UInt64(status.st_ino),
@@ -676,12 +663,12 @@ package final class SpillBackedSortedArtifactStore: @unchecked Sendable {
     }
 
     private func synchronizeDirectory(format: some SpillBackedSortedArtifactFormat) throws {
-        let descriptor = open(directoryURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        let descriptor = rpce_open_at(AT_FDCWD, directoryURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0)
         guard descriptor >= 0 else {
             throw format.error(.io(operation: "directory-open", code: errno))
         }
         defer { PlatformPOSIX.close(descriptor) }
-        while fsync(descriptor) != 0 {
+        while rpce_fsync_fd(descriptor) != 0 {
             guard errno == EINTR else {
                 throw format.error(.io(operation: "directory-fsync", code: errno))
             }
@@ -689,10 +676,10 @@ package final class SpillBackedSortedArtifactStore: @unchecked Sendable {
     }
 
     private func synchronizeDirectoryWithoutFormat() throws {
-        let descriptor = open(directoryURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        let descriptor = rpce_open_at(AT_FDCWD, directoryURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0)
         guard descriptor >= 0 else { throw CocoaError(.fileWriteUnknown) }
         defer { PlatformPOSIX.close(descriptor) }
-        while fsync(descriptor) != 0 {
+        while rpce_fsync_fd(descriptor) != 0 {
             guard errno == EINTR else { throw CocoaError(.fileWriteUnknown) }
         }
     }
@@ -1408,7 +1395,7 @@ package actor SpillBackedSortedArtifactWriter<Format: SpillBackedSortedArtifactF
     }
 
     private func synchronize(_ descriptor: Int32) throws {
-        while fsync(descriptor) != 0 {
+        while rpce_fsync_fd(descriptor) != 0 {
             guard errno == EINTR else {
                 throw format.error(.io(operation: "file-fsync", code: errno))
             }
@@ -1573,7 +1560,7 @@ private final class SpillRunCatalogWriter<Format: SpillBackedSortedArtifactForma
     }
 
     private func synchronizeFile(_ descriptor: Int32) throws {
-        while fsync(descriptor) != 0 {
+        while rpce_fsync_fd(descriptor) != 0 {
             guard errno == EINTR else {
                 throw format.error(.io(operation: "catalog-fsync", code: errno))
             }
@@ -1586,7 +1573,7 @@ private final class SpillRunCatalogWriter<Format: SpillBackedSortedArtifactForma
             throw format.error(.io(operation: "catalog-directory-open", code: errno))
         }
         defer { PlatformPOSIX.close(descriptor) }
-        while fsync(descriptor) != 0 {
+        while rpce_fsync_fd(descriptor) != 0 {
             guard errno == EINTR else {
                 throw format.error(.io(operation: "catalog-directory-fsync", code: errno))
             }

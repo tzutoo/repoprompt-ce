@@ -2052,9 +2052,15 @@ extension FileSystemService {
                 throw FileSystemError.fileTooLarge
             }
             try Task.checkCancellation()
-            guard try FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor)
-                == validated.fingerprint
-            else {
+            let fingerprintMatches: Bool
+            #if os(Windows)
+                // FileHandle exposes no fd on Windows; re-fingerprint by the
+                // already-validated path instead of the open descriptor.
+                fingerprintMatches = try FileContentFingerprintReader.fingerprint(atPath: validated.url.path) == validated.fingerprint
+            #else
+                fingerprintMatches = try FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor) == validated.fingerprint
+            #endif
+            guard fingerprintMatches else {
                 throw FileContentValidationError.fingerprintChanged
             }
             guard try validateContentFileForReading(request).fingerprint == validated.fingerprint else {
@@ -2342,7 +2348,13 @@ extension FileSystemService {
         let handle = try FileContentFingerprintReader.openReadOnlyFileHandle(atPath: request.absolutePath)
         do {
             if requireStableIdentity {
-                guard try FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor) == validated.fingerprint else {
+                let fingerprintMatches: Bool
+                #if os(Windows)
+                    fingerprintMatches = try FileContentFingerprintReader.fingerprint(atPath: validated.url.path) == validated.fingerprint
+                #else
+                    fingerprintMatches = try FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor) == validated.fingerprint
+                #endif
+                guard fingerprintMatches else {
                     throw FileContentValidationError.fingerprintChanged
                 }
             }
@@ -2360,7 +2372,13 @@ extension FileSystemService {
         required: Bool
     ) throws -> ContentReadResult {
         if required {
-            guard try FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor) == validated.fingerprint else {
+            let fingerprintMatches: Bool
+            #if os(Windows)
+                fingerprintMatches = try FileContentFingerprintReader.fingerprint(atPath: validated.url.path) == validated.fingerprint
+            #else
+                fingerprintMatches = try FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor) == validated.fingerprint
+            #endif
+            guard fingerprintMatches else {
                 throw FileContentValidationError.fingerprintChanged
             }
         }

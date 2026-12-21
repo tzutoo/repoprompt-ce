@@ -1,3 +1,10 @@
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#elseif canImport(ucrt)
+    import ucrt
+#endif
 import Foundation
 import RepoPromptC
 
@@ -257,13 +264,25 @@ public enum PlatformUTType: String, Sendable, Equatable {
     }
 }
 
-#if canImport(Darwin) || canImport(Glibc)
+#if canImport(Darwin) || canImport(Glibc) || os(Windows)
     /// Explicit POSIX syscall namespace avoiding local method name shadowing (`close`/`read`/`write`)
-    /// without binding call sites to `Darwin.*`.
+    /// without binding call sites to `Darwin.*`. On Windows the fd-based
+    /// members forward to the RepoPromptC rpce_* shim (same signatures,
+    /// CRT-fd semantics); the socket members stay POSIX-only because
+    /// their signatures reference sockaddr/pollfd types that do not exist
+    /// in the ucrt overlay, and no Windows-compiled code calls them.
     public enum PlatformPOSIX {
+        #if os(Windows)
+            typealias mode_t = UInt32
+            typealias off_t = Int64
+            private static let atFDCWD: Int32 = -100
+        #endif
+
         @discardableResult
         public static func open(_ path: UnsafePointer<CChar>, _ oflag: Int32) -> Int32 {
-            #if canImport(Darwin)
+            #if os(Windows)
+                return rpce_open_at(atFDCWD, String(cString: path), oflag, 0)
+            #elseif canImport(Darwin)
                 return Darwin.open(path, oflag)
             #else
                 return Glibc.open(path, oflag)
@@ -272,7 +291,9 @@ public enum PlatformUTType: String, Sendable, Equatable {
 
         @discardableResult
         public static func open(_ path: UnsafePointer<CChar>, _ oflag: Int32, _ mode: mode_t) -> Int32 {
-            #if canImport(Darwin)
+            #if os(Windows)
+                return rpce_open_at(atFDCWD, String(cString: path), oflag, UInt32(mode))
+            #elseif canImport(Darwin)
                 return Darwin.open(path, oflag, mode)
             #else
                 return Glibc.open(path, oflag, mode)
@@ -281,7 +302,9 @@ public enum PlatformUTType: String, Sendable, Equatable {
 
         @discardableResult
         public static func close(_ fd: Int32) -> Int32 {
-            #if canImport(Darwin)
+            #if os(Windows)
+                return rpce_close_fd(fd)
+            #elseif canImport(Darwin)
                 return Darwin.close(fd)
             #else
                 return Glibc.close(fd)
@@ -289,7 +312,13 @@ public enum PlatformUTType: String, Sendable, Equatable {
         }
 
         public static func read(_ fd: Int32, _ buf: UnsafeMutableRawPointer?, _ count: Int) -> Int {
-            #if canImport(Darwin)
+            #if os(Windows)
+                guard let buf else {
+                    errno = 14 // EFAULT
+                    return -1
+                }
+                return Int(rpce_read_fd(fd, buf, count))
+            #elseif canImport(Darwin)
                 return Darwin.read(fd, buf, count)
             #else
                 return Glibc.read(fd, buf, count)
@@ -297,7 +326,13 @@ public enum PlatformUTType: String, Sendable, Equatable {
         }
 
         public static func write(_ fd: Int32, _ buf: UnsafeRawPointer?, _ count: Int) -> Int {
-            #if canImport(Darwin)
+            #if os(Windows)
+                guard let buf else {
+                    errno = 14 // EFAULT
+                    return -1
+                }
+                return Int(rpce_write_fd(fd, buf, count))
+            #elseif canImport(Darwin)
                 return Darwin.write(fd, buf, count)
             #else
                 return Glibc.write(fd, buf, count)
@@ -305,7 +340,13 @@ public enum PlatformUTType: String, Sendable, Equatable {
         }
 
         public static func pread(_ fd: Int32, _ buf: UnsafeMutableRawPointer?, _ count: Int, _ offset: off_t) -> Int {
-            #if canImport(Darwin)
+            #if os(Windows)
+                guard let buf else {
+                    errno = 14 // EFAULT
+                    return -1
+                }
+                return Int(rpce_pread_fd(fd, buf, count, Int64(offset)))
+            #elseif canImport(Darwin)
                 return Darwin.pread(fd, buf, count, offset)
             #else
                 return Glibc.pread(fd, buf, count, offset)
@@ -313,93 +354,97 @@ public enum PlatformUTType: String, Sendable, Equatable {
         }
 
         public static func access(_ path: UnsafePointer<CChar>, _ mode: Int32) -> Int32 {
-            #if canImport(Darwin)
+            #if os(Windows)
+                return rpce_access_path(String(cString: path), mode)
+            #elseif canImport(Darwin)
                 return Darwin.access(path, mode)
             #else
                 return Glibc.access(path, mode)
             #endif
         }
 
-        public static var sockStream: Int32 {
-            #if canImport(Darwin)
-                return SOCK_STREAM
-            #else
-                return Int32(SOCK_STREAM.rawValue)
-            #endif
-        }
+        #if !os(Windows)
+            public static var sockStream: Int32 {
+                #if canImport(Darwin)
+                    return SOCK_STREAM
+                #else
+                    return Int32(SOCK_STREAM.rawValue)
+                #endif
+            }
 
-        public static func socket(_ domain: Int32, _ type: Int32, _ proto: Int32) -> Int32 {
-            #if canImport(Darwin)
-                return Darwin.socket(domain, type, proto)
-            #else
-                return Glibc.socket(domain, type, proto)
-            #endif
-        }
+            public static func socket(_ domain: Int32, _ type: Int32, _ proto: Int32) -> Int32 {
+                #if canImport(Darwin)
+                    return Darwin.socket(domain, type, proto)
+                #else
+                    return Glibc.socket(domain, type, proto)
+                #endif
+            }
 
-        public static func socketpair(_ domain: Int32, _ type: Int32, _ proto: Int32, _ fds: UnsafeMutablePointer<Int32>) -> Int32 {
-            #if canImport(Darwin)
-                return Darwin.socketpair(domain, type, proto, fds)
-            #else
-                return Glibc.socketpair(domain, type, proto, fds)
-            #endif
-        }
+            public static func socketpair(_ domain: Int32, _ type: Int32, _ proto: Int32, _ fds: UnsafeMutablePointer<Int32>) -> Int32 {
+                #if canImport(Darwin)
+                    return Darwin.socketpair(domain, type, proto, fds)
+                #else
+                    return Glibc.socketpair(domain, type, proto, fds)
+                #endif
+            }
 
-        public static func connect(_ fd: Int32, _ addr: UnsafePointer<sockaddr>, _ len: socklen_t) -> Int32 {
-            #if canImport(Darwin)
-                return Darwin.connect(fd, addr, len)
-            #else
-                return Glibc.connect(fd, addr, len)
-            #endif
-        }
+            public static func connect(_ fd: Int32, _ addr: UnsafePointer<sockaddr>, _ len: socklen_t) -> Int32 {
+                #if canImport(Darwin)
+                    return Darwin.connect(fd, addr, len)
+                #else
+                    return Glibc.connect(fd, addr, len)
+                #endif
+            }
 
-        public static func bind(_ fd: Int32, _ addr: UnsafePointer<sockaddr>, _ len: socklen_t) -> Int32 {
-            #if canImport(Darwin)
-                return Darwin.bind(fd, addr, len)
-            #else
-                return Glibc.bind(fd, addr, len)
-            #endif
-        }
+            public static func bind(_ fd: Int32, _ addr: UnsafePointer<sockaddr>, _ len: socklen_t) -> Int32 {
+                #if canImport(Darwin)
+                    return Darwin.bind(fd, addr, len)
+                #else
+                    return Glibc.bind(fd, addr, len)
+                #endif
+            }
 
-        public static func listen(_ fd: Int32, _ backlog: Int32) -> Int32 {
-            #if canImport(Darwin)
-                return Darwin.listen(fd, backlog)
-            #else
-                return Glibc.listen(fd, backlog)
-            #endif
-        }
+            public static func listen(_ fd: Int32, _ backlog: Int32) -> Int32 {
+                #if canImport(Darwin)
+                    return Darwin.listen(fd, backlog)
+                #else
+                    return Glibc.listen(fd, backlog)
+                #endif
+            }
 
-        public static func accept(_ fd: Int32, _ addr: UnsafeMutablePointer<sockaddr>?, _ len: UnsafeMutablePointer<socklen_t>?) -> Int32 {
-            #if canImport(Darwin)
-                return Darwin.accept(fd, addr, len)
-            #else
-                return Glibc.accept(fd, addr, len)
-            #endif
-        }
+            public static func accept(_ fd: Int32, _ addr: UnsafeMutablePointer<sockaddr>?, _ len: UnsafeMutablePointer<socklen_t>?) -> Int32 {
+                #if canImport(Darwin)
+                    return Darwin.accept(fd, addr, len)
+                #else
+                    return Glibc.accept(fd, addr, len)
+                #endif
+            }
 
-        @discardableResult
-        public static func shutdown(_ fd: Int32, _ how: Int32) -> Int32 {
-            #if canImport(Darwin)
-                return Darwin.shutdown(fd, how)
-            #else
-                return Glibc.shutdown(fd, how)
-            #endif
-        }
+            @discardableResult
+            public static func shutdown(_ fd: Int32, _ how: Int32) -> Int32 {
+                #if canImport(Darwin)
+                    return Darwin.shutdown(fd, how)
+                #else
+                    return Glibc.shutdown(fd, how)
+                #endif
+            }
 
-        public static func poll(_ fds: UnsafeMutablePointer<pollfd>, _ nfds: nfds_t, _ timeout: Int32) -> Int32 {
-            #if canImport(Darwin)
-                return Darwin.poll(fds, nfds, timeout)
-            #else
-                return Glibc.poll(fds, nfds, timeout)
-            #endif
-        }
+            public static func poll(_ fds: UnsafeMutablePointer<pollfd>, _ nfds: nfds_t, _ timeout: Int32) -> Int32 {
+                #if canImport(Darwin)
+                    return Darwin.poll(fds, nfds, timeout)
+                #else
+                    return Glibc.poll(fds, nfds, timeout)
+                #endif
+            }
 
-        public static func recv(_ fd: Int32, _ buf: UnsafeMutableRawPointer?, _ len: Int, _ flags: Int32) -> Int {
-            #if canImport(Darwin)
-                return Darwin.recv(fd, buf, len, flags)
-            #else
-                return Glibc.recv(fd, buf, len, flags)
-            #endif
-        }
+            public static func recv(_ fd: Int32, _ buf: UnsafeMutableRawPointer?, _ len: Int, _ flags: Int32) -> Int {
+                #if canImport(Darwin)
+                    return Darwin.recv(fd, buf, len, flags)
+                #else
+                    return Glibc.recv(fd, buf, len, flags)
+                #endif
+            }
+        #endif
 
         @discardableResult
         public static func disableSigPipe(_ fd: Int32) -> Int32 {

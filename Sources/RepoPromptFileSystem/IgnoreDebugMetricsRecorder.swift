@@ -3,6 +3,7 @@
         import Darwin
     #endif
     import Foundation
+    import RepoPromptC
 
     package struct IgnoreDebugMetrics: Equatable, Codable {
         package var compileCallCount = 0
@@ -252,7 +253,7 @@
             else {
                 return
             }
-            let fd = open(outputURL.path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW, S_IRUSR | S_IWUSR)
+            let fd = rpce_open_at(AT_FDCWD, outputURL.path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW, UInt32(S_IRUSR | S_IWUSR))
             guard fd >= 0 else { return }
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             _ = try? handle.seekToEnd()
@@ -275,7 +276,7 @@
         private static func secureDumpOutputURL() -> URL? {
             let fileManager = FileManager.default
             let directoryURL = fileManager.temporaryDirectory
-                .appendingPathComponent("com.repoprompt.ignore-metrics.\(getuid())", isDirectory: true)
+                .appendingPathComponent("com.repoprompt.ignore-metrics.\(rpce_current_uid())", isDirectory: true)
             let directoryPath = directoryURL.path
             if fileManager.fileExists(atPath: directoryPath) {
                 guard isDirectoryAndNotSymlink(directoryURL) else { return nil }
@@ -299,15 +300,15 @@
         }
 
         private static func isDirectoryAndNotSymlink(_ url: URL) -> Bool {
-            var info = stat()
-            guard lstat(url.path, &info) == 0 else { return false }
-            return (info.st_mode & S_IFMT) == S_IFDIR
+            var info = rpce_stat_t()
+            guard rpce_lstat_path(url.path, &info) == 0 else { return false }
+            return (info.st_mode & UInt32(S_IFMT)) == UInt32(S_IFDIR)
         }
 
         private static func isRegularFileAndNotSymlink(_ url: URL) -> Bool {
-            var info = stat()
-            guard lstat(url.path, &info) == 0 else { return false }
-            return (info.st_mode & S_IFMT) == S_IFREG
+            var info = rpce_stat_t()
+            guard rpce_lstat_path(url.path, &info) == 0 else { return false }
+            return (info.st_mode & UInt32(S_IFMT)) == UInt32(S_IFREG)
         }
 
         private struct IgnoreDebugMetricsDump: Codable {

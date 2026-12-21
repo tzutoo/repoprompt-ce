@@ -4,6 +4,7 @@
     import Glibc
 #endif
 import Foundation
+import RepoPromptC
 import RepoPromptPlatform
 
 package enum FileSystemSeededInventoryChange: UInt8, Equatable {
@@ -54,7 +55,7 @@ private final class FileSystemSeededInventoryChangeSpillStore: @unchecked Sendab
             "repoprompt-seeded-replay-\(UUID().uuidString.lowercased())",
             isDirectory: true
         )
-        guard mkdir(directoryURL.path, 0o700) == 0 else {
+        guard rpce_mkdir_at(AT_FDCWD, directoryURL.path, 0o700) == 0 else {
             throw FileSystemSeedReplayError.inventoryNotInstalled
         }
     }
@@ -66,13 +67,13 @@ private final class FileSystemSeededInventoryChangeSpillStore: @unchecked Sendab
     }
 
     func createDescriptor(at url: URL) throws -> Int32 {
-        let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        let descriptor = rpce_open_at(AT_FDCWD, url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard descriptor >= 0 else { throw FileSystemSeedReplayError.inventoryNotInstalled }
         return descriptor
     }
 
     func openDescriptor(at url: URL, identity: FileSystemSeededInventorySpillIdentity) throws -> Int32 {
-        let descriptor = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        let descriptor = rpce_open_at(AT_FDCWD, url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW, 0)
         guard descriptor >= 0 else { throw FileSystemSeedReplayError.inventoryNotInstalled }
         guard Self.identity(descriptor) == identity else {
             PlatformPOSIX.close(descriptor)
@@ -82,20 +83,15 @@ private final class FileSystemSeededInventoryChangeSpillStore: @unchecked Sendab
     }
 
     static func identity(_ descriptor: Int32) -> FileSystemSeededInventorySpillIdentity? {
-        var status = stat()
-        guard fstat(descriptor, &status) == 0,
-              status.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
-              status.st_uid == getuid(),
+        var status = rpce_stat_t()
+        guard rpce_fstat_fd(descriptor, &status) == 0,
+              status.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG),
+              status.st_uid == rpce_current_uid(),
               status.st_mode & 0o7777 == 0o600,
               status.st_size >= 0
         else { return nil }
-        #if canImport(Darwin)
-            let modSec = Int64(status.st_mtimespec.tv_sec)
-            let modNsec = Int64(status.st_mtimespec.tv_nsec)
-        #else
-            let modSec = Int64(status.st_mtim.tv_sec)
-            let modNsec = Int64(status.st_mtim.tv_nsec)
-        #endif
+        let modSec = status.st_mtim.tv_sec
+        let modNsec = status.st_mtim.tv_nsec
         return FileSystemSeededInventorySpillIdentity(
             device: safeDeviceID(status.st_dev),
             inode: UInt64(status.st_ino),
@@ -224,7 +220,7 @@ package final class FileSystemSeededInventoryChangeSegmentReader {
         while completed < count {
             let amount = result.withUnsafeMutableBytes { raw -> Int in
                 guard let base = raw.baseAddress else { return -1 }
-                return pread(
+                return PlatformPOSIX.pread(
                     descriptor,
                     base.advanced(by: completed),
                     count - completed,

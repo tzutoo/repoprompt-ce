@@ -4,6 +4,7 @@
     import Glibc
 #endif
 import Foundation
+import RepoPromptC
 import RepoPromptPlatform
 
 extension WorkspaceRootCatalogPolicyIdentity: @unchecked Sendable {}
@@ -73,9 +74,9 @@ package struct WorkspaceRootNamespaceRootIdentity: Hashable {
 
     package init(rootURL: URL) throws {
         let canonicalURL = rootURL.resolvingSymlinksInPath().standardizedFileURL
-        var status = stat()
-        guard lstat(canonicalURL.path, &status) == 0,
-              status.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR)
+        var status = rpce_stat_t()
+        guard rpce_lstat_path(canonicalURL.path, &status) == 0,
+              status.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR)
         else {
             throw WorkspaceRootNamespaceManifestError.io(operation: "root-lstat", code: errno)
         }

@@ -1582,7 +1582,12 @@ extension FileSystemService {
     /// Get current time for safety-net interval tracking
     @inline(__always)
     package func currentTime() -> TimeInterval {
-        CFAbsoluteTimeGetCurrent()
+        #if canImport(CoreFoundation)
+            return CFAbsoluteTimeGetCurrent()
+        #else
+            // Same reference-date wall clock; CoreFoundation is absent on Windows.
+            return Date().timeIntervalSinceReferenceDate
+        #endif
     }
 
     /// Record that a folder was just verified via directory scan
