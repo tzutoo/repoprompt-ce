@@ -24,6 +24,12 @@ import Foundation
     private func systemRead(_ fd: Int32, _ buffer: UnsafeMutableRawPointer?, _ count: Int) -> Int {
         Glibc.read(fd, buffer, count)
     }
+#elseif canImport(ucrt)
+    import ucrt
+
+    private func systemRead(_ fd: Int32, _ buffer: UnsafeMutableRawPointer?, _ count: Int) -> Int {
+        _read(fd, buffer, UInt32(count))
+    }
 #endif
 
 #if !canImport(os)
@@ -57,9 +63,11 @@ public enum ReadSourceFDPreflight {
             throw ReadSourceFDPreflightError.invalidFileDescriptor(label: label, fd: fd)
         }
 
-        guard fcntl(fd, F_GETFL) >= 0 else {
-            throw ReadSourceFDPreflightError.descriptorCheckFailed(label: label, fd: fd, errno: errno)
-        }
+        #if canImport(Darwin) || canImport(Glibc)
+            guard fcntl(fd, F_GETFL) >= 0 else {
+                throw ReadSourceFDPreflightError.descriptorCheckFailed(label: label, fd: fd, errno: errno)
+            }
+        #endif
     }
 
     public static func makeReadSource(
