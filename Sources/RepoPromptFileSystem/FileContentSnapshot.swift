@@ -1,8 +1,9 @@
 import Foundation
+import RepoPromptC
 import RepoPromptFoundation
 #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
     import Darwin
-#else
+#elseif canImport(Glibc)
     import Glibc
 #endif
 
@@ -70,46 +71,36 @@ package enum FileContentValidationError: Error {
 
 package enum FileContentFingerprintReader {
     package static func fingerprint(atPath path: String) throws -> FileContentFingerprint {
-        var info = stat()
-        let result = path.withCString { pointer in
-            lstat(pointer, &info)
-        }
-        guard result == 0 else {
+        var info = rpce_stat_t()
+        guard rpce_lstat_path(path, &info) == 0 else {
             throw fileSystemError(for: errno)
         }
         return try fingerprint(from: info)
     }
 
     package static func fingerprint(fileDescriptor: Int32) throws -> FileContentFingerprint {
-        var info = stat()
-        guard fstat(fileDescriptor, &info) == 0 else {
+        var info = rpce_stat_t()
+        guard rpce_fstat_fd(fileDescriptor, &info) == 0 else {
             throw fileSystemError(for: errno)
         }
         return try fingerprint(from: info)
     }
 
     package static func openReadOnlyFileHandle(atPath path: String) throws -> FileHandle {
-        let descriptor = path.withCString { pointer in
-            open(pointer, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
-        }
+        let descriptor = rpce_open_at(AT_FDCWD, path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW, 0)
         guard descriptor >= 0 else {
             throw fileSystemError(for: errno)
         }
         return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
     }
 
-    private static func fingerprint(from info: stat) throws -> FileContentFingerprint {
-        guard (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else {
+    private static func fingerprint(from info: rpce_stat_t) throws -> FileContentFingerprint {
+        guard info.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG) else {
             throw FileSystemError.invalidRelativePath
         }
 
-        #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
-            let modificationTime = info.st_mtimespec
-            let statusChangeTime = info.st_ctimespec
-        #else
-            let modificationTime = info.st_mtim
-            let statusChangeTime = info.st_ctim
-        #endif
+        let modificationTime = info.st_mtim
+        let statusChangeTime = info.st_ctim
 
         return FileContentFingerprint(
             deviceID: safeDeviceID(info.st_dev),
