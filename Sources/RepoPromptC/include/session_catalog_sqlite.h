@@ -3,6 +3,12 @@
 
 // Platform SQLite is the durable transaction engine for the session catalog.
 // Keep C declarations in the C target; no first-party bridging header.
+// The Windows toolchain's sqlite3.h declares the bind family through the
+// loadable-extension api pointer unless SQLITE_CORE is defined; we link
+// the vendored amalgamation directly, so always take the direct form.
+#if defined(_WIN32) && !defined(SQLITE_CORE)
+#define SQLITE_CORE 1
+#endif
 #include <sqlite3.h>
 #include <limits.h>
 #include <stddef.h>
