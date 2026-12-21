@@ -2347,118 +2347,124 @@ actor InteractiveMCPClientSession {
         afterConnect: (@Sendable () -> Void)?,
         deadline: ContinuousClock.Instant? = nil
     ) async throws -> Int32 {
-        let directory: MCPBootstrapDirectory
-        do {
-            directory = try MCPBootstrapDirectory.open(at: socketURL.deletingLastPathComponent())
-            try directory.validateSocket(at: socketURL)
-        } catch let error as MCPBootstrapDirectory.DirectoryError where error.isMissing {
+        #if os(Windows)
+            // No bootstrap socket exists on Windows in this layer (no app
+            // host yet); interactive connect fails closed as not running.
             throw InteractiveSessionError.appNotRunning
-        }
-
-        // Create socket
-        let fd = PlatformPOSIX.socket(AF_UNIX, PlatformPOSIX.sockStream, 0)
-        guard fd >= 0 else {
-            throw InteractiveSessionError.socketCreationFailed(errno: errno)
-        }
-        var shouldCloseFD = true
-        defer {
-            if shouldCloseFD {
-                POSIXDescriptorSupport.shutdownSocketReadWrite(fd)
-                PlatformPOSIX.close(fd)
+        #else
+            let directory: MCPBootstrapDirectory
+            do {
+                directory = try MCPBootstrapDirectory.open(at: socketURL.deletingLastPathComponent())
+                try directory.validateSocket(at: socketURL)
+            } catch let error as MCPBootstrapDirectory.DirectoryError where error.isMissing {
+                throw InteractiveSessionError.appNotRunning
             }
-        }
 
-        do {
-            try POSIXDescriptorSupport.setCloseOnExec(fd)
-        } catch let error as POSIXDescriptorConfigurationError {
-            throw InteractiveSessionError.descriptorConfigurationFailed(errno: error.errnoValue)
-        }
-
-        // Disable SIGPIPE
-        PlatformPOSIX.disableSigPipe(fd)
-
-        // Set up socket address
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-
-        let path = socketURL.path
-        guard path.utf8.count < MemoryLayout.size(ofValue: addr.sun_path) else {
-            throw InteractiveSessionError.pathTooLong
-        }
-
-        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
-            path.withCString { cstr in
-                _ = strcpy(UnsafeMutableRawPointer(ptr).assumingMemoryBound(to: CChar.self), cstr)
+            // Create socket
+            let fd = PlatformPOSIX.socket(AF_UNIX, PlatformPOSIX.sockStream, 0)
+            guard fd >= 0 else {
+                throw InteractiveSessionError.socketCreationFailed(errno: errno)
             }
-        }
-
-        if let deadline {
-            guard ContinuousClock.now < deadline else { throw InteractiveSessionError.bootstrapResponseTimeout }
-            try NonBlockingFDWriter.setNonBlocking(fd: fd)
-        }
-
-        // A dedicated one-shot attempt never waits in a blocking connect or retries a full backlog.
-        let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
-        let connectResult = withUnsafePointer(to: &addr) { addrPtr in
-            addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPtr in
-                PlatformPOSIX.connect(fd, sockaddrPtr, addrLen)
+            var shouldCloseFD = true
+            defer {
+                if shouldCloseFD {
+                    POSIXDescriptorSupport.shutdownSocketReadWrite(fd)
+                    PlatformPOSIX.close(fd)
+                }
             }
-        }
 
-        if connectResult < 0 {
-            let err = errno
-            if err == ECONNREFUSED || err == ENOENT {
-                // The socket passed validation an instant ago but vanished or refused during the
-                // connection attempt: its listener is mid-teardown or mid-restart (#294).
-                throw InteractiveSessionError.bootstrapSocketUnavailable(errno: err)
+            do {
+                try POSIXDescriptorSupport.setCloseOnExec(fd)
+            } catch let error as POSIXDescriptorConfigurationError {
+                throw InteractiveSessionError.descriptorConfigurationFailed(errno: error.errnoValue)
             }
-            throw InteractiveSessionError.connectFailed(errno: err)
-        }
 
-        #if DEBUG
-            afterConnect?()
-        #endif
-        do {
-            try directory.validateSocket(at: socketURL)
-        } catch let error as MCPBootstrapDirectory.DirectoryError where error.isMissing {
-            // Connected, then the pathname disappeared: the listener is tearing down.
-            throw InteractiveSessionError.bootstrapSocketUnavailable(errno: ENOENT)
-        }
-        logger.debug("Connected to bootstrap socket")
+            // Disable SIGPIPE
+            PlatformPOSIX.disableSigPipe(fd)
 
-        // Send handshake request
-        try sendHandshakeRequest(fd: fd, deadline: deadline)
+            // Set up socket address
+            var addr = sockaddr_un()
+            addr.sun_family = sa_family_t(AF_UNIX)
 
-        // Read handshake response
-        let response = try await readHandshakeResponse(
-            fd: fd,
-            deadline: deadline ?? ContinuousClock.now.advanced(
-                by: .seconds(MCPBootstrapTiming.initialResponseTimeout)
+            let path = socketURL.path
+            guard path.utf8.count < MemoryLayout.size(ofValue: addr.sun_path) else {
+                throw InteractiveSessionError.pathTooLong
+            }
+
+            withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+                path.withCString { cstr in
+                    _ = strcpy(UnsafeMutableRawPointer(ptr).assumingMemoryBound(to: CChar.self), cstr)
+                }
+            }
+
+            if let deadline {
+                guard ContinuousClock.now < deadline else { throw InteractiveSessionError.bootstrapResponseTimeout }
+                try NonBlockingFDWriter.setNonBlocking(fd: fd)
+            }
+
+            // A dedicated one-shot attempt never waits in a blocking connect or retries a full backlog.
+            let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
+            let connectResult = withUnsafePointer(to: &addr) { addrPtr in
+                addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPtr in
+                    PlatformPOSIX.connect(fd, sockaddrPtr, addrLen)
+                }
+            }
+
+            if connectResult < 0 {
+                let err = errno
+                if err == ECONNREFUSED || err == ENOENT {
+                    // The socket passed validation an instant ago but vanished or refused during the
+                    // connection attempt: its listener is mid-teardown or mid-restart (#294).
+                    throw InteractiveSessionError.bootstrapSocketUnavailable(errno: err)
+                }
+                throw InteractiveSessionError.connectFailed(errno: err)
+            }
+
+            #if DEBUG
+                afterConnect?()
+            #endif
+            do {
+                try directory.validateSocket(at: socketURL)
+            } catch let error as MCPBootstrapDirectory.DirectoryError where error.isMissing {
+                // Connected, then the pathname disappeared: the listener is tearing down.
+                throw InteractiveSessionError.bootstrapSocketUnavailable(errno: ENOENT)
+            }
+            logger.debug("Connected to bootstrap socket")
+
+            // Send handshake request
+            try sendHandshakeRequest(fd: fd, deadline: deadline)
+
+            // Read handshake response
+            let response = try await readHandshakeResponse(
+                fd: fd,
+                deadline: deadline ?? ContinuousClock.now.advanced(
+                    by: .seconds(MCPBootstrapTiming.initialResponseTimeout)
+                )
             )
-        )
 
-        switch response.type {
-        case "accepted":
-            if (clientName == AgentsMapDirectSend.clientName && response.agentsMapDirectSendVersion != 1)
-                || (clientName == ExternalClientSend.clientName && response.externalClientSendVersion != 1)
-            {
-                // Older apps can otherwise display their generic client approval before the
-                // private method has a chance to return method-not-found.
-                throw AgentsMapDirectSendCLI.CallFailure.unsupportedMethod
+            switch response.type {
+            case "accepted":
+                if (clientName == AgentsMapDirectSend.clientName && response.agentsMapDirectSendVersion != 1)
+                    || (clientName == ExternalClientSend.clientName && response.externalClientSendVersion != 1)
+                {
+                    // Older apps can otherwise display their generic client approval before the
+                    // private method has a chance to return method-not-found.
+                    throw AgentsMapDirectSendCLI.CallFailure.unsupportedMethod
+                }
+                logger.debug("Bootstrap handshake accepted")
+                shouldCloseFD = false
+                return fd
+
+            case "rejected":
+                if response.errorCode == MCPBootstrapErrorCode.approvalDenied.rawValue {
+                    throw InteractiveSessionError.approvalDenied
+                }
+                throw InteractiveSessionError.handshakeFailed(reason: response.reason ?? "Rejected by server")
+
+            default:
+                throw InteractiveSessionError.handshakeFailed(reason: "Unknown response: \(response.type)")
             }
-            logger.debug("Bootstrap handshake accepted")
-            shouldCloseFD = false
-            return fd
-
-        case "rejected":
-            if response.errorCode == MCPBootstrapErrorCode.approvalDenied.rawValue {
-                throw InteractiveSessionError.approvalDenied
-            }
-            throw InteractiveSessionError.handshakeFailed(reason: response.reason ?? "Rejected by server")
-
-        default:
-            throw InteractiveSessionError.handshakeFailed(reason: "Unknown response: \(response.type)")
-        }
+        #endif
     }
 
     static func interactiveBootstrapRequest(
@@ -2478,92 +2484,94 @@ actor InteractiveMCPClientSession {
         )
     }
 
-    private func sendHandshakeRequest(fd: Int32, deadline: ContinuousClock.Instant?) throws {
-        let request = try Self.interactiveBootstrapRequest(
-            sessionToken: sessionToken, clientName: clientName, environment: ProcessInfo.processInfo.environment
-        )
-
-        guard let jsonData = try? JSONEncoder().encode(request) else {
-            throw InteractiveSessionError.handshakeFailed(reason: "Failed to encode request")
-        }
-
-        var payload = jsonData
-        payload.append(UInt8(ascii: "\n"))
-
-        do {
-            try NonBlockingFDWriter.writeAll(
-                payload,
-                to: fd,
-                stallTimeout: MCPBootstrapTiming.initialRequestWriteTimeout,
-                absoluteDeadline: deadline
+    #if !os(Windows)
+        private func sendHandshakeRequest(fd: Int32, deadline: ContinuousClock.Instant?) throws {
+            let request = try Self.interactiveBootstrapRequest(
+                sessionToken: sessionToken, clientName: clientName, environment: ProcessInfo.processInfo.environment
             )
-        } catch let error as NonBlockingFDWriteError {
-            switch error {
-            case .cancelled:
-                throw InteractiveSessionError.cancelled
-            case let .fcntlFailed(errno):
-                throw InteractiveSessionError.descriptorConfigurationFailed(errno: errno)
-            case let .pollFailed(errno):
-                throw InteractiveSessionError.pollFailed(errno: errno)
-            case .localTimeout:
-                throw InteractiveSessionError.writeFailed(errno: ETIMEDOUT)
-            case .brokenPipe:
-                throw InteractiveSessionError.writeFailed(errno: EPIPE)
-            case let .writeFailed(errno, _, _):
-                throw InteractiveSessionError.writeFailed(errno: errno)
-            }
-        }
-    }
 
-    private func readHandshakeResponse(
-        fd: Int32,
-        deadline: ContinuousClock.Instant
-    ) async throws -> MCPBootstrapResponse {
-        var buffer = Data()
-        let readBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: 4096)
-        defer { readBuffer.deallocate() }
-
-        while ContinuousClock.now < deadline {
-            if Task.isCancelled {
-                throw InteractiveSessionError.cancelled
+            guard let jsonData = try? JSONEncoder().encode(request) else {
+                throw InteractiveSessionError.handshakeFailed(reason: "Failed to encode request")
             }
 
-            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-            let remaining = ContinuousClock.now.duration(to: deadline).components
-            let milliseconds = remaining.seconds > 0
-                ? 100 : Int32(clamping: remaining.attoseconds / 1_000_000_000_000_000)
-            let pollResult = poll(&pfd, 1, min(100, max(1, milliseconds)))
+            var payload = jsonData
+            payload.append(UInt8(ascii: "\n"))
 
-            if pollResult < 0 {
-                if errno == EINTR { continue }
-                throw InteractiveSessionError.pollFailed(errno: errno)
-            }
-
-            if pollResult == 0 { continue }
-
-            if pfd.revents & Int16(POLLHUP | POLLERR) != 0 {
-                throw InteractiveSessionError.connectionReset
-            }
-
-            let bytesRead = PlatformPOSIX.read(fd, readBuffer, 4096)
-            if bytesRead <= 0 {
-                if bytesRead < 0, errno == EAGAIN || errno == EINTR { continue }
-                throw InteractiveSessionError.serverClosed
-            }
-
-            buffer.append(readBuffer, count: bytesRead)
-
-            if let newlineIndex = buffer.firstIndex(of: UInt8(ascii: "\n")) {
-                let jsonData = buffer[..<newlineIndex]
-                guard let response = try? JSONDecoder().decode(MCPBootstrapResponse.self, from: Data(jsonData)) else {
-                    throw InteractiveSessionError.handshakeFailed(reason: "Invalid response JSON")
+            do {
+                try NonBlockingFDWriter.writeAll(
+                    payload,
+                    to: fd,
+                    stallTimeout: MCPBootstrapTiming.initialRequestWriteTimeout,
+                    absoluteDeadline: deadline
+                )
+            } catch let error as NonBlockingFDWriteError {
+                switch error {
+                case .cancelled:
+                    throw InteractiveSessionError.cancelled
+                case let .fcntlFailed(errno):
+                    throw InteractiveSessionError.descriptorConfigurationFailed(errno: errno)
+                case let .pollFailed(errno):
+                    throw InteractiveSessionError.pollFailed(errno: errno)
+                case .localTimeout:
+                    throw InteractiveSessionError.writeFailed(errno: ETIMEDOUT)
+                case .brokenPipe:
+                    throw InteractiveSessionError.writeFailed(errno: EPIPE)
+                case let .writeFailed(errno, _, _):
+                    throw InteractiveSessionError.writeFailed(errno: errno)
                 }
-                return response
             }
         }
 
-        throw InteractiveSessionError.bootstrapResponseTimeout
-    }
+        private func readHandshakeResponse(
+            fd: Int32,
+            deadline: ContinuousClock.Instant
+        ) async throws -> MCPBootstrapResponse {
+            var buffer = Data()
+            let readBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: 4096)
+            defer { readBuffer.deallocate() }
+
+            while ContinuousClock.now < deadline {
+                if Task.isCancelled {
+                    throw InteractiveSessionError.cancelled
+                }
+
+                var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                let remaining = ContinuousClock.now.duration(to: deadline).components
+                let milliseconds = remaining.seconds > 0
+                    ? 100 : Int32(clamping: remaining.attoseconds / 1_000_000_000_000_000)
+                let pollResult = poll(&pfd, 1, min(100, max(1, milliseconds)))
+
+                if pollResult < 0 {
+                    if errno == EINTR { continue }
+                    throw InteractiveSessionError.pollFailed(errno: errno)
+                }
+
+                if pollResult == 0 { continue }
+
+                if pfd.revents & Int16(POLLHUP | POLLERR) != 0 {
+                    throw InteractiveSessionError.connectionReset
+                }
+
+                let bytesRead = PlatformPOSIX.read(fd, readBuffer, 4096)
+                if bytesRead <= 0 {
+                    if bytesRead < 0, errno == EAGAIN || errno == EINTR { continue }
+                    throw InteractiveSessionError.serverClosed
+                }
+
+                buffer.append(readBuffer, count: bytesRead)
+
+                if let newlineIndex = buffer.firstIndex(of: UInt8(ascii: "\n")) {
+                    let jsonData = buffer[..<newlineIndex]
+                    guard let response = try? JSONDecoder().decode(MCPBootstrapResponse.self, from: Data(jsonData)) else {
+                        throw InteractiveSessionError.handshakeFailed(reason: "Invalid response JSON")
+                    }
+                    return response
+                }
+            }
+
+            throw InteractiveSessionError.bootstrapResponseTimeout
+        }
+    #endif
 }
 
 // MARK: - Errors
