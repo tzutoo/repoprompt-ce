@@ -273,8 +273,8 @@ public enum PlatformUTType: String, Sendable, Equatable {
     /// in the ucrt overlay, and no Windows-compiled code calls them.
     public enum PlatformPOSIX {
         #if os(Windows)
-            typealias mode_t = UInt32
-            typealias off_t = Int64
+            public typealias mode_t = UInt32
+            public typealias off_t = Int64
             private static let atFDCWD: Int32 = -100
         #endif
 
