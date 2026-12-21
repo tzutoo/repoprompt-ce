@@ -1,5 +1,5 @@
 {
-  "originHash" : "c8edaad1bc1a62756b5ff0c09ae603f67c458008df815bff60eb0be64caab4ca",
+  "originHash" : "ca5058df14d16c727a4e379d38b41a669da4153c8c54ccbf3b442854e35f3837",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -300,7 +300,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/tzutoo/SwiftAnthropic",
       "state" : {
-        "revision" : "424413beaee90267e4ead24f3d7776630703fb76"
+        "revision" : "cdabcdbe036134ec5b95f2eca9218bc688f46f01"
       }
     },
     {

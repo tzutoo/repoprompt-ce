@@ -45,7 +45,7 @@ var packageDependencies: [Package.Dependency] = [
     .package(url: "https://github.com/tree-sitter/tree-sitter-c-sharp.git", exact: "0.23.5"),
     .package(url: "https://github.com/tree-sitter/tree-sitter-cpp", exact: "0.23.4"),
     .package(url: "https://github.com/tree-sitter/tree-sitter-php.git", exact: "0.24.2"),
-    .package(url: "https://github.com/tzutoo/SwiftAnthropic", revision: "424413beaee90267e4ead24f3d7776630703fb76"),
+    .package(url: "https://github.com/tzutoo/SwiftAnthropic", revision: "cdabcdbe036134ec5b95f2eca9218bc688f46f01"),
     .package(url: "https://github.com/tzutoo/SwiftOpenAI", revision: "437a17032fbf0ba80a824ca3cf167c4a16472ced"),
     .package(url: "https://github.com/loopwork-ai/JSONSchema.git", exact: "1.3.0"),
     .package(url: "https://github.com/loopwork-ai/ontology.git", exact: "0.6.0"),
