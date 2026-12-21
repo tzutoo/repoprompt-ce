@@ -1,5 +1,5 @@
 {
-  "originHash" : "aef056cd783315fa7cb8197f84cfd8705c42571c067d6831033f3030a38520ed",
+  "originHash" : "1274307dc833e6f1e7ee3ff4e667eb5bcb7228309b389e8c630b5d102ba67532",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -255,9 +255,9 @@
     {
       "identity" : "swift-sdk",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/repoprompt/swift-sdk.git",
+      "location" : "https://github.com/tzutoo/swift-sdk.git",
       "state" : {
-        "revision" : "1b8ca21c560e7678023e524d9a666220e7d7194c"
+        "revision" : "877d170160e62958792db367b0670ac59013682b"
       }
     },
     {
