@@ -452,7 +452,7 @@ package final class SpillBackedSortedArtifactStore: @unchecked Sendable {
         let suffix = format.fileExtension.isEmpty ? "artifact" : format.fileExtension
         let finalURL = directoryURL.appendingPathComponent("\(token.uuidString.lowercased()).\(suffix)")
         let identity = try lock.withArtifactLock { () throws -> SpillBackedSortedArtifactDescriptorIdentity in
-            guard rename(temporaryURL.path, finalURL.path) == 0 else {
+            guard rpce_rename_path(temporaryURL.path, finalURL.path) == 0 else {
                 throw format.error(.io(operation: "artifact-rename", code: errno))
             }
             do {
@@ -1210,8 +1210,8 @@ package actor SpillBackedSortedArtifactWriter<Format: SpillBackedSortedArtifactF
                 format: format
             )
             try synchronize(descriptor)
-            var status = stat()
-            guard fstat(descriptor, &status) == 0, status.st_size >= 0 else {
+            var status = rpce_stat_t()
+            guard rpce_fstat_fd(descriptor, &status) == 0, status.st_size >= 0 else {
                 throw format.error(.io(operation: "artifact-fstat", code: errno))
             }
             let byteCount = UInt64(status.st_size)
@@ -1407,8 +1407,8 @@ package actor SpillBackedSortedArtifactWriter<Format: SpillBackedSortedArtifactF
         expected: UInt64,
         operation: String
     ) throws {
-        var status = stat()
-        guard fstat(descriptor, &status) == 0, status.st_size >= 0 else {
+        var status = rpce_stat_t()
+        guard rpce_fstat_fd(descriptor, &status) == 0, status.st_size >= 0 else {
             throw format.error(.io(operation: operation, code: errno))
         }
         guard UInt64(status.st_size) == expected else {
@@ -1523,8 +1523,8 @@ private final class SpillRunCatalogWriter<Format: SpillBackedSortedArtifactForma
             SpillBackedSortedArtifactIO.append(count, to: &footer)
             footer.append(digest.finalizeData())
             try SpillBackedSortedArtifactIO.writeAll(footer, to: descriptor, format: format)
-            var status = stat()
-            guard fstat(descriptor, &status) == 0, status.st_size >= 0 else {
+            var status = rpce_stat_t()
+            guard rpce_fstat_fd(descriptor, &status) == 0, status.st_size >= 0 else {
                 throw format.error(.io(operation: "catalog-fstat", code: errno))
             }
             guard UInt64(status.st_size) == byteCount else {
@@ -1536,7 +1536,7 @@ private final class SpillRunCatalogWriter<Format: SpillBackedSortedArtifactForma
             guard closeResult == 0 else {
                 throw format.error(.io(operation: "catalog-close", code: errno))
             }
-            guard rename(incompleteURL.path, finalURL.path) == 0 else {
+            guard rpce_rename_path(incompleteURL.path, finalURL.path) == 0 else {
                 throw format.error(.io(operation: "catalog-rename", code: errno))
             }
             try synchronizeDirectory(finalURL.deletingLastPathComponent())
@@ -1568,7 +1568,7 @@ private final class SpillRunCatalogWriter<Format: SpillBackedSortedArtifactForma
     }
 
     private func synchronizeDirectory(_ url: URL) throws {
-        let descriptor = open(url.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        let descriptor = rpce_open_at(AT_FDCWD, url.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0)
         guard descriptor >= 0 else {
             throw format.error(.io(operation: "catalog-directory-open", code: errno))
         }

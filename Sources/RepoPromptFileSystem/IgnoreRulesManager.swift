@@ -379,8 +379,8 @@ package actor IgnoreRulesManager {
     }
 
     private nonisolated static func mandatoryGitIgnoreControlExists(at url: URL) throws -> Bool {
-        var value = stat()
-        if lstat(url.path, &value) == 0 {
+        var value = rpce_stat_t()
+        if rpce_lstat_path(url.path, &value) == 0 {
             return true
         }
         guard errno == ENOENT else { throw MandatoryGitIgnoreControlError.unavailable }

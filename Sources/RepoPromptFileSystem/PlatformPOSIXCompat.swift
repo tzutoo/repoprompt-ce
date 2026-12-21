@@ -7,13 +7,13 @@ import Foundation
     // overlay's <fcntl.h> constants. Mirrors DomainRuntimePOSIXShim.
     // S_IFMT/S_IFREG/S_IFDIR are provided by the overlay and deliberately
     // not redeclared here.
-    typealias mode_t = UInt32
-    typealias uid_t = UInt32
-    typealias nlink_t = UInt32
-    typealias pid_t = Int32
-    typealias off_t = Int64
-    typealias dev_t = UInt64
-    typealias ino_t = UInt64
+    package typealias mode_t = UInt32
+    package typealias uid_t = UInt32
+    package typealias nlink_t = UInt32
+    package typealias pid_t = Int32
+    package typealias off_t = Int64
+    package typealias dev_t = UInt64
+    package typealias ino_t = UInt64
 
     let S_IFLNK: mode_t = 0o120000
     let S_IRUSR: mode_t = 0o0400
