@@ -654,6 +654,10 @@ var packageTargets: [Target] = [
     .target(
         name: "CSQLite3",
         path: "Vendor/SQLite3",
+        // sqlite3ext.h redefines the API as loadable-extension pointers
+        // (sqlite3_api->...); exposing it lets a dependent module's parse
+        // pick up those macros. The amalgamation inlines what it needs.
+        exclude: ["include/sqlite3ext.h"],
         publicHeadersPath: "include",
         cSettings: [
             .define("SQLITE_THREADSAFE", to: "1"),
