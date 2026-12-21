@@ -266,6 +266,10 @@ int rpce_clone_file_fd_at(int src_fd, int dst_dir_fd, const char *dst_name, uint
 #ifndef ELOOP
 #define ELOOP 40
 #endif
+#ifndef O_ACCMODE
+/* MSVC <fcntl.h> omits O_ACCMODE; access-mode bits occupy the low two bits. */
+#define O_ACCMODE 3
+#endif
 
 static int rpce_io_map_error(DWORD error) {
     switch (error) {
@@ -597,7 +601,9 @@ int rpce_ftruncate_fd(int fd, int64_t length) {
     }
     LARGE_INTEGER position;
     LARGE_INTEGER saved;
-    if (!SetFilePointerEx(handle, (LARGE_INTEGER)0, &saved, FILE_CURRENT)) {
+    LARGE_INTEGER zero;
+    zero.QuadPart = 0;
+    if (!SetFilePointerEx(handle, zero, &saved, FILE_CURRENT)) {
         errno = rpce_io_map_error(GetLastError());
         return -1;
     }

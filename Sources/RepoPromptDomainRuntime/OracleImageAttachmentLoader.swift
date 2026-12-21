@@ -694,7 +694,7 @@ package struct OracleAttachmentLoader {
             inode: info.st_ino,
             generation: generation,
             mode: info.st_mode,
-            size: info.st_size,
+            size: off_t(info.st_size),
             modifiedSeconds: modifiedSeconds,
             modifiedNanoseconds: modifiedNanoseconds,
             changedSeconds: changedSeconds,
