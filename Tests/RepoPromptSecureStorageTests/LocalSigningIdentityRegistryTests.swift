@@ -10,7 +10,8 @@ final class LocalSigningIdentityRegistryTests: XCTestCase {
     private let fingerprint = String(repeating: "AB", count: 32)
 
     func testLoadsOwnerOnlyVersionedRecord() throws {
-        let url = try writeRegistry()
+        #if canImport(Darwin) || canImport(Glibc)
+            let url = try writeRegistry()
 
         XCTAssertEqual(
             LocalSigningIdentityRegistry.load(from: url),
@@ -23,6 +24,7 @@ final class LocalSigningIdentityRegistryTests: XCTestCase {
                 )
             )
         )
+        #endif
     }
 
     func testRejectsMissingWrongOwnerInsecureAndMalformedRegistry() throws {
@@ -30,6 +32,7 @@ final class LocalSigningIdentityRegistryTests: XCTestCase {
         let missing = directory.appendingPathComponent("missing.json")
         XCTAssertEqual(LocalSigningIdentityRegistry.load(from: missing), .failure(.missing))
 
+        #if canImport(Darwin) || canImport(Glibc)
         let valid = try writeRegistry(in: directory)
         XCTAssertEqual(
             LocalSigningIdentityRegistry.load(from: valid, expectedOwnerID: getuid() + 1),
@@ -42,6 +45,7 @@ final class LocalSigningIdentityRegistryTests: XCTestCase {
         try "not-json".write(to: valid, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: valid.path)
         XCTAssertEqual(LocalSigningIdentityRegistry.load(from: valid), .failure(.invalidRecord))
+        #endif
     }
 
     func testSigningContextRequiresMatchingSignedMetadataAndRegistryGeneration() {
