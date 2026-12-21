@@ -14,6 +14,7 @@ static atomic_bool g_rpce_daemon_shutdown_requested = false;
 #endif
 #include <windows.h>
 #include <sddl.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 static wchar_t *rpce_utf8_to_wide_ipc(const char *utf8) {
