@@ -772,7 +772,9 @@ package actor PiNativeSessionController: NativeAgentRuntimeControlling, PiNative
         }
         clearRegisteredExpectedAgentPID()
         guard !shutDown else { return }
-        let exitCode = process?.terminationStatus ?? -1
+        // Stdout EOF can arrive while the child is still exiting;
+        // terminationStatus throws unless the process has finished.
+        let exitCode = process?.isRunning == false ? (process?.terminationStatus ?? -1) : -1
         for (_, completion) in pendingResponses {
             completion(.failure(ControllerError.processTerminated(exitCode, stderr: stderrTailSummary)))
         }

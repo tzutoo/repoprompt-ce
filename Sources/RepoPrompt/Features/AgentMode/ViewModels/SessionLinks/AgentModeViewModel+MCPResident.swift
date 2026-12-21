@@ -246,7 +246,7 @@ extension AgentModeViewModel {
         _ provider: AgentProviderKind?
     ) -> (AgentsMapDirectSend.Status, AgentsMapDirectSend.Reason.Code)? {
         guard let provider,
-              provider == .codexExec || provider.usesClaudeNativeRuntime || provider.acpProviderID != nil
+              provider == .codexExec || provider.usesNativeInteractiveRuntime || provider.acpProviderID != nil
         else { return (.busy, .notSendable) }
         return nil
     }
