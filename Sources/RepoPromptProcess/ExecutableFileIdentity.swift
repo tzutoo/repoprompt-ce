@@ -15,13 +15,15 @@ package struct ExecutableFileIdentity: Equatable {
     package let statusChangeSeconds: Int64
     package let statusChangeNanoseconds: Int64
 
-    private static func realpathString(_ path: String) -> String? {
-        path.withCString { cPath in
-            guard let resolved = realpath(cPath, nil) else { return nil }
-            defer { free(resolved) }
-            return String(cString: resolved)
+    #if !os(Windows)
+        private static func realpathString(_ path: String) -> String? {
+            path.withCString { cPath in
+                guard let resolved = realpath(cPath, nil) else { return nil }
+                defer { free(resolved) }
+                return String(cString: resolved)
+            }
         }
-    }
+    #endif
 
     private static func isAbsolutePath(_ path: String) -> Bool {
         #if os(Windows)

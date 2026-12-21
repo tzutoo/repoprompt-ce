@@ -177,7 +177,7 @@ package enum ProcessLauncher {
                 workingDirectory: workingDirectory,
                 mergeStandardError: mergeStandardError
             )
-        #endif
+        #else
 
         var stdinPipe: [Int32] = [-1, -1]
         var stdoutPipe: [Int32] = [-1, -1]
@@ -449,6 +449,7 @@ package enum ProcessLauncher {
             stdout: stdoutHandle,
             stderr: stderrHandle
         )
+        #endif
     }
 
     #if os(Windows)

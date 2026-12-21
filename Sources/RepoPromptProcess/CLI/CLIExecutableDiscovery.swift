@@ -86,11 +86,15 @@ package enum CLIExecutableDiscovery {
     /// The resolved real path for dedupe and exclusion comparisons. Falls back to a
     /// standardized absolute path when `realpath` cannot resolve the candidate.
     package static func resolvedRealPath(_ path: String) -> String {
-        if let resolved = realpath(path, nil) {
-            defer { free(resolved) }
-            return String(cString: resolved)
-        }
-        return URL(fileURLWithPath: path).standardizedFileURL.path
+        #if os(Windows)
+            return URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        #else
+            if let resolved = realpath(path, nil) {
+                defer { free(resolved) }
+                return String(cString: resolved)
+            }
+            return URL(fileURLWithPath: path).standardizedFileURL.path
+        #endif
     }
 
     private static func absoluteSearchDirectory(_ directory: String, baseDirectoryPath: String) -> String {

@@ -106,32 +106,39 @@ private final class ProcessDescriptorCleanup: @unchecked Sendable {
 /// Owns stdin until DispatchIO closes it, including after a bounded caller return.
 /// DispatchIO serializes channel operations; its cleanup callback alone closes the handle.
 package final class ProcessInputWriter: @unchecked Sendable {
-    private let channel: DispatchIO
+    private let channel: DispatchIO?
     private let queue = DispatchQueue(label: "RepoPromptProcess.bufferedInput")
 
     package init(fileHandle: FileHandle, data: Data?) {
         #if os(Windows)
-            channel = DispatchIO(type: .stream, fileDescriptor: Int(fileHandle.fileDescriptor), queue: queue) { _ in
+            // FileHandle.fileDescriptor is unavailable on Windows; write
+            // synchronously on the dedicated queue instead of via DispatchIO.
+            channel = nil
+            queue.async {
+                if let data, !data.isEmpty {
+                    try? fileHandle.write(contentsOf: data)
+                }
                 try? fileHandle.close()
             }
         #else
             channel = DispatchIO(type: .stream, fileDescriptor: fileHandle.fileDescriptor, queue: queue) { _ in
                 try? fileHandle.close()
             }
-        #endif
-        if let data, !data.isEmpty {
-            let bytes = data.withUnsafeBytes { DispatchData(bytes: $0) }
-            let channel = channel
-            channel.write(offset: 0, data: bytes, queue: queue) { done, _, _ in
-                if done { channel.close() }
+            if let data, !data.isEmpty {
+                let bytes = data.withUnsafeBytes { DispatchData(bytes: $0) }
+                if let channel {
+                    channel.write(offset: 0, data: bytes, queue: queue) { done, _, _ in
+                        if done { channel.close() }
+                    }
+                }
+            } else {
+                channel?.close()
             }
-        } else {
-            channel.close()
-        }
+        #endif
     }
 
     package func stop() {
-        channel.close(flags: .stop)
+        channel?.close(flags: .stop)
     }
 }
 

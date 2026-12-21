@@ -626,7 +626,7 @@ package actor CLIEnvironmentCache {
 /// retains the write end after the login shell exits. Buffer access stays on one
 /// serial queue; a completed drain is the only path that exposes its contents.
 final class ShellOutputCapture: @unchecked Sendable {
-    private let channel: DispatchIO
+    private let channel: DispatchIO?
     private let queue = DispatchQueue(label: "RepoPromptProcess.loginShellOutput", qos: .userInitiated)
     private let completion = DispatchGroup()
     private var data = Data()
@@ -639,19 +639,33 @@ final class ShellOutputCapture: @unchecked Sendable {
         onClosed: (@Sendable () -> Void)? = nil
     ) {
         #if os(Windows)
-            channel = DispatchIO(type: .stream, fileDescriptor: Int(fileHandle.fileDescriptor), queue: queue) { _ in
+            // FileHandle.fileDescriptor is unavailable on Windows; drain
+            // synchronously on the serial queue instead of via DispatchIO.
+            channel = nil
+            completion.enter()
+            queue.async { [self] in
+                beforeRead?()
+                do {
+                    while let chunk = try fileHandle.read(upToCount: 64 * 1024), !chunk.isEmpty {
+                        data.append(contentsOf: chunk)
+                    }
+                } catch {
+                    readError = EIO
+                }
+                completion.leave()
                 try? fileHandle.close()
                 onClosed?()
             }
+            onReadSubmitted?()
         #else
             channel = DispatchIO(type: .stream, fileDescriptor: fileHandle.fileDescriptor, queue: queue) { _ in
                 try? fileHandle.close()
                 onClosed?()
             }
-        #endif
         completion.enter()
         queue.async { [self] in
             beforeRead?()
+            guard let channel else { return }
             channel.read(offset: 0, length: Int.max, queue: queue) { [self] done, chunk, error in
                 if let chunk {
                     data.append(contentsOf: chunk)
@@ -665,6 +679,7 @@ final class ShellOutputCapture: @unchecked Sendable {
             }
             onReadSubmitted?()
         }
+        #endif
     }
 
     func drainedData(deadline: DispatchTime) -> Data? {
@@ -721,6 +736,6 @@ final class ShellOutputCapture: @unchecked Sendable {
     }
 
     func stop() {
-        channel.close(flags: .stop)
+        channel?.close(flags: .stop)
     }
 }
