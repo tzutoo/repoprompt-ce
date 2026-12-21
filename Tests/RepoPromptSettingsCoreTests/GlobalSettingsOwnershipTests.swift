@@ -637,7 +637,11 @@ private final class SettingsLockProcess {
         if process.isRunning {
             process.terminate()
             if exited.wait(timeout: .now() + 5) == .timedOut, process.isRunning {
-                kill(process.processIdentifier, SIGKILL)
+                #if os(Windows)
+                    process.terminate()
+                #else
+                    kill(process.processIdentifier, SIGKILL)
+                #endif
                 _ = exited.wait(timeout: .now() + 5)
             }
         }

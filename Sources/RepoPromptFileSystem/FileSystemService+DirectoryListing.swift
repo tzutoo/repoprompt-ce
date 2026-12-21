@@ -1,12 +1,14 @@
 import Foundation
+import RepoPromptC
 #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
     import Darwin
-#else
+#elseif canImport(Glibc)
     import Glibc
 #endif
 
-#if os(Linux)
-    /// Glibc exposes `DIR` only as an opaque pointer, with no named Swift type.
+#if os(Linux) || os(Windows)
+    /// Glibc exposes `DIR` only as an opaque pointer, with no named Swift type;
+    /// on Windows the dirent machinery is gated out and this type is unused.
     typealias DirectoryStreamPointer = OpaquePointer
 #else
     typealias DirectoryStreamPointer = UnsafeMutablePointer<DIR>
@@ -195,92 +197,96 @@ package extension FileSystemService {
         }
     #endif
 
-    private struct DecodedDirentName {
-        let name: String
-        let bytes: Data
-        let nullTerminatedName: [CChar]
-        let dType: UInt8
-    }
+    #if !os(Windows)
+        private struct DecodedDirentName {
+            let name: String
+            let bytes: Data
+            let nullTerminatedName: [CChar]
+            let dType: UInt8
+        }
+    #endif
 
-    private struct DirentRecordLayout {
-        let recordLengthOffset: Int
-        let nameLengthOffset: Int
-        let typeOffset: Int
-        let nameOffset: Int
-        let nameCapacity: Int
-        let minimumRecordLength: Int
-        let fullStructSize: Int
-        /// BSD dirent carries a declared `d_namlen`; glibc dirent does not,
-        /// so Linux records use the NUL-scan path in `decodeDirentRecord`.
-        let hasDeclaredNameLength: Bool
+    #if !os(Windows)
+        private struct DirentRecordLayout {
+            let recordLengthOffset: Int
+            let nameLengthOffset: Int
+            let typeOffset: Int
+            let nameOffset: Int
+            let nameCapacity: Int
+            let minimumRecordLength: Int
+            let fullStructSize: Int
+            /// BSD dirent carries a declared `d_namlen`; glibc dirent does not,
+            /// so Linux records use the NUL-scan path in `decodeDirentRecord`.
+            let hasDeclaredNameLength: Bool
 
-        static let current: Self = {
-            let recordLengthOffset = MemoryLayout<dirent>.offset(of: \dirent.d_reclen)!
-            let typeOffset = MemoryLayout<dirent>.offset(of: \dirent.d_type)!
-            let nameOffset = MemoryLayout<dirent>.offset(of: \dirent.d_name)!
-            let nameCapacity = MemoryLayout.size(ofValue: dirent().d_name)
-            #if canImport(Darwin)
-                let nameLengthOffset = MemoryLayout<dirent>.offset(of: \dirent.d_namlen)!
-                let hasDeclaredNameLength = true
-            #else
-                let nameLengthOffset = 0
-                let hasDeclaredNameLength = false
-            #endif
-            let scalarFieldsEnd = max(
-                recordLengthOffset + MemoryLayout<UInt16>.size,
-                nameLengthOffset + MemoryLayout<UInt16>.size,
-                typeOffset + MemoryLayout<UInt8>.size
-            )
-            return Self(
-                recordLengthOffset: recordLengthOffset,
-                nameLengthOffset: nameLengthOffset,
-                typeOffset: typeOffset,
-                nameOffset: nameOffset,
-                nameCapacity: nameCapacity,
-                minimumRecordLength: max(scalarFieldsEnd, nameOffset + 1),
-                fullStructSize: MemoryLayout<dirent>.size,
-                hasDeclaredNameLength: hasDeclaredNameLength
-            )
-        }()
-    }
-
-    #if DEBUG
-        struct DirentRecordLayoutForTesting {
-            package let recordLengthOffset: Int
-            package let nameLengthOffset: Int
-            package let typeOffset: Int
-            package let nameOffset: Int
-            package let nameCapacity: Int
-            package let minimumRecordLength: Int
-            package let fullStructSize: Int
+            static let current: Self = {
+                let recordLengthOffset = MemoryLayout<dirent>.offset(of: \dirent.d_reclen)!
+                let typeOffset = MemoryLayout<dirent>.offset(of: \dirent.d_type)!
+                let nameOffset = MemoryLayout<dirent>.offset(of: \dirent.d_name)!
+                let nameCapacity = MemoryLayout.size(ofValue: dirent().d_name)
+                #if canImport(Darwin)
+                    let nameLengthOffset = MemoryLayout<dirent>.offset(of: \dirent.d_namlen)!
+                    let hasDeclaredNameLength = true
+                #else
+                    let nameLengthOffset = 0
+                    let hasDeclaredNameLength = false
+                #endif
+                let scalarFieldsEnd = max(
+                    recordLengthOffset + MemoryLayout<UInt16>.size,
+                    nameLengthOffset + MemoryLayout<UInt16>.size,
+                    typeOffset + MemoryLayout<UInt8>.size
+                )
+                return Self(
+                    recordLengthOffset: recordLengthOffset,
+                    nameLengthOffset: nameLengthOffset,
+                    typeOffset: typeOffset,
+                    nameOffset: nameOffset,
+                    nameCapacity: nameCapacity,
+                    minimumRecordLength: max(scalarFieldsEnd, nameOffset + 1),
+                    fullStructSize: MemoryLayout<dirent>.size,
+                    hasDeclaredNameLength: hasDeclaredNameLength
+                )
+            }()
         }
 
-        static var direntRecordLayoutForTesting: DirentRecordLayoutForTesting {
-            let layout = DirentRecordLayout.current
-            return DirentRecordLayoutForTesting(
-                recordLengthOffset: layout.recordLengthOffset,
-                nameLengthOffset: layout.nameLengthOffset,
-                typeOffset: layout.typeOffset,
-                nameOffset: layout.nameOffset,
-                nameCapacity: layout.nameCapacity,
-                minimumRecordLength: layout.minimumRecordLength,
-                fullStructSize: layout.fullStructSize
-            )
-        }
+        #if DEBUG
+            struct DirentRecordLayoutForTesting {
+                package let recordLengthOffset: Int
+                package let nameLengthOffset: Int
+                package let typeOffset: Int
+                package let nameOffset: Int
+                package let nameCapacity: Int
+                package let minimumRecordLength: Int
+                package let fullStructSize: Int
+            }
 
-        static func decodeDirentRecordForTesting(_ bytes: [UInt8]) -> (name: String, bytes: Data, dType: UInt8)? {
-            bytes.withUnsafeBytes { record in
-                guard let decoded = decodeDirentRecord(record) else { return nil }
+            static var direntRecordLayoutForTesting: DirentRecordLayoutForTesting {
+                let layout = DirentRecordLayout.current
+                return DirentRecordLayoutForTesting(
+                    recordLengthOffset: layout.recordLengthOffset,
+                    nameLengthOffset: layout.nameLengthOffset,
+                    typeOffset: layout.typeOffset,
+                    nameOffset: layout.nameOffset,
+                    nameCapacity: layout.nameCapacity,
+                    minimumRecordLength: layout.minimumRecordLength,
+                    fullStructSize: layout.fullStructSize
+                )
+            }
+
+            static func decodeDirentRecordForTesting(_ bytes: [UInt8]) -> (name: String, bytes: Data, dType: UInt8)? {
+                bytes.withUnsafeBytes { record in
+                    guard let decoded = decodeDirentRecord(record) else { return nil }
+                    return (decoded.name, decoded.bytes, decoded.dType)
+                }
+            }
+
+            static func decodeDirentPointerForTesting(
+                _ entryPtr: UnsafePointer<dirent>
+            ) -> (name: String, bytes: Data, dType: UInt8)? {
+                guard let decoded = decodeDirentName(entryPtr) else { return nil }
                 return (decoded.name, decoded.bytes, decoded.dType)
             }
-        }
-
-        static func decodeDirentPointerForTesting(
-            _ entryPtr: UnsafePointer<dirent>
-        ) -> (name: String, bytes: Data, dType: UInt8)? {
-            guard let decoded = decodeDirentName(entryPtr) else { return nil }
-            return (decoded.name, decoded.bytes, decoded.dType)
-        }
+        #endif
     #endif
 
     @inline(__always)
@@ -288,118 +294,122 @@ package extension FileSystemService {
         name.hasPrefix(".repoprompt.tmp.")
     }
 
-    /// Decodes only the variable-length record returned by `readdir`/`scandir`.
-    /// Reading `entryPtr.pointee` would copy the full imported `dirent`, even when
-    /// the OS-owned record ends much earlier in the directory buffer.
-    private static func decodeDirentName(_ entryPtr: UnsafePointer<dirent>) -> DecodedDirentName? {
-        let layout = DirentRecordLayout.current
-        let rawPointer = UnsafeRawPointer(entryPtr)
-        let recordLength = Int(rawPointer.loadUnaligned(
-            fromByteOffset: layout.recordLengthOffset,
-            as: UInt16.self
-        ))
-        guard recordLength >= layout.minimumRecordLength,
-              recordLength <= layout.fullStructSize
-        else {
-            return nil
-        }
-
-        return decodeDirentRecord(UnsafeRawBufferPointer(start: rawPointer, count: recordLength))
-    }
-
-    private static func decodeDirentRecord(_ record: UnsafeRawBufferPointer) -> DecodedDirentName? {
-        let layout = DirentRecordLayout.current
-        guard record.count >= layout.minimumRecordLength,
-              record.count <= layout.fullStructSize,
-              Int(record.loadUnaligned(
-                  fromByteOffset: layout.recordLengthOffset,
-                  as: UInt16.self
-              )) == record.count
-        else {
-            return nil
-        }
-
-        let availableNameBytes = min(record.count - layout.nameOffset, layout.nameCapacity)
-        let declaredNameLength = layout.hasDeclaredNameLength
-            ? Int(record.loadUnaligned(
-                fromByteOffset: layout.nameLengthOffset,
+    #if !os(Windows)
+        /// Decodes only the variable-length record returned by `readdir`/`scandir`.
+        /// Reading `entryPtr.pointee` would copy the full imported `dirent`, even when
+        /// the OS-owned record ends much earlier in the directory buffer.
+        private static func decodeDirentName(_ entryPtr: UnsafePointer<dirent>) -> DecodedDirentName? {
+            let layout = DirentRecordLayout.current
+            let rawPointer = UnsafeRawPointer(entryPtr)
+            let recordLength = Int(rawPointer.loadUnaligned(
+                fromByteOffset: layout.recordLengthOffset,
                 as: UInt16.self
             ))
-            : 0
-        let length: Int
-        if declaredNameLength > 0 {
-            guard declaredNameLength < availableNameBytes,
-                  record[layout.nameOffset + declaredNameLength] == 0
+            guard recordLength >= layout.minimumRecordLength,
+                  recordLength <= layout.fullStructSize
             else {
                 return nil
             }
-            length = declaredNameLength
-        } else {
-            var nulIndex: Int?
-            for index in 0 ..< availableNameBytes where record[layout.nameOffset + index] == 0 {
-                nulIndex = index
-                break
-            }
-            guard let nulIndex else { return nil }
-            length = nulIndex
+
+            return decodeDirentRecord(UnsafeRawBufferPointer(start: rawPointer, count: recordLength))
         }
-        guard length > 0, let recordBaseAddress = record.baseAddress else { return nil }
 
-        let namePointer = recordBaseAddress.advanced(by: layout.nameOffset)
-        let bytes = Data(bytes: namePointer, count: length)
-        var nullTerminatedName = bytes.map { CChar(bitPattern: $0) }
-        nullTerminatedName.append(0)
-        return DecodedDirentName(
-            name: String(decoding: bytes, as: UTF8.self),
-            bytes: bytes,
-            nullTerminatedName: nullTerminatedName,
-            dType: record.loadUnaligned(fromByteOffset: layout.typeOffset, as: UInt8.self)
-        )
-    }
-
-    private static func descriptorRelativeMode(
-        dir: DirectoryStreamPointer,
-        name: [CChar]
-    ) -> UInt16 {
-        let fd = dirfd(dir)
-        guard fd >= 0 else { return 0 }
-        var status = stat()
-        let result = name.withUnsafeBufferPointer { buffer -> Int32 in
-            guard let base = buffer.baseAddress else { return -1 }
-            return fstatat(fd, base, &status, AT_SYMLINK_NOFOLLOW)
-        }
-        return result == 0 ? UInt16(truncatingIfNeeded: status.st_mode) : 0
-    }
-
-    private static func fileTypeFallback(
-        dir: DirectoryStreamPointer,
-        name: [CChar]
-    ) -> (isDir: Bool, isSym: Bool, statError: Int32?) {
-        let fd = dirfd(dir)
-        guard fd >= 0 else { return (false, false, EBADF) }
-
-        return name.withUnsafeBufferPointer { buffer in
-            guard let base = buffer.baseAddress else { return (false, false, EINVAL) }
-            var status = stat()
-            guard fstatat(fd, base, &status, AT_SYMLINK_NOFOLLOW) == 0 else {
-                let code = errno
-                return (false, false, code == ENOENT || code == ENOTDIR ? nil : code)
+        private static func decodeDirentRecord(_ record: UnsafeRawBufferPointer) -> DecodedDirentName? {
+            let layout = DirentRecordLayout.current
+            guard record.count >= layout.minimumRecordLength,
+                  record.count <= layout.fullStructSize,
+                  Int(record.loadUnaligned(
+                      fromByteOffset: layout.recordLengthOffset,
+                      as: UInt16.self
+                  )) == record.count
+            else {
+                return nil
             }
-            let entryType = status.st_mode & S_IFMT
-            guard entryType == S_IFLNK else { return (entryType == S_IFDIR, false, nil) }
 
-            guard fstatat(fd, base, &status, 0) == 0 else {
-                let code = errno
-                switch code {
-                case ENOENT, ENOTDIR, ELOOP:
-                    return (false, true, nil)
-                default:
-                    return (false, true, code)
+            let availableNameBytes = min(record.count - layout.nameOffset, layout.nameCapacity)
+            let declaredNameLength = layout.hasDeclaredNameLength
+                ? Int(record.loadUnaligned(
+                    fromByteOffset: layout.nameLengthOffset,
+                    as: UInt16.self
+                ))
+                : 0
+            let length: Int
+            if declaredNameLength > 0 {
+                guard declaredNameLength < availableNameBytes,
+                      record[layout.nameOffset + declaredNameLength] == 0
+                else {
+                    return nil
                 }
+                length = declaredNameLength
+            } else {
+                var nulIndex: Int?
+                for index in 0 ..< availableNameBytes where record[layout.nameOffset + index] == 0 {
+                    nulIndex = index
+                    break
+                }
+                guard let nulIndex else { return nil }
+                length = nulIndex
             }
-            return ((status.st_mode & S_IFMT) == S_IFDIR, true, nil)
+            guard length > 0, let recordBaseAddress = record.baseAddress else { return nil }
+
+            let namePointer = recordBaseAddress.advanced(by: layout.nameOffset)
+            let bytes = Data(bytes: namePointer, count: length)
+            var nullTerminatedName = bytes.map { CChar(bitPattern: $0) }
+            nullTerminatedName.append(0)
+            return DecodedDirentName(
+                name: String(decoding: bytes, as: UTF8.self),
+                bytes: bytes,
+                nullTerminatedName: nullTerminatedName,
+                dType: record.loadUnaligned(fromByteOffset: layout.typeOffset, as: UInt8.self)
+            )
         }
-    }
+    #endif
+
+    #if !os(Windows)
+        private static func descriptorRelativeMode(
+            dir: DirectoryStreamPointer,
+            name: [CChar]
+        ) -> UInt16 {
+            let fd = dirfd(dir)
+            guard fd >= 0 else { return 0 }
+            var status = stat()
+            let result = name.withUnsafeBufferPointer { buffer -> Int32 in
+                guard let base = buffer.baseAddress else { return -1 }
+                return fstatat(fd, base, &status, AT_SYMLINK_NOFOLLOW)
+            }
+            return result == 0 ? UInt16(truncatingIfNeeded: status.st_mode) : 0
+        }
+
+        private static func fileTypeFallback(
+            dir: DirectoryStreamPointer,
+            name: [CChar]
+        ) -> (isDir: Bool, isSym: Bool, statError: Int32?) {
+            let fd = dirfd(dir)
+            guard fd >= 0 else { return (false, false, EBADF) }
+
+            return name.withUnsafeBufferPointer { buffer in
+                guard let base = buffer.baseAddress else { return (false, false, EINVAL) }
+                var status = stat()
+                guard fstatat(fd, base, &status, AT_SYMLINK_NOFOLLOW) == 0 else {
+                    let code = errno
+                    return (false, false, code == ENOENT || code == ENOTDIR ? nil : code)
+                }
+                let entryType = status.st_mode & S_IFMT
+                guard entryType == S_IFLNK else { return (entryType == S_IFDIR, false, nil) }
+
+                guard fstatat(fd, base, &status, 0) == 0 else {
+                    let code = errno
+                    switch code {
+                    case ENOENT, ENOTDIR, ELOOP:
+                        return (false, true, nil)
+                    default:
+                        return (false, true, code)
+                    }
+                }
+                return ((status.st_mode & S_IFMT) == S_IFDIR, true, nil)
+            }
+        }
+    #endif
 
     #if DEBUG
         /// Test-only `readdir` fault injection, consulted with the directory path and the
@@ -409,28 +419,30 @@ package extension FileSystemService {
         @TaskLocal static var readdirFaultForTesting: (@Sendable (_ path: String, _ callIndex: Int) -> Int32?)?
     #endif
 
-    @inline(__always)
-    private static func nextDirectoryEntry(
-        _ dir: DirectoryStreamPointer,
-        path: String,
-        callIndex: Int
-    ) -> UnsafeMutablePointer<dirent>? {
-        #if DEBUG
-            if let fault = readdirFaultForTesting, let code = fault(path, callIndex) {
-                errno = code
-                return nil
-            }
-        #endif
-        return readdir(dir)
-    }
+    #if !os(Windows)
+        @inline(__always)
+        private static func nextDirectoryEntry(
+            _ dir: DirectoryStreamPointer,
+            path: String,
+            callIndex: Int
+        ) -> UnsafeMutablePointer<dirent>? {
+            #if DEBUG
+                if let fault = readdirFaultForTesting, let code = fault(path, callIndex) {
+                    errno = code
+                    return nil
+                }
+            #endif
+            return readdir(dir)
+        }
+    #endif
 
     /// Classifies a directory path with `stat` (following symlinks, like
     /// `FileManager.fileExists(atPath:isDirectory:)`). `ENOENT` / `ENOTDIR` and existing
     /// non-directories are definitive absences; every other failure (`EACCES`, `EPERM`,
     /// `EIO`, `ESTALE`, `ELOOP`, ...) leaves presence unknown and throws.
     static func directoryPresence(atPath path: String) throws -> DirectoryPresence {
-        var status = stat()
-        guard stat(path, &status) == 0 else {
+        var status = rpce_stat_t()
+        guard rpce_stat_path(path, &status) == 0 else {
             let code = errno
             switch code {
             case ENOENT, ENOTDIR:
@@ -439,203 +451,308 @@ package extension FileSystemService {
                 throw DirectoryListingError.statFailed(path, posixCode: code)
             }
         }
-        return (status.st_mode & S_IFMT) == S_IFDIR ? .directory : .absent
+        return (status.st_mode & UInt32(S_IFMT)) == UInt32(S_IFDIR) ? .directory : .absent
     }
 
     /// Enhanced directory listing that also detects ignore files
     static func listDirectoryWithIgnoreDetection(_ path: String) throws -> DirectoryScanResult {
-        // Open the directory
-        guard let dir = opendir(path) else {
-            let code = errno
-            switch code {
-            case ENOENT:
-                throw DirectoryListingError.missingDirectory(path)
-            case ENOTDIR:
-                throw DirectoryListingError.notADirectory(path)
-            case EACCES, EPERM:
-                throw DirectoryListingError.accessDenied(path)
-            default:
-                throw DirectoryListingError.openFailed(path, posixCode: code)
-            }
-        }
-        defer {
-            closedir(dir) // Ensure the directory is closed when done
-        }
-
-        var entries = [DirEntry]()
-        var hasGitignore = false
-        var hasRepoIgnore = false
-        var hasCursorignore = false
-        var readCallIndex = 0
-
-        // Iterate over directory entries
-        while true {
-            errno = 0 // Reset errno before each readdir call
-            guard let direntPtr = nextDirectoryEntry(dir, path: path, callIndex: readCallIndex) else {
+        #if os(Windows)
+            return try listDirectoryWithIgnoreDetectionWindows(path)
+        #else
+            // Open the directory
+            guard let dir = opendir(path) else {
                 let code = errno
-                if code != 0 {
-                    // A partial listing would make every unread child look deleted to diffing callers.
-                    throw DirectoryListingError.readFailed(path, posixCode: code)
+                switch code {
+                case ENOENT:
+                    throw DirectoryListingError.missingDirectory(path)
+                case ENOTDIR:
+                    throw DirectoryListingError.notADirectory(path)
+                case EACCES, EPERM:
+                    throw DirectoryListingError.accessDenied(path)
+                default:
+                    throw DirectoryListingError.openFailed(path, posixCode: code)
                 }
-                break // End of directory
             }
-            readCallIndex += 1
-
-            // Decode and copy the needed bytes before the next readdir call invalidates the record.
-            guard let decoded = decodeDirentName(direntPtr) else {
-                continue
-            }
-            let fileName = decoded.name
-
-            // Skip "." and ".." entries
-            if fileName == "." || fileName == ".." {
-                continue
-            }
-            if Self.isRepoPromptTempFilename(fileName) {
-                continue
-            }
-            // Detect ignore files while we're scanning
-            if fileName == ".gitignore" {
-                hasGitignore = true
-            } else if fileName == ".repo_ignore" {
-                hasRepoIgnore = true
-            } else if fileName == ".cursorignore" {
-                hasCursorignore = true
+            defer {
+                closedir(dir) // Ensure the directory is closed when done
             }
 
-            // d_type was decoded without a full struct copy
-            let dType = decoded.dType
-            var isDir = false
-            var isSym = false
-            var fileTypeStatError: Int32?
+            var entries = [DirEntry]()
+            var hasGitignore = false
+            var hasRepoIgnore = false
+            var hasCursorignore = false
+            var readCallIndex = 0
 
-            switch Int(dType) {
-            case Int(DT_DIR):
-                isDir = true
-            case Int(DT_LNK):
-                let fallback = fileTypeFallback(
-                    dir: dir,
-                    name: decoded.nullTerminatedName
-                )
-                isDir = fallback.isDir
-                isSym = true
-                fileTypeStatError = fallback.statError
-            case Int(DT_UNKNOWN):
-                let fallback = fileTypeFallback(
-                    dir: dir,
-                    name: decoded.nullTerminatedName
-                )
-                isDir = fallback.isDir
-                isSym = fallback.isSym
-                fileTypeStatError = fallback.statError
-            default:
-                break // Regular files and other types don't set isDir or isSym
+            // Iterate over directory entries
+            while true {
+                errno = 0 // Reset errno before each readdir call
+                guard let direntPtr = nextDirectoryEntry(dir, path: path, callIndex: readCallIndex) else {
+                    let code = errno
+                    if code != 0 {
+                        // A partial listing would make every unread child look deleted to diffing callers.
+                        throw DirectoryListingError.readFailed(path, posixCode: code)
+                    }
+                    break // End of directory
+                }
+                readCallIndex += 1
+
+                // Decode and copy the needed bytes before the next readdir call invalidates the record.
+                guard let decoded = decodeDirentName(direntPtr) else {
+                    continue
+                }
+                let fileName = decoded.name
+
+                // Skip "." and ".." entries
+                if fileName == "." || fileName == ".." {
+                    continue
+                }
+                if Self.isRepoPromptTempFilename(fileName) {
+                    continue
+                }
+                // Detect ignore files while we're scanning
+                if fileName == ".gitignore" {
+                    hasGitignore = true
+                } else if fileName == ".repo_ignore" {
+                    hasRepoIgnore = true
+                } else if fileName == ".cursorignore" {
+                    hasCursorignore = true
+                }
+
+                // d_type was decoded without a full struct copy
+                let dType = decoded.dType
+                var isDir = false
+                var isSym = false
+                var fileTypeStatError: Int32?
+
+                switch Int(dType) {
+                case Int(DT_DIR):
+                    isDir = true
+                case Int(DT_LNK):
+                    let fallback = fileTypeFallback(
+                        dir: dir,
+                        name: decoded.nullTerminatedName
+                    )
+                    isDir = fallback.isDir
+                    isSym = true
+                    fileTypeStatError = fallback.statError
+                case Int(DT_UNKNOWN):
+                    let fallback = fileTypeFallback(
+                        dir: dir,
+                        name: decoded.nullTerminatedName
+                    )
+                    isDir = fallback.isDir
+                    isSym = fallback.isSym
+                    fileTypeStatError = fallback.statError
+                default:
+                    break // Regular files and other types don't set isDir or isSym
+                }
+
+                // Add the entry to the results
+                entries.append(DirEntry(
+                    name: fileName,
+                    nameBytes: decoded.bytes,
+                    isDir: isDir,
+                    isSym: isSym,
+                    fileSystemMode: descriptorRelativeMode(
+                        dir: dir,
+                        name: decoded.nullTerminatedName
+                    ),
+                    fileTypeStatError: fileTypeStatError
+                ))
             }
 
-            // Add the entry to the results
-            entries.append(DirEntry(
-                name: fileName,
-                nameBytes: decoded.bytes,
-                isDir: isDir,
-                isSym: isSym,
-                fileSystemMode: descriptorRelativeMode(
-                    dir: dir,
-                    name: decoded.nullTerminatedName
-                ),
-                fileTypeStatError: fileTypeStatError
-            ))
-        }
-
-        return DirectoryScanResult(
-            entries: entries,
-            hasGitignore: hasGitignore,
-            hasRepoIgnore: hasRepoIgnore,
-            hasCursorignore: hasCursorignore
-        )
+            return DirectoryScanResult(
+                entries: entries,
+                hasGitignore: hasGitignore,
+                hasRepoIgnore: hasRepoIgnore,
+                hasCursorignore: hasCursorignore
+            )
+        #endif
     }
+
+    #if os(Windows)
+        /// Windows directory scan via the C shim: list entry names from a
+        /// directory fd, then classify each relative to it. Mirrors the
+        /// POSIX scan's error taxonomy (missing/not-a-dir/access-denied/
+        /// open/read failures) and symlink handling.
+        private static func listDirectoryWithIgnoreDetectionWindows(_ path: String) throws -> DirectoryScanResult {
+            let dirfd = rpce_open_at(AT_FDCWD, path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0)
+            guard dirfd >= 0 else {
+                let code = errno
+                switch code {
+                case ENOENT:
+                    throw DirectoryListingError.missingDirectory(path)
+                case ENOTDIR:
+                    throw DirectoryListingError.notADirectory(path)
+                case EACCES, EPERM:
+                    throw DirectoryListingError.accessDenied(path)
+                default:
+                    throw DirectoryListingError.openFailed(path, posixCode: code)
+                }
+            }
+            defer { rpce_close_fd(dirfd) }
+
+            var entryCount = 0
+            guard let names = rpce_list_dir_names(dirfd, &entryCount) else {
+                throw DirectoryListingError.readFailed(path, posixCode: errno)
+            }
+            defer { rpce_free_string_list(names, entryCount) }
+
+            var entries = [DirEntry]()
+            var hasGitignore = false
+            var hasRepoIgnore = false
+            var hasCursorignore = false
+            for index in 0 ..< entryCount {
+                let fileName = String(cString: names[index]!)
+                if fileName == "." || fileName == ".." { continue }
+                if Self.isRepoPromptTempFilename(fileName) { continue }
+                if fileName == ".gitignore" {
+                    hasGitignore = true
+                } else if fileName == ".repo_ignore" {
+                    hasRepoIgnore = true
+                } else if fileName == ".cursorignore" {
+                    hasCursorignore = true
+                }
+
+                var status = rpce_stat_t()
+                var isDir = false
+                var isSym = false
+                var fileTypeStatError: Int32?
+                var fileSystemMode: UInt16 = 0
+                if rpce_fstatat_fd(dirfd, fileName, 0, &status) == 0 {
+                    fileSystemMode = UInt16(truncatingIfNeeded: status.st_mode)
+                    let entryType = status.st_mode & UInt32(S_IFMT)
+                    if entryType == UInt32(S_IFLNK) {
+                        isSym = true
+                        var target = rpce_stat_t()
+                        if rpce_fstatat_fd(dirfd, fileName, 1, &target) == 0 {
+                            isDir = (target.st_mode & UInt32(S_IFDIR) == UInt32(S_IFDIR))
+                        } else {
+                            let code = errno
+                            switch code {
+                            case ENOENT, ENOTDIR, ELOOP:
+                                break
+                            default:
+                                fileTypeStatError = code
+                            }
+                        }
+                    } else {
+                        isDir = entryType == UInt32(S_IFDIR)
+                    }
+                } else {
+                    let code = errno
+                    if code != ENOENT, code != ENOTDIR {
+                        fileTypeStatError = code
+                    }
+                }
+
+                entries.append(DirEntry(
+                    name: fileName,
+                    isDir: isDir,
+                    isSym: isSym,
+                    fileSystemMode: fileSystemMode,
+                    fileTypeStatError: fileTypeStatError
+                ))
+            }
+
+            return DirectoryScanResult(
+                entries: entries,
+                hasGitignore: hasGitignore,
+                hasRepoIgnore: hasRepoIgnore,
+                hasCursorignore: hasCursorignore
+            )
+        }
+    #endif
 
     /// Reads a directory using `scandir(3)`, skipping "." and "..".
     /// Mark it static so it doesn't require an instance of `self`.
     private static func scandirListDirectory(_ path: String) throws -> [DirEntry] {
-        var namelist: UnsafeMutablePointer<UnsafeMutablePointer<dirent>?>? = nil
+        #if os(Windows)
+            // No scandir on Windows; the shim scan reports the same entries
+            // (plus fileSystemMode/stat-error detail the POSIX scandir path
+            // leaves at defaults, which checkedIsDirectory treats strictly).
+            return try listDirectoryWithIgnoreDetectionWindows(path).entries
+        #else
+            var namelist: UnsafeMutablePointer<UnsafeMutablePointer<dirent>?>? = nil
 
-        let count = scandir(path, &namelist, nil, nil)
-        guard count >= 0 else {
-            throw NSError(
-                domain: "scandirListDirectory",
-                code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "Failed to open directory: \(path)"]
-            )
-        }
-        defer {
-            // Free the memory allocated by scandir
+            let count = scandir(path, &namelist, nil, nil)
+            guard count >= 0 else {
+                throw NSError(
+                    domain: "scandirListDirectory",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "Failed to open directory: \(path)"]
+                )
+            }
+            defer {
+                // Free the memory allocated by scandir
+                for i in 0 ..< count {
+                    free(namelist![Int(i)])
+                }
+                free(namelist)
+            }
+
+            var entries = [DirEntry]()
+            entries.reserveCapacity(Int(count))
+
             for i in 0 ..< count {
-                free(namelist![Int(i)])
-            }
-            free(namelist)
-        }
+                // Each scandir record remains owned by this loop until the deferred free.
+                let entryPtr = namelist![Int(i)]!
 
-        var entries = [DirEntry]()
-        entries.reserveCapacity(Int(count))
-
-        for i in 0 ..< count {
-            // Each scandir record remains owned by this loop until the deferred free.
-            let entryPtr = namelist![Int(i)]!
-
-            // Safely convert d_name -> Swift String
-            guard let decoded = decodeDirentName(entryPtr) else {
-                continue
-            }
-            let rawName = decoded.name
-
-            // Skip "." and ".."
-            guard rawName != ".", rawName != ".." else {
-                continue
-            }
-            if Self.isRepoPromptTempFilename(rawName) {
-                continue
-            }
-
-            let dType = decoded.dType
-            var isDir = false
-            var isSym = false
-
-            switch Int(dType) {
-            case Int(DT_DIR):
-                isDir = true
-            case Int(DT_LNK):
-                isSym = true
-                let fullPath = (path as NSString).appendingPathComponent(rawName)
-                var st = stat()
-                if stat(fullPath, &st) == 0,
-                   (st.st_mode & S_IFMT) == S_IFDIR
-                {
-                    isDir = true
+                // Safely convert d_name -> Swift String
+                guard let decoded = decodeDirentName(entryPtr) else {
+                    continue
                 }
-            case Int(DT_UNKNOWN):
-                // If d_type is unknown, do a stat() fallback
-                let fullPath = (path as NSString).appendingPathComponent(rawName)
-                var st = stat()
-                if stat(fullPath, &st) == 0,
-                   (st.st_mode & S_IFMT) == S_IFDIR
-                {
-                    isDir = true
+                let rawName = decoded.name
+
+                // Skip "." and ".."
+                guard rawName != ".", rawName != ".." else {
+                    continue
                 }
-            default:
-                // e.g. DT_REG (regular file), DT_FIFO, DT_CHR, etc.
-                break
+                if Self.isRepoPromptTempFilename(rawName) {
+                    continue
+                }
+
+                let dType = decoded.dType
+                var isDir = false
+                var isSym = false
+
+                switch Int(dType) {
+                case Int(DT_DIR):
+                    isDir = true
+                case Int(DT_LNK):
+                    isSym = true
+                    let fullPath = (path as NSString).appendingPathComponent(rawName)
+                    var st = stat()
+                    if stat(fullPath, &st) == 0,
+                       (st.st_mode & S_IFMT) == S_IFDIR
+                    {
+                        isDir = true
+                    }
+                case Int(DT_UNKNOWN):
+                    // If d_type is unknown, do a stat() fallback
+                    let fullPath = (path as NSString).appendingPathComponent(rawName)
+                    var st = stat()
+                    if stat(fullPath, &st) == 0,
+                       (st.st_mode & S_IFMT) == S_IFDIR
+                    {
+                        isDir = true
+                    }
+                default:
+                    // e.g. DT_REG (regular file), DT_FIFO, DT_CHR, etc.
+                    break
+                }
+
+                // Finally, record the entry
+                entries.append(DirEntry(
+                    name: rawName,
+                    nameBytes: decoded.bytes,
+                    isDir: isDir,
+                    isSym: isSym
+                ))
             }
 
-            // Finally, record the entry
-            entries.append(DirEntry(
-                name: rawName,
-                nameBytes: decoded.bytes,
-                isDir: isDir,
-                isSym: isSym
-            ))
-        }
-
-        return entries
+            return entries
+        #endif
     }
 
     /// Physical directory identity (stable for cycle checks).
@@ -647,8 +764,8 @@ package extension FileSystemService {
     /// `stat()` follows symlinks → this returns the target directory identity.
     @inline(__always)
     static func dirID(followingSymlinksAtPath path: String) -> DirID? {
-        var st = stat()
-        guard stat(path, &st) == 0 else { return nil }
+        var st = rpce_stat_t()
+        guard rpce_stat_path(path, &st) == 0 else { return nil }
         return DirID(dev: safeDeviceID(st.st_dev), ino: UInt64(st.st_ino))
     }
 
@@ -660,8 +777,8 @@ package extension FileSystemService {
         followingSymlinksAtPath path: String,
         isSymbolicLink: Bool = false
     ) throws -> DirID? {
-        var st = stat()
-        guard stat(path, &st) == 0 else {
+        var st = rpce_stat_t()
+        guard rpce_stat_path(path, &st) == 0 else {
             let code = errno
             switch code {
             case ENOENT, ENOTDIR:
@@ -678,10 +795,17 @@ package extension FileSystemService {
     /// Canonicalize a path via `realpath()`. Returns nil on ELOOP, missing targets, etc.
     @inline(__always)
     static func realpathString(_ path: String) -> String? {
-        path.withCString { cPath in
-            guard let resolved = realpath(cPath, nil) else { return nil }
-            defer { free(resolved) }
-            return String(cString: resolved)
-        }
+        #if os(Windows)
+            // No portable realpath; Foundation resolves symlinks through URL.
+            // Existence is not checked here (callers stat the result), unlike
+            // realpath's nil-on-missing behavior on POSIX.
+            return URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        #else
+            return path.withCString { cPath in
+                guard let resolved = realpath(cPath, nil) else { return nil }
+                defer { free(resolved) }
+                return String(cString: resolved)
+            }
+        #endif
     }
 }
