@@ -1,10 +1,11 @@
 import Foundation
+import RepoPromptC
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
 import RepoPromptWorkspaceCore
 #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
     import Darwin
-#else
+#elseif canImport(Glibc)
     import Glibc
 #endif
 
@@ -83,9 +84,9 @@ extension FileSystemService {
     }
 
     private func pathIsSymbolicLink(_ path: String) -> Bool {
-        var info = stat()
-        guard lstat(path, &info) == 0 else { return false }
-        return info.st_mode & S_IFMT == S_IFLNK
+        var info = rpce_stat_t()
+        guard rpce_lstat_path(path, &info) == 0 else { return false }
+        return info.st_mode & UInt32(S_IFMT) == UInt32(S_IFLNK)
     }
 
     private func requireRegularMutationSource(relativePath: String) async throws {
@@ -1024,7 +1025,7 @@ extension FileSystemService {
         var temporaryExists = false
         defer {
             if temporaryExists {
-                _ = unlink(temporaryURL.path)
+                _ = rpce_unlink_path(temporaryURL.path)
             }
         }
 
@@ -1130,7 +1131,7 @@ extension FileSystemService {
         // cannot remove a destination directory when the source is a regular file.
         do {
             try data.write(to: tmpURL, options: [])
-            guard rename(tmpURL.path, url.path) == 0 else {
+            guard rpce_rename_path(tmpURL.path, url.path) == 0 else {
                 let code = errno
                 if code == EISDIR || code == ENOTDIR || isDirectory(at: url) {
                     throw FileSystemError.isDirectory
@@ -1165,7 +1166,7 @@ extension FileSystemService {
         preservePartialOutputOnFailure: Bool = false
     ) throws {
         let path = url.path
-        let fd = open(path, openFlags, 0o644)
+        let fd = rpce_open_at(AT_FDCWD, path, openFlags, 0o644)
         if fd == -1 {
             let code = errno
             if code == EISDIR {
@@ -1185,7 +1186,7 @@ extension FileSystemService {
                 guard var base = ptr.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
                 var remaining = data.count
                 while remaining > 0 {
-                    let n = write(fd, base, remaining)
+                    let n = Int(rpce_write_fd(fd, base, remaining))
                     if n < 0 {
                         writeError = errno
                         break
@@ -1203,13 +1204,13 @@ extension FileSystemService {
         }
 
         if writeError == 0 {
-            if fsync(fd) != 0 {
+            if rpce_fsync_fd(fd) != 0 {
                 writeError = errno
             }
         }
 
         // Always attempt to close; prefer first error if any.
-        let closeResult = close(fd)
+        let closeResult = rpce_close_fd(fd)
         if writeError != 0 {
             let error = NSError(
                 domain: NSPOSIXErrorDomain,
