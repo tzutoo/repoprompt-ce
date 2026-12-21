@@ -2,6 +2,7 @@
     import Darwin
 #endif
 import Foundation
+import RepoPromptC
 
 package extension DomainWorkspaceStoragePath {
     /// Outstanding writes still carry the old name. Neither spelling may hide prior history.
@@ -44,9 +45,9 @@ package extension DomainWorkspaceStoragePath {
             try matches(folder: folder) { directory in
                 guard let filename else { return true }
                 guard Self.validComponent(filename) else { throw CocoaError(.fileReadUnknown) }
-                var entry = stat()
-                if fstatat(directory, filename, &entry, AT_SYMLINK_NOFOLLOW) == 0 {
-                    guard entry.st_mode & S_IFMT == S_IFREG else { throw CocoaError(.fileReadUnknown) }
+                var entry = rpce_stat_t()
+                if rpce_fstatat_fd(directory, filename, 0, &entry) == 0 {
+                    guard entry.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG) else { throw CocoaError(.fileReadUnknown) }
                     return true
                 }
                 guard errno == ENOENT else { throw CocoaError(.fileReadUnknown) }
@@ -75,13 +76,13 @@ package extension DomainWorkspaceStoragePath {
             guard !candidates.isEmpty else { return false }
             guard Self.validComponent(folder) else { throw CocoaError(.fileReadUnknown) }
             let flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC
-            let root = open(registered.deletingLastPathComponent().path, flags | O_NOFOLLOW)
+            let root = rpce_open_at(AT_FDCWD, registered.deletingLastPathComponent().path, flags | O_NOFOLLOW, 0)
             guard root >= 0 else { throw CocoaError(.fileReadUnknown) }
-            defer { close(root) }
-            var primary = stat()
-            let exists = fstatat(root, registered.lastPathComponent, &primary, AT_SYMLINK_NOFOLLOW) == 0
+            defer { rpce_close_fd(root) }
+            var primary = rpce_stat_t()
+            let exists = rpce_fstatat_fd(root, registered.lastPathComponent, 0, &primary) == 0
             if exists {
-                guard primary.st_mode & S_IFMT == S_IFDIR else { throw CocoaError(.fileReadUnknown) }
+                guard primary.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR) else { throw CocoaError(.fileReadUnknown) }
             } else if errno != ENOENT {
                 throw CocoaError(.fileReadUnknown)
             }
@@ -101,36 +102,36 @@ package extension DomainWorkspaceStoragePath {
                     let other = openat(root, relative, flags | O_NOFOLLOW_ANY)
                     if other < 0, errno == ENOENT { continue }
                     guard other >= 0 else { throw CocoaError(.fileReadUnknown) }
-                    defer { close(other) }
+                    defer { rpce_close_fd(other) }
                 #else
                     var walked = root
                     var missing = false
                     for part in parts {
-                        let next = openat(walked, part, flags | O_NOFOLLOW)
+                        let next = rpce_open_at(walked, part, flags | O_NOFOLLOW, 0)
                         if next < 0 {
                             if errno == ENOENT { missing = true
                                 break
                             }
-                            if walked != root { close(walked) }
+                            if walked != root { rpce_close_fd(walked) }
                             throw CocoaError(.fileReadUnknown)
                         }
-                        if walked != root { close(walked) }
+                        if walked != root { rpce_close_fd(walked) }
                         walked = next
                     }
                     if missing {
-                        if walked != root { close(walked) }
+                        if walked != root { rpce_close_fd(walked) }
                         continue
                     }
                     let other = walked
-                    defer { close(other) }
+                    defer { rpce_close_fd(other) }
                 #endif
-                var identity = stat()
-                guard fstat(other, &identity) == 0 else { throw CocoaError(.fileReadUnknown) }
+                var identity = rpce_stat_t()
+                guard rpce_fstat_fd(other, &identity) == 0 else { throw CocoaError(.fileReadUnknown) }
                 if exists, primary.st_dev == identity.st_dev, primary.st_ino == identity.st_ino { continue }
-                let child = openat(other, folder, flags | O_NOFOLLOW)
+                let child = rpce_open_at(other, folder, flags | O_NOFOLLOW, 0)
                 if child < 0, errno == ENOENT { continue }
                 guard child >= 0 else { throw CocoaError(.fileReadUnknown) }
-                defer { close(child) }
+                defer { rpce_close_fd(child) }
                 if try check(child) { return true }
             }
             return false
@@ -138,25 +139,16 @@ package extension DomainWorkspaceStoragePath {
 
         /// Only rename needs a listing. Stop on the first potential transcript.
         private static func containsTranscript(_ directory: Int32, prefix: String) throws -> Bool {
-            let fd = fcntl(directory, F_DUPFD_CLOEXEC, 0)
-            guard fd >= 0 else { throw CocoaError(.fileReadUnknown) }
-            guard let stream = fdopendir(fd) else {
-                close(fd)
+            var entryCount = 0
+            guard let entryNames = rpce_list_dir_names(directory, &entryCount) else {
                 throw CocoaError(.fileReadUnknown)
             }
-            defer { closedir(stream) }
-            while true {
-                errno = 0
-                guard let entry = readdir(stream) else {
-                    guard errno == 0 else { throw CocoaError(.fileReadUnknown) }
-                    return false
-                }
-                let length = MemoryLayout.size(ofValue: entry.pointee.d_name)
-                let name = withUnsafePointer(to: &entry.pointee.d_name) {
-                    $0.withMemoryRebound(to: CChar.self, capacity: length) { String(cString: $0) }
-                }
+            defer { rpce_free_string_list(entryNames, entryCount) }
+            for index in 0 ..< entryCount {
+                let name = String(cString: entryNames[index]!)
                 if name.hasPrefix(prefix), name.lowercased().hasSuffix(".json") { return true }
             }
+            return false
         }
     }
 }

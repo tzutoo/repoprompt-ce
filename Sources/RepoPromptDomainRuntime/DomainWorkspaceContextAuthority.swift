@@ -2,6 +2,7 @@
     import Darwin
 #endif
 import Foundation
+import RepoPromptC
 import RepoPromptWorkspaceCore
 
 package enum DomainExternalReloadActivity: Equatable {
@@ -68,13 +69,13 @@ package struct DomainWorkspaceStore {
             // ENOENT can also mean an ancestor is a dangling symlink. Walk to an
             // accessible directory and reconfirm the missing component under it.
             var child = url
-            var info = stat()
-            while lstat(child.path, &info) != 0, errno == ENOENT {
+            var info = rpce_stat_t()
+            while rpce_lstat_path(child.path, &info) != 0, errno == ENOENT {
                 let parent = child.deletingLastPathComponent()
                 guard parent.path != child.path else { return false }
-                if lstat(parent.path, &info) == 0 {
-                    guard access(parent.path, R_OK | X_OK) == 0 else { return false }
-                    return lstat(child.path, &info) != 0 && errno == ENOENT
+                if rpce_lstat_path(parent.path, &info) == 0 {
+                    guard rpce_access_path(parent.path, R_OK | X_OK) == 0 else { return false }
+                    return rpce_lstat_path(child.path, &info) != 0 && errno == ENOENT
                 }
                 guard errno == ENOENT else { return false }
                 child = parent

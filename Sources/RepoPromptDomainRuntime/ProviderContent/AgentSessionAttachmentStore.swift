@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptC
 #if canImport(Darwin)
     import Darwin
 #elseif canImport(Glibc)
@@ -503,8 +504,8 @@ package struct AgentSessionAttachmentStore {
 
     private static func queuedNames(at marker: URL) throws -> Set<String> {
         // corelibs leaves .isSymbolicLinkKey nil; lstat mode bits decide on every platform.
-        var info = stat()
-        guard lstat(marker.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+        var info = rpce_stat_t()
+        guard rpce_lstat_path(marker.path, &info) == 0, info.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG) else {
             throw CocoaError(.fileReadUnknown)
         }
         return try JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: marker))
@@ -595,8 +596,8 @@ package struct AgentSessionAttachmentStore {
     }
 
     private static func isSymbolicLink(_ url: URL) -> Bool {
-        var info = stat()
-        return lstat(url.path, &info) == 0 && info.st_mode & S_IFMT == S_IFLNK
+        var info = rpce_stat_t()
+        return rpce_lstat_path(url.path, &info) == 0 && info.st_mode & UInt32(S_IFMT) == UInt32(S_IFLNK)
     }
 
     private func isRegularFile(_ candidate: URL, directlyIn folder: URL) -> Bool {

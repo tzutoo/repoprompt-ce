@@ -4,6 +4,7 @@
     import Glibc
 #endif
 import Foundation
+import RepoPromptC
 import RepoPromptPlatform
 
 package enum OraclePersistenceError: Error, LocalizedError, Equatable {
@@ -892,8 +893,8 @@ private struct OracleStorageFiles: @unchecked Sendable {
     /// directory. The URL-based FileManager API silently returns [] for a
     /// regular file on Linux, which would read as an empty store.
     func directoryContents(at directory: URL, includingPropertiesForKeys keys: [URLResourceKey]?) throws -> [URL] {
-        var info = stat()
-        if lstat(directory.path, &info) == 0, info.st_mode & mode_t(S_IFMT) != mode_t(S_IFDIR) {
+        var info = rpce_stat_t()
+        if rpce_lstat_path(directory.path, &info) == 0, info.st_mode & UInt32(S_IFMT) != UInt32(S_IFDIR) {
             throw CocoaError(.fileReadUnknown)
         }
         return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)

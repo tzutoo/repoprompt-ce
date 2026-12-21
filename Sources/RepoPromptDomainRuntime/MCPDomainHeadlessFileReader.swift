@@ -4,6 +4,7 @@
     import Glibc
 #endif
 import Foundation
+import RepoPromptC
 import RepoPromptPlatform
 
 /// Bounded physical reads for standalone hosts. Permits stay owned by the worker until it
@@ -65,7 +66,7 @@ package enum MCPDomainHeadlessFileReader {
                                 checkCancellation: cancellation.check, didWait: didWaitForSlot,
                                 warning: onAdmissionWarning
                             )
-                            defer { if let slot { close(slot) } }
+                            defer { if let slot { _ = rpce_close_fd(slot) } }
                             for attempt in 0 ... 1 {
                                 do {
                                     return try readBlocking(
@@ -111,10 +112,10 @@ package enum MCPDomainHeadlessFileReader {
         let fd = try openWithoutSymlinks(path)
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
-        var before = stat()
-        guard fstat(fd, &before) == 0 else { throw ReadError.changedDuringRead }
-        guard before.st_mode & S_IFMT == S_IFREG else { throw ReadError.notRegularFile }
-        guard before.st_size <= maximumBytes else { throw ReadError.tooLarge }
+        var before = rpce_stat_t()
+        guard rpce_fstat_fd(fd, &before) == 0 else { throw ReadError.changedDuringRead }
+        guard before.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG) else { throw ReadError.notRegularFile }
+        guard before.st_size <= Int64(maximumBytes) else { throw ReadError.tooLarge }
         var selection = Lines(startLine: startLine, limit: limit)
         var line = Data()
         var bytesRead = 0
@@ -155,25 +156,17 @@ package enum MCPDomainHeadlessFileReader {
             }
         }
         try cancellation.check()
-        var after = stat()
-        var pathMetadata = stat()
-        guard fstat(fd, &after) == 0, stat(path, &pathMetadata) == 0,
+        var after = rpce_stat_t()
+        var pathMetadata = rpce_stat_t()
+        guard rpce_fstat_fd(fd, &after) == 0, rpce_stat_path(path, &pathMetadata) == 0,
               before.st_size == after.st_size,
               before.st_ino == pathMetadata.st_ino, before.st_dev == pathMetadata.st_dev
         else { throw ReadError.changedDuringRead }
-        #if canImport(Darwin)
-            guard before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
-                  before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
-                  before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec,
-                  before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec
-            else { throw ReadError.changedDuringRead }
-        #else
-            guard before.st_mtim.tv_sec == after.st_mtim.tv_sec,
-                  before.st_mtim.tv_nsec == after.st_mtim.tv_nsec,
-                  before.st_ctim.tv_sec == after.st_ctim.tv_sec,
-                  before.st_ctim.tv_nsec == after.st_ctim.tv_nsec
-            else { throw ReadError.changedDuringRead }
-        #endif
+        guard before.st_mtim.tv_sec == after.st_mtim.tv_sec,
+              before.st_mtim.tv_nsec == after.st_mtim.tv_nsec,
+              before.st_ctim.tv_sec == after.st_ctim.tv_sec,
+              before.st_ctim.tv_nsec == after.st_ctim.tv_nsec
+        else { throw ReadError.changedDuringRead }
         return selection.result
     }
 
@@ -184,30 +177,34 @@ package enum MCPDomainHeadlessFileReader {
         let path = url.path
         guard let first = path.split(separator: "/").first else { return path }
         let anchor = "/" + first
-        var metadata = stat()
-        guard lstat(anchor, &metadata) == 0 else { throw POSIXError(.ENOENT) }
-        guard metadata.st_mode & S_IFMT == S_IFLNK, metadata.st_uid == 0 else { return path }
-        guard let resolved = realpath(anchor, nil) else { throw POSIXError(.EIO) }
-        defer { free(resolved) }
-        return String(cString: resolved) + path.dropFirst(anchor.count)
+        var metadata = rpce_stat_t()
+        guard rpce_lstat_path(anchor, &metadata) == 0 else { throw POSIXError(.ENOENT) }
+        guard metadata.st_mode & UInt32(S_IFMT) == UInt32(S_IFLNK), metadata.st_uid == 0 else { return path }
+        #if os(Windows)
+            return URL(fileURLWithPath: anchor).resolvingSymlinksInPath().path + path.dropFirst(anchor.count)
+        #else
+            guard let resolved = realpath(anchor, nil) else { throw POSIXError(.EIO) }
+            defer { free(resolved) }
+            return String(cString: resolved) + path.dropFirst(anchor.count)
+        #endif
     }
 
     /// The resolver returns a canonical authorized path. Walk it from a trusted descriptor
     /// without following any new symlink, including parent components replaced during admission.
     private static func openWithoutSymlinks(_ path: String) throws -> Int32 {
         let parts = path.split(separator: "/").map(String.init)
-        var directory = open("/", PlatformFileIO.directorySearchOpenFlags | O_NOFOLLOW | O_CLOEXEC)
+        var directory = rpce_open_at(AT_FDCWD, "/", PlatformFileIO.directorySearchOpenFlags | O_NOFOLLOW | O_CLOEXEC, 0)
         guard directory >= 0 else { throw POSIXError(.EIO) }
-        defer { close(directory) }
+        defer { _ = rpce_close_fd(directory) }
         for (index, part) in parts.enumerated() {
             let isLeaf = index == parts.count - 1
             let flags = O_NOFOLLOW | O_CLOEXEC | (isLeaf ? O_RDONLY | O_NONBLOCK : PlatformFileIO.directorySearchOpenFlags)
-            let next = openat(directory, part, flags)
+            let next = rpce_open_at(directory, part, flags, 0)
             guard next >= 0 else {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO, userInfo: [NSFilePathErrorKey: path, "component": part])
             }
             if isLeaf { return next }
-            close(directory)
+            _ = rpce_close_fd(directory)
             directory = next
         }
         throw ReadError.notRegularFile

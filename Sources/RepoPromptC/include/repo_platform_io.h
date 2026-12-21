@@ -64,6 +64,66 @@ int rpce_clone_file_path(const char *src_path, const char *dst_path);
 // Returns 0 on success or POSIX errno on failure.
 int rpce_clone_file_fd_at(int src_fd, int dst_dir_fd, const char *dst_name, uint32_t flags);
 
+// POSIX-style stat snapshot for the domain runtime's mutation fences.
+// Field names mirror POSIX stat members so call sites read identically on
+// every platform. Windows synthesizes mode from file attributes (regular
+// files report 0600, directories 0700, symlinks 0777) and uid/gid as 0
+// (self); inode/device come from the volume serial and file index.
+typedef struct {
+    uint32_t st_mode;
+    uint32_t st_uid;
+    uint32_t st_gid;
+    int64_t st_size;
+    struct {
+        int64_t tv_sec;
+        int64_t tv_nsec;
+    } st_mtim;
+    struct {
+        int64_t tv_sec;
+        int64_t tv_nsec;
+    } st_ctim;
+    uint64_t st_ino;
+    uint64_t st_dev;
+    uint32_t st_nlink;
+    uint32_t st_gen;
+} rpce_stat_t;
+
+int rpce_stat_path(const char *path, rpce_stat_t *out);
+int rpce_lstat_path(const char *path, rpce_stat_t *out);
+int rpce_fstat_fd(int fd, rpce_stat_t *out);
+int rpce_fstatat_fd(int dirfd, const char *path, int follow_symlinks, rpce_stat_t *out);
+
+// Open relative to a directory fd (dirfd < 0 means the plain path). oflags
+// carries system O_* bits on POSIX; on Windows the standard access/create
+// bits come from <fcntl.h> and the RPCE_O_* bits (0150000000 octal range:
+// NOFOLLOW/DIRECTORY/CLOEXEC/NONBLOCK) are defined by the Swift shim.
+// Returns a CRT fd on Windows, a plain fd on POSIX; -1 with errno on failure.
+int rpce_open_at(int dirfd, const char *path, int oflags, uint32_t mode);
+int rpce_unlink_at(int dirfd, const char *path, int flags);
+int rpce_mkdir_at(int dirfd, const char *path, uint32_t mode);
+int rpce_rename_at(int from_dirfd, const char *from_name, int to_dirfd, const char *to_name);
+int rpce_flock_fd(int fd, int operation);
+int rpce_fsync_fd(int fd);
+int rpce_fchmod_fd(int fd, uint32_t mode);
+int rpce_ftruncate_fd(int fd, int64_t length);
+int64_t rpce_pread_fd(int fd, void *buffer, size_t count, int64_t offset);
+int64_t rpce_pwrite_fd(int fd, const void *buffer, size_t count, int64_t offset);
+int rpce_dup_cloexec(int fd);
+// Directory entry names (excluding "." and "..") as UTF-8 strings; caller
+// frees with rpce_free_string_list. NULL on error with errno set.
+char **rpce_list_dir_names(int dirfd, size_t *out_count);
+void rpce_free_string_list(char **list, size_t count);
+int rpce_access_path(const char *path, int mode);
+int64_t rpce_readlink_path(const char *path, char *buffer, size_t capacity);
+uint32_t rpce_current_uid(void);
+int64_t rpce_write_fd(int fd, const void *buffer, size_t count);
+int64_t rpce_read_fd(int fd, void *buffer, size_t count);
+int rpce_close_fd(int fd);
+int rpce_unlink_path(const char *path);
+int rpce_rename_path(const char *from_path, const char *to_path);
+void rpce_sync_all(void);
+int64_t rpce_lseek_fd(int fd, int64_t offset, int whence);
+
 #ifdef __cplusplus
 }
 #endif

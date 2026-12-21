@@ -24,6 +24,7 @@ import Foundation
     private func systemRead(_ fd: Int32, _ buffer: UnsafeMutableRawPointer?, _ count: Int) -> Int {
         Glibc.read(fd, buffer, count)
     }
+
 #elseif canImport(ucrt)
     import ucrt
 

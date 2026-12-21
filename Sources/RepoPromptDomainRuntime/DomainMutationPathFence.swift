@@ -4,6 +4,7 @@
     import Glibc
 #endif
 import Foundation
+import RepoPromptC
 
 package struct DomainMutationPathIdentity: Codable, Hashable {
     package let originalPath: String
@@ -105,11 +106,11 @@ package struct DomainMutationPhysicalCommitGuard {
                     destinationInode: destinationInode
                 )
             } catch {
-                close(destinationFD)
+                _ = rpce_close_fd(destinationFD)
                 throw error
             }
         } catch {
-            close(sourceFD)
+            _ = rpce_close_fd(sourceFD)
             throw error
         }
     }
@@ -124,19 +125,19 @@ package struct DomainMutationPhysicalCommitGuard {
 
     private static func openDirectory(for entry: DomainMutationPathFenceEntry) throws -> Int32 {
         let root = entry.authorizedRoot
-        let rootFD = open(root.originalPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let rootFD = rpce_open_at(AT_FDCWD, root.originalPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0)
         guard rootFD >= 0 else { throw DomainMutationPathFenceError.rootUnavailable(root.originalPath) }
-        var rootStatus = stat()
-        guard fstat(rootFD, &rootStatus) == 0,
+        var rootStatus = rpce_stat_t()
+        guard rpce_fstat_fd(rootFD, &rootStatus) == 0,
               UInt64(rootStatus.st_dev) == root.device,
               UInt64(rootStatus.st_ino) == root.inode
         else {
-            close(rootFD)
+            _ = rpce_close_fd(rootFD)
             throw DomainMutationPathFenceError.rootIdentityChanged(root.originalPath)
         }
         let prefix = root.resolvedPath == "/" ? "/" : root.resolvedPath + "/"
         guard entry.resolvedPath == root.resolvedPath || entry.resolvedPath.hasPrefix(prefix) else {
-            close(rootFD)
+            _ = rpce_close_fd(rootFD)
             throw DomainMutationPathFenceError.pathOutsideAuthorizedRoots(entry.requestedPath)
         }
         let relative = entry.resolvedPath == root.resolvedPath
@@ -144,11 +145,11 @@ package struct DomainMutationPhysicalCommitGuard {
         var currentFD = rootFD
         for component in relative.split(separator: "/") {
             guard component != ".", component != ".." else {
-                close(currentFD)
+                _ = rpce_close_fd(currentFD)
                 throw DomainMutationPathFenceError.pathResolutionChanged(entry.requestedPath)
             }
-            let nextFD = openat(currentFD, String(component), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            close(currentFD)
+            let nextFD = rpce_open_at(currentFD, String(component), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0)
+            _ = rpce_close_fd(currentFD)
             guard nextFD >= 0 else {
                 throw DomainMutationPathFenceError.pathResolutionChanged(entry.requestedPath)
             }
@@ -185,15 +186,15 @@ package final class DomainMutationWorktreeDirectories: @unchecked Sendable {
     }
 
     deinit {
-        close(sourceFD)
-        close(destinationFD)
+        _ = rpce_close_fd(sourceFD)
+        _ = rpce_close_fd(destinationFD)
     }
 
     package func revalidate() throws {
-        var source = stat()
-        var destination = stat()
-        guard fstat(sourceFD, &source) == 0,
-              fstat(destinationFD, &destination) == 0,
+        var source = rpce_stat_t()
+        var destination = rpce_stat_t()
+        guard rpce_fstat_fd(sourceFD, &source) == 0,
+              rpce_fstat_fd(destinationFD, &destination) == 0,
               UInt64(source.st_dev) == sourceDevice,
               UInt64(source.st_ino) == sourceInode,
               UInt64(destination.st_dev) == destinationDevice,
@@ -284,8 +285,8 @@ package enum DomainMutationPathFence {
             throw DomainMutationPathFenceError.relativePath(path)
         }
         let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
-        var info = stat()
-        guard lstat(standardized, &info) == 0 else {
+        var info = rpce_stat_t()
+        guard rpce_lstat_path(standardized, &info) == 0 else {
             throw DomainMutationPathFenceError.rootUnavailable(path)
         }
         return DomainMutationPathIdentity(
@@ -304,8 +305,8 @@ package enum DomainMutationPathFence {
         }
         var cursor = URL(fileURLWithPath: path).standardizedFileURL
         var missingComponents: [String] = []
-        var info = stat()
-        while lstat(cursor.path, &info) != 0 {
+        var info = rpce_stat_t()
+        while rpce_lstat_path(cursor.path, &info) != 0 {
             let component = cursor.lastPathComponent
             guard !component.isEmpty, cursor.path != "/" else {
                 throw DomainMutationPathFenceError.rootUnavailable(path)

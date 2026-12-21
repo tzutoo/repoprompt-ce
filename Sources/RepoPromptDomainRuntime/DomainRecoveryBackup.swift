@@ -4,6 +4,7 @@
     import Glibc
 #endif
 import Foundation
+import RepoPromptC
 import RepoPromptPlatform
 
 /// One durable replacement that would discard `discardedBytes` (#335).
@@ -137,8 +138,8 @@ package enum DomainRecoveryBackup {
         } catch {
             throw DomainRecoveryBackupError.writeFailed("directory_create_failed: \(error.localizedDescription)")
         }
-        var info = stat()
-        if lstat(url.path, &info) == 0, info.st_mode & S_IFMT != S_IFREG {
+        var info = rpce_stat_t()
+        if rpce_lstat_path(url.path, &info) == 0, info.st_mode & UInt32(S_IFMT) != UInt32(S_IFREG) {
             // A directory, symlink, or special file is never removed or followed.
             throw DomainRecoveryBackupError.conflictingEntry(url.lastPathComponent)
         }
@@ -223,8 +224,8 @@ package enum DomainRecoveryBackup {
     }
 
     private static func isRegularFile(_ url: URL) -> Bool {
-        var info = stat()
-        return lstat(url.path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
+        var info = rpce_stat_t()
+        return rpce_lstat_path(url.path, &info) == 0 && info.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG)
     }
 
     private static func jsonObject(_ data: Data) -> [String: Any]? {
@@ -249,12 +250,12 @@ package enum DomainRecoveryBackup {
     }
 
     private static func syncExisting(_ url: URL) throws {
-        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        let descriptor = rpce_open_at(AT_FDCWD, url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC, 0)
         guard descriptor >= 0 else {
             throw DomainRecoveryBackupError.writeFailed("existing_open_failed_\(errno)")
         }
-        defer { close(descriptor) }
-        guard fsync(descriptor) == 0 else {
+        defer { rpce_close_fd(descriptor) }
+        guard rpce_fsync_fd(descriptor) == 0 else {
             throw DomainRecoveryBackupError.writeFailed("existing_fsync_failed_\(errno)")
         }
         try syncDirectory(url.deletingLastPathComponent())
@@ -266,12 +267,12 @@ package enum DomainRecoveryBackup {
                 throw DomainRecoveryBackupError.writeFailed("directory_fsync_failed_\(injected)")
             }
         #endif
-        let directoryDescriptor = open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        let directoryDescriptor = rpce_open_at(AT_FDCWD, directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0)
         guard directoryDescriptor >= 0 else {
             throw DomainRecoveryBackupError.writeFailed("directory_open_failed_\(errno)")
         }
-        defer { close(directoryDescriptor) }
-        guard fsync(directoryDescriptor) == 0 else {
+        defer { rpce_close_fd(directoryDescriptor) }
+        guard rpce_fsync_fd(directoryDescriptor) == 0 else {
             throw DomainRecoveryBackupError.writeFailed("directory_fsync_failed_\(errno)")
         }
     }
@@ -287,7 +288,7 @@ package enum DomainRecoveryBackup {
 
     private static func publishDurably(_ data: Data, to destination: URL, in directory: URL) throws {
         let temporary = directory.appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).tmp")
-        let descriptor = open(temporary.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR)
+        let descriptor = rpce_open_at(AT_FDCWD, temporary.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, UInt32(S_IRUSR | S_IWUSR))
         guard descriptor >= 0 else {
             throw DomainRecoveryBackupError.writeFailed("temp_open_failed_\(errno)")
         }
@@ -297,28 +298,28 @@ package enum DomainRecoveryBackup {
                 guard let baseAddress = rawBuffer.baseAddress else { return }
                 var written = 0
                 while written < rawBuffer.count {
-                    let count = write(descriptor, baseAddress.advanced(by: written), rawBuffer.count - written)
+                    let count = rpce_write_fd(descriptor, baseAddress.advanced(by: written), rawBuffer.count - written)
                     guard count > 0 else {
                         throw DomainRecoveryBackupError.writeFailed("write_failed_\(errno)")
                     }
-                    written += count
+                    written += Int(count)
                 }
             }
-            guard fsync(descriptor) == 0 else {
+            guard rpce_fsync_fd(descriptor) == 0 else {
                 throw DomainRecoveryBackupError.writeFailed("fsync_failed_\(errno)")
             }
-            close(descriptor)
+            rpce_close_fd(descriptor)
             descriptorIsOpen = false
             // rename(2) replaces a regular file but fails on a directory; nothing is ever removed.
-            guard rename(temporary.path, destination.path) == 0 else {
+            guard rpce_rename_path(temporary.path, destination.path) == 0 else {
                 throw DomainRecoveryBackupError.writeFailed("rename_failed_\(errno)")
             }
             try syncDirectory(directory)
         } catch {
             if descriptorIsOpen {
-                close(descriptor)
+                rpce_close_fd(descriptor)
             }
-            unlink(temporary.path)
+            rpce_unlink_path(temporary.path)
             throw error
         }
     }

@@ -7,6 +7,7 @@ import Foundation
 #if canImport(os)
     import os
 #endif
+import RepoPromptC
 import RepoPromptPlatform
 
 struct DomainPendingSave: Codable {
@@ -1093,14 +1094,14 @@ package struct DomainPersistenceCoordinator {
                     try cancellation.check()
                     let url = journalURL(candidate.workspaceID)
                     try validateMetadata(url)
-                    var info = stat()
-                    if lstat(url.path, &info) != 0 {
+                    var info = rpce_stat_t()
+                    if rpce_lstat_path(url.path, &info) != 0 {
                         guard errno == ENOENT else { return false }
                         continue
                     }
                     // Decode only the journal. Recovery can follow a dirty journal to a
                     // revision record, which a read-only absence check must never consult.
-                    guard info.st_mode & S_IFMT == S_IFREG, info.st_dev == device else { return false }
+                    guard info.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG), info.st_dev == device else { return false }
                     let journal = try decoder.decode(DomainWorkingJournal.self, from: Data(contentsOf: url))
                     guard journal.version == DomainWorkingJournal.schemaVersion,
                           journal.workspaceID == candidate.workspaceID,
@@ -1122,10 +1123,10 @@ package struct DomainPersistenceCoordinator {
     /// Match both the revision and the registered URLs, including legacy profiles at revision zero.
     private func catalogMatches(revision: UInt64, registrations: [UUID: URL]) throws -> Bool {
         try validateMetadata(catalogURL)
-        var info = stat()
+        var info = rpce_stat_t()
         let entries: [RuntimeWorkspaceCatalog.Entry]
-        if lstat(catalogURL.path, &info) == 0 {
-            guard info.st_mode & S_IFMT == S_IFREG else { return false }
+        if rpce_lstat_path(catalogURL.path, &info) == 0 {
+            guard info.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG) else { return false }
             let catalog = try decoder.decode(RuntimeWorkspaceCatalog.self, from: Data(contentsOf: catalogURL))
             guard catalog.version == RuntimeWorkspaceCatalog.schemaVersion, catalog.revision == revision,
                   !(catalog.deletions ?? []).contains(where: { registrations[$0.workspaceID] != nil }) else { return false }
@@ -1133,8 +1134,8 @@ package struct DomainPersistenceCoordinator {
         } else {
             guard errno == ENOENT, revision == 0 else { return false }
             try validateMetadata(indexURL)
-            guard lstat(indexURL.path, &info) == 0 else { return errno == ENOENT && registrations.isEmpty }
-            guard info.st_mode & S_IFMT == S_IFREG else { return false }
+            guard rpce_lstat_path(indexURL.path, &info) == 0 else { return errno == ENOENT && registrations.isEmpty }
+            guard info.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG) else { return false }
             entries = try legacyCatalogEntries()
         }
         try validateUniqueCatalogEntries(entries)
@@ -1144,8 +1145,8 @@ package struct DomainPersistenceCoordinator {
         // A restored catalog may predate a deletion sidecar. Read the directory names
         // once without following or decoding individual tombstones.
         try validateMetadata(deletionDirectory)
-        guard lstat(deletionDirectory.path, &info) == 0 else { return errno == ENOENT }
-        guard info.st_mode & S_IFMT == S_IFDIR else { return false }
+        guard rpce_lstat_path(deletionDirectory.path, &info) == 0 else { return errno == ENOENT }
+        guard info.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR) else { return false }
         let names = try fileManager.contentsOfDirectory(atPath: deletionDirectory.path)
         return !names.contains { name in
             guard name.hasSuffix(".json"), let id = UUID(uuidString: String(name.dropLast(5))) else { return false }
@@ -1153,7 +1154,7 @@ package struct DomainPersistenceCoordinator {
         }
     }
 
-    private func absenceProofReferenceDevice() throws -> dev_t? {
+    private func absenceProofReferenceDevice() throws -> UInt64? {
         // Walk from the owned root down, even when the journal directory already exists.
         var directories = [journalDirectory]
         while let directory = directories.last, directory.path != configuration.storageDirectory.path {
@@ -1161,14 +1162,14 @@ package struct DomainPersistenceCoordinator {
             guard parent.path != directory.path else { return nil }
             directories.append(parent)
         }
-        var device: dev_t?
+        var device: UInt64?
         for directory in directories.reversed() {
             try validateMetadata(directory)
-            var info = stat()
-            if lstat(directory.path, &info) != 0 {
+            var info = rpce_stat_t()
+            if rpce_lstat_path(directory.path, &info) != 0 {
                 return errno == ENOENT ? device : nil
             }
-            guard info.st_mode & S_IFMT == S_IFDIR, access(directory.path, R_OK | X_OK) == 0,
+            guard info.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR), rpce_access_path(directory.path, R_OK | X_OK) == 0,
                   device == nil || info.st_dev == device else { return nil }
             device = info.st_dev
         }
@@ -1183,17 +1184,21 @@ package struct DomainPersistenceCoordinator {
         #endif
     }
 
-    private func verifiedTemporaryRoot(_ root: String, device: dev_t) -> String? {
-        guard let resolved = realpath(root, nil) else { return nil }
-        defer { free(resolved) }
-        let ancestor = String(cString: resolved)
-        var info = stat()
+    private func verifiedTemporaryRoot(_ root: String, device: UInt64) -> String? {
+        #if os(Windows)
+            let ancestor = URL(fileURLWithPath: root).resolvingSymlinksInPath().path
+        #else
+            guard let resolved = realpath(root, nil) else { return nil }
+            defer { free(resolved) }
+            let ancestor = String(cString: resolved)
+        #endif
+        var info = rpce_stat_t()
         #if os(macOS)
             guard ancestor == (root.hasPrefix("/private/") ? root : "/private" + root),
-                  lstat(ancestor, &info) == 0, info.st_dev == device, info.st_mode & S_IFMT == S_IFDIR else { return nil }
+                  rpce_lstat_path(ancestor, &info) == 0, info.st_dev == device, info.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR) else { return nil }
         #else
             guard ancestor == root,
-                  lstat(ancestor, &info) == 0, info.st_dev == device, info.st_mode & S_IFMT == S_IFDIR else { return nil }
+                  rpce_lstat_path(ancestor, &info) == 0, info.st_dev == device, info.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR) else { return nil }
         #endif
         return ancestor
     }
@@ -1202,7 +1207,7 @@ package struct DomainPersistenceCoordinator {
     /// Resolve the system alias alone; walk descendants without following even a dangling link.
     private func hasMissingTemporaryParent(
         _ url: URL,
-        device: dev_t,
+        device: UInt64,
         verifiedRoots: inout [String: String]
     ) throws -> Bool {
         let path = url.path
@@ -1221,16 +1226,16 @@ package struct DomainPersistenceCoordinator {
             resolvedRoot = verified
         }
         var ancestor = resolvedRoot
-        var info = stat()
+        var info = rpce_stat_t()
         for component in components.dropLast() {
             let child = ancestor + "/" + component
-            if lstat(child, &info) != 0 {
-                guard errno == ENOENT, access(ancestor, R_OK | X_OK) == 0 else { return false }
+            if rpce_lstat_path(child, &info) != 0 {
+                guard errno == ENOENT, rpce_access_path(ancestor, R_OK | X_OK) == 0 else { return false }
                 // Canonicalization must not traverse an unchecked symlink first.
                 try validateReadOnlyNonReleasePath(url)
-                return lstat(path, &info) != 0 && errno == ENOENT
+                return rpce_lstat_path(path, &info) != 0 && errno == ENOENT
             }
-            guard info.st_dev == device, info.st_mode & S_IFMT == S_IFDIR else { return false }
+            guard info.st_dev == device, info.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR) else { return false }
             ancestor = child
         }
         return false // An existing parent could be mid-save, even with no document.
@@ -2747,31 +2752,18 @@ package struct DomainPersistenceCoordinator {
     }
 
     private func fileMetadata(at url: URL) -> DomainFileMetadata {
-        #if canImport(Darwin)
-            var st = Darwin.stat()
-            guard stat(url.path, &st) == 0 else {
-                return .missing
-            }
-            let mtimeSeconds = Int64(st.st_mtimespec.tv_sec)
-            let mtimeNanoseconds = Int64(st.st_mtimespec.tv_nsec)
-        #elseif canImport(Glibc)
-            var st = Glibc.stat()
-            guard stat(url.path, &st) == 0 else {
-                return .missing
-            }
-            let mtimeSeconds = Int64(st.st_mtim.tv_sec)
-            let mtimeNanoseconds = Int64(st.st_mtim.tv_nsec)
-        #else
+        var st = rpce_stat_t()
+        guard rpce_stat_path(url.path, &st) == 0 else {
             return .missing
-        #endif
-        let modificationNanoseconds = mtimeSeconds &* 1_000_000_000
-            &+ mtimeNanoseconds
+        }
+        let modificationNanoseconds = st.st_mtim.tv_sec &* 1_000_000_000
+            &+ st.st_mtim.tv_nsec
         return DomainFileMetadata(
             exists: true,
             byteCount: UInt64(max(0, st.st_size)),
             modificationNanoseconds: modificationNanoseconds,
-            fileSystemNumber: UInt64(bitPattern: Int64(st.st_dev)),
-            fileNumber: UInt64(st.st_ino)
+            fileSystemNumber: st.st_dev,
+            fileNumber: st.st_ino
         )
     }
 
@@ -3062,7 +3054,7 @@ package struct DomainPersistenceCoordinator {
 
 package enum DomainPersistenceLock {
     private static let waitTimeoutNanoseconds: UInt64 = 2_000_000_000
-    private static let retryDelayMicroseconds: useconds_t = 10000
+    private static let retryDelayMicroseconds: UInt32 = 10000
 
     static func withLock<T>(
         at url: URL,
@@ -3073,13 +3065,13 @@ package enum DomainPersistenceLock {
             at: url.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        let descriptor = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
+        let descriptor = rpce_open_at(AT_FDCWD, url.path, O_CREAT | O_RDWR | O_CLOEXEC, UInt32(S_IRUSR | S_IWUSR))
         guard descriptor >= 0 else {
             throw DomainPersistenceError.writeFailed("lock_open_failed_\(errno)")
         }
-        defer { close(descriptor) }
+        defer { _ = rpce_close_fd(descriptor) }
         let deadline = DispatchTime.now().uptimeNanoseconds &+ waitTimeoutNanoseconds
-        while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+        while rpce_flock_fd(descriptor, LOCK_EX | LOCK_NB) != 0 {
             guard errno == EWOULDBLOCK || errno == EAGAIN else {
                 throw DomainPersistenceError.writeFailed("lock_acquire_failed_\(errno)")
             }
@@ -3087,9 +3079,9 @@ package enum DomainPersistenceLock {
             guard DispatchTime.now().uptimeNanoseconds < deadline else {
                 throw DomainPersistenceError.lockTimedOut
             }
-            usleep(retryDelayMicroseconds)
+            Thread.sleep(forTimeInterval: Double(Self.retryDelayMicroseconds) / 1_000_000)
         }
-        defer { flock(descriptor, LOCK_UN) }
+        defer { _ = rpce_flock_fd(descriptor, LOCK_UN) }
         try cancellation?.check()
         return try body()
     }
@@ -3098,7 +3090,7 @@ package enum DomainPersistenceLock {
         let directory = destination.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let temporary = directory.appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).tmp")
-        let descriptor = open(temporary.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, S_IRUSR | S_IWUSR)
+        let descriptor = rpce_open_at(AT_FDCWD, temporary.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, UInt32(S_IRUSR | S_IWUSR))
         guard descriptor >= 0 else {
             throw DomainPersistenceError.writeFailed("temp_open_failed_\(errno)")
         }
@@ -3108,7 +3100,7 @@ package enum DomainPersistenceLock {
                 guard let baseAddress = rawBuffer.baseAddress else { return }
                 var written = 0
                 while written < rawBuffer.count {
-                    let count = write(
+                    let count = rpce_write_fd(
                         descriptor,
                         baseAddress.advanced(by: written),
                         rawBuffer.count - written
@@ -3116,27 +3108,27 @@ package enum DomainPersistenceLock {
                     guard count > 0 else {
                         throw DomainPersistenceError.writeFailed("write_failed_\(errno)")
                     }
-                    written += count
+                    written += Int(count)
                 }
             }
-            guard fsync(descriptor) == 0 else {
+            guard rpce_fsync_fd(descriptor) == 0 else {
                 throw DomainPersistenceError.writeFailed("fsync_failed_\(errno)")
             }
-            close(descriptor)
+            _ = rpce_close_fd(descriptor)
             descriptorIsOpen = false
-            guard rename(temporary.path, destination.path) == 0 else {
+            guard rpce_rename_path(temporary.path, destination.path) == 0 else {
                 throw DomainPersistenceError.writeFailed("rename_failed_\(errno)")
             }
-            let directoryDescriptor = open(directory.path, O_RDONLY | O_CLOEXEC)
+            let directoryDescriptor = rpce_open_at(AT_FDCWD, directory.path, O_RDONLY | O_CLOEXEC, 0)
             if directoryDescriptor >= 0 {
-                _ = fsync(directoryDescriptor)
-                close(directoryDescriptor)
+                _ = rpce_fsync_fd(directoryDescriptor)
+                _ = rpce_close_fd(directoryDescriptor)
             }
         } catch {
             if descriptorIsOpen {
-                close(descriptor)
+                _ = rpce_close_fd(descriptor)
             }
-            unlink(temporary.path)
+            _ = rpce_unlink_path(temporary.path)
             throw error
         }
     }

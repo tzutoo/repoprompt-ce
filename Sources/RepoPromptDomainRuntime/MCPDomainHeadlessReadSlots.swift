@@ -4,6 +4,7 @@
     import Glibc
 #endif
 import Foundation
+import RepoPromptC
 import RepoPromptPlatform
 
 /// Cross-process FIFO admission. A locked claim is a live waiter; unlocked claims are
@@ -76,7 +77,7 @@ package enum MCPDomainHeadlessReadSlots {
                 .appendingPathComponent("repoprompt-ce-headless-file-reads", isDirectory: true)
         #else
             return FileManager.default.temporaryDirectory
-                .appendingPathComponent("repoprompt-ce-headless-file-reads-\(getuid())", isDirectory: true)
+                .appendingPathComponent("repoprompt-ce-headless-file-reads-\(rpce_current_uid())", isDirectory: true)
         #endif
     }
 
@@ -85,21 +86,21 @@ package enum MCPDomainHeadlessReadSlots {
     }
 
     private static func checkedFile(_ name: String, directory: Int32, exclusive: Bool = false, create: Bool = true) throws -> Int32 {
-        var existing = stat()
-        let exists = fstatat(directory, name, &existing, AT_SYMLINK_NOFOLLOW) == 0
+        var existing = rpce_stat_t()
+        let exists = rpce_fstatat_fd(directory, name, 0, &existing) == 0
         if exists {
-            guard existing.st_mode & S_IFMT == S_IFREG, existing.st_uid == getuid(),
+            guard existing.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG), existing.st_uid == rpce_current_uid(),
                   existing.st_mode & 0o077 == 0, existing.st_nlink == 1
             else { throw MCPDomainHeadlessFileReader.ReadError.unsafeAdmissionDirectory }
         } else if errno != ENOENT { throw failure() }
         let baseFlags = O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
         let creating = create && (!exists || exclusive)
         let flags = baseFlags | (creating ? O_CREAT | O_EXCL : 0)
-        var fd = openat(directory, name, flags, 0o600)
+        var fd = rpce_open_at(directory, name, flags, 0o600)
         // Another process may win first creation between metadata validation and open.
         // Open the winner without creation flags; it still receives full post-open checks.
         if fd < 0, errno == EEXIST, !exclusive {
-            fd = openat(directory, name, baseFlags)
+            fd = rpce_open_at(directory, name, baseFlags, 0)
         }
         guard fd >= 0 else {
             let code = errno
@@ -107,19 +108,19 @@ package enum MCPDomainHeadlessReadSlots {
             throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO, userInfo: ["entry": name])
         }
         do {
-            var metadata = stat()
-            guard fstat(fd, &metadata) == 0 else { throw failure() }
-            guard metadata.st_mode & S_IFMT == S_IFREG, metadata.st_uid == getuid(),
+            var metadata = rpce_stat_t()
+            guard rpce_fstat_fd(fd, &metadata) == 0 else { throw failure() }
+            guard metadata.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG), metadata.st_uid == rpce_current_uid(),
                   metadata.st_mode & 0o077 == 0, metadata.st_nlink == 1
             else { throw MCPDomainHeadlessFileReader.ReadError.unsafeAdmissionDirectory }
             return fd
-        } catch { close(fd)
+        } catch { _ = rpce_close_fd(fd)
             throw error
         }
     }
 
     private static func tryLock(_ fd: Int32) throws -> Bool {
-        if flock(fd, LOCK_EX | LOCK_NB) == 0 { return true }
+        if rpce_flock_fd(fd, LOCK_EX | LOCK_NB) == 0 { return true }
         guard errno == EWOULDBLOCK || errno == EAGAIN else { throw failure() }
         return false
     }
@@ -157,65 +158,65 @@ package enum MCPDomainHeadlessReadSlots {
         directory: URL, count: Int, deadline: MCPDomainAdmissionDeadline,
         checkCancellation: () throws -> Void, didWait: () -> Void
     ) throws -> Int32 {
-        if mkdir(directory.path, 0o700) != 0, errno != EEXIST { throw failure() }
-        var expectedDirectory = stat()
-        guard lstat(directory.path, &expectedDirectory) == 0 else { throw failure() }
-        guard expectedDirectory.st_mode & S_IFMT == S_IFDIR, expectedDirectory.st_uid == getuid(),
+        if rpce_mkdir_at(AT_FDCWD, directory.path, 0o700) != 0, errno != EEXIST { throw failure() }
+        var expectedDirectory = rpce_stat_t()
+        guard rpce_lstat_path(directory.path, &expectedDirectory) == 0 else { throw failure() }
+        guard expectedDirectory.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR), expectedDirectory.st_uid == rpce_current_uid(),
               expectedDirectory.st_mode & 0o077 == 0
         else { throw MCPDomainHeadlessFileReader.ReadError.unsafeAdmissionDirectory }
-        let directoryFD = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let directoryFD = rpce_open_at(AT_FDCWD, directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0)
         guard directoryFD >= 0 else {
             if errno == ELOOP || errno == ENOTDIR { throw MCPDomainHeadlessFileReader.ReadError.unsafeAdmissionDirectory }
             throw failure()
         }
-        defer { close(directoryFD) }
-        var metadata = stat()
-        guard fstat(directoryFD, &metadata) == 0 else { throw failure() }
-        guard metadata.st_uid == getuid(), metadata.st_mode & 0o077 == 0,
+        defer { _ = rpce_close_fd(directoryFD) }
+        var metadata = rpce_stat_t()
+        guard rpce_fstat_fd(directoryFD, &metadata) == 0 else { throw failure() }
+        guard metadata.st_uid == rpce_current_uid(), metadata.st_mode & 0o077 == 0,
               metadata.st_ino == expectedDirectory.st_ino, metadata.st_dev == expectedDirectory.st_dev
         else {
             throw MCPDomainHeadlessFileReader.ReadError.unsafeAdmissionDirectory
         }
         let turnstile = try checkedFile("turnstile", directory: directoryFD)
-        defer { close(turnstile) }
+        defer { _ = rpce_close_fd(turnstile) }
         try lock(turnstile, deadline: deadline, checkCancellation: checkCancellation, didWait: didWait)
         let claim: (name: String, fd: Int32)
         do {
-            var turnstileMetadata = stat()
-            guard fstat(turnstile, &turnstileMetadata) == 0 else { throw failure() }
-            guard turnstileMetadata.st_size == 0 || turnstileMetadata.st_size == MemoryLayout<UInt64>.size else {
+            var turnstileMetadata = rpce_stat_t()
+            guard rpce_fstat_fd(turnstile, &turnstileMetadata) == 0 else { throw failure() }
+            guard turnstileMetadata.st_size == 0 || turnstileMetadata.st_size == Int64(MemoryLayout<UInt64>.size) else {
                 throw MCPDomainHeadlessFileReader.ReadError.unsafeAdmissionDirectory
             }
             var ticket: UInt64 = 0
-            let size = pread(turnstile, &ticket, MemoryLayout<UInt64>.size, 0)
-            guard size == 0 || size == MemoryLayout<UInt64>.size, ticket < UInt64.max else {
+            let size = rpce_pread_fd(turnstile, &ticket, MemoryLayout<UInt64>.size, 0)
+            guard size == 0 || size == Int64(MemoryLayout<UInt64>.size), ticket < UInt64.max else {
                 throw MCPDomainHeadlessFileReader.ReadError.unsafeAdmissionDirectory
             }
             ticket += 1
-            guard pwrite(turnstile, &ticket, MemoryLayout<UInt64>.size, 0) == MemoryLayout<UInt64>.size else { throw failure() }
+            guard rpce_pwrite_fd(turnstile, &ticket, MemoryLayout<UInt64>.size, 0) == Int64(MemoryLayout<UInt64>.size) else { throw failure() }
             let name = String(format: "wait-%020llu-", ticket) + UUID().uuidString
             let fd = try checkedFile(name, directory: directoryFD, exclusive: true)
             do {
                 guard try tryLock(fd) else { throw POSIXError(.EIO) }
                 claim = (name, fd)
             } catch {
-                unlinkat(directoryFD, name, 0)
-                close(fd)
+                _ = rpce_unlink_at(directoryFD, name, 0)
+                _ = rpce_close_fd(fd)
                 throw error
             }
         } catch {
-            flock(turnstile, LOCK_UN)
+            _ = rpce_flock_fd(turnstile, LOCK_UN)
             throw error
         }
-        flock(turnstile, LOCK_UN)
+        _ = rpce_flock_fd(turnstile, LOCK_UN)
         defer {
             // Do not race a directory scan or block cancellation on cleanup. If the
             // turnstile is occupied, closing leaves an unlocked claim for its next holder.
             if (try? tryLock(turnstile)) == true {
-                unlinkat(directoryFD, claim.name, 0)
-                flock(turnstile, LOCK_UN)
+                _ = rpce_unlink_at(directoryFD, claim.name, 0)
+                _ = rpce_flock_fd(turnstile, LOCK_UN)
             }
-            close(claim.fd)
+            _ = rpce_close_fd(claim.fd)
         }
         var backoff = Backoff()
         // FIFO once registered. Only the queue head opens slot descriptors, once each;
@@ -225,9 +226,9 @@ package enum MCPDomainHeadlessReadSlots {
             let isHead: Bool
             do {
                 isHead = try firstLiveClaim(directory: directoryFD, ownName: claim.name) == claim.name
-                flock(turnstile, LOCK_UN)
+                _ = rpce_flock_fd(turnstile, LOCK_UN)
             } catch {
-                flock(turnstile, LOCK_UN)
+                _ = rpce_flock_fd(turnstile, LOCK_UN)
                 throw error
             }
             if isHead { break }
@@ -235,7 +236,7 @@ package enum MCPDomainHeadlessReadSlots {
         }
         var slots: [Int32] = []
         defer { for fd in slots {
-            close(fd)
+            _ = rpce_close_fd(fd)
         } }
         while true {
             try checkCancellation()
@@ -250,20 +251,10 @@ package enum MCPDomainHeadlessReadSlots {
 
     /// Inspect claim locks under the turnstile, deleting only unlocked crash leftovers.
     private static func firstLiveClaim(directory: Int32, ownName: String) throws -> String? {
-        let scanFD = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard scanFD >= 0 else { throw failure() }
-        guard let scan = fdopendir(scanFD) else { close(scanFD)
-            throw failure()
-        }
-        defer { closedir(scan) }
-        var names: [String] = []
-        while let entry = readdir(scan) {
-            let capacity = MemoryLayout.size(ofValue: entry.pointee.d_name)
-            let name = withUnsafePointer(to: &entry.pointee.d_name) {
-                $0.withMemoryRebound(to: CChar.self, capacity: capacity) { String(cString: $0) }
-            }
-            if name.hasPrefix("wait-") { names.append(name) }
-        }
+        var entryCount = 0
+        guard let entryNames = rpce_list_dir_names(directory, &entryCount) else { throw failure() }
+        defer { rpce_free_string_list(entryNames, entryCount) }
+        let names = (0 ..< entryCount).map { String(cString: entryNames[$0]!) }.filter { $0.hasPrefix("wait-") }
         for name in names.sorted() {
             if name == ownName { return name }
             let fd: Int32
@@ -272,9 +263,9 @@ package enum MCPDomainHeadlessReadSlots {
             } catch let error as POSIXError where error.code == .ENOENT {
                 continue
             }
-            defer { close(fd) }
+            defer { _ = rpce_close_fd(fd) }
             if try tryLock(fd) {
-                unlinkat(directory, name, 0)
+                _ = rpce_unlink_at(directory, name, 0)
             } else {
                 return name
             }
