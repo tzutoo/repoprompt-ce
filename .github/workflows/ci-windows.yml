@@ -51,7 +51,14 @@ jobs:
       - name: Build and test cross-platform non-UI targets
         shell: pwsh
         run: |
-          swift test --filter "RepoPrompt(Platform|RegexCore|CodeMapCore|WorkspaceCore|ProviderQuota|AIContracts|AgentProviderContracts|Foundation|Instrumentation|Shared|Process|SettingsCore|DomainRuntime|Persistence|FileSystem|VCS|WorkspaceContext|SecureStorage|AgentRuntime|MCPServer|MCPCore|DaemonCore)Tests"
+          # One invocation per target: swift test enumerates every matching
+          # test identifier onto the bundle command line, and the combined
+          # list exceeds the Windows command-line limit.
+          $targets = @("Platform","RegexCore","CodeMapCore","WorkspaceCore","ProviderQuota","AIContracts","AgentProviderContracts","Foundation","Instrumentation","Shared","Process","SettingsCore","DomainRuntime","Persistence","FileSystem","VCS","WorkspaceContext","SecureStorage","AgentRuntime","MCPServer","MCPCore","DaemonCore")
+          foreach ($t in $targets) {
+            swift test --filter "^RepoPrompt${t}Tests"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Build repoprompt-mcp.exe and run live daemon smoke
         shell: pwsh
         run: |

@@ -57,7 +57,12 @@ jobs:
         run: swift test --package-path Packages/RepoPromptAgentProviders
       - name: Build and test cross-platform non-UI targets
         run: |
-          swift test --filter "RepoPrompt(Platform|RegexCore|CodeMapCore|WorkspaceCore|ProviderQuota|AIContracts|AgentProviderContracts|Foundation|Instrumentation|Shared|Process|SettingsCore|DomainRuntime|Persistence|FileSystem|VCS|WorkspaceContext|SecureStorage|AgentRuntime|MCPServer|MCPCore|DaemonCore)Tests"
+          # One invocation per target: swift test enumerates every matching
+          # test identifier onto the bundle command line, and the combined
+          # list exceeds the Linux per-argument limit (E2BIG).
+          for t in Platform RegexCore CodeMapCore WorkspaceCore ProviderQuota AIContracts AgentProviderContracts Foundation Instrumentation Shared Process SettingsCore DomainRuntime Persistence FileSystem VCS WorkspaceContext SecureStorage AgentRuntime MCPServer MCPCore DaemonCore; do
+            swift test --filter "^RepoPrompt${t}Tests" || exit 1
+          done
       - name: Build repoprompt-mcp and run live daemon smoke
         run: |
           swift build --product repoprompt-mcp

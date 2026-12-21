@@ -9,9 +9,12 @@ static atomic_bool g_rpce_daemon_shutdown_requested = false;
 #if defined(_WIN32)
 
 #define WIN32_LEAN_AND_MEAN
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#include <windows.h>
 #include <sddl.h>
 #include <stdlib.h>
-#include <windows.h>
 
 static wchar_t *rpce_utf8_to_wide_ipc(const char *utf8) {
     if (!utf8) return NULL;
