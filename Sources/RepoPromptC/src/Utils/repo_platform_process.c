@@ -137,8 +137,27 @@ static HANDLE rpce_lookup_child(int64_t pid) {
 }
 
 static int rpce_map_last_error(void) {
-    int mapped = _dosmaperr((unsigned long)GetLastError());
-    return mapped ? mapped : EIO;
+    switch (GetLastError()) {
+    case ERROR_FILE_NOT_FOUND:
+    case ERROR_PATH_NOT_FOUND:
+    case ERROR_DIRECTORY:
+    case ERROR_MOD_NOT_FOUND:
+        return ENOENT;
+    case ERROR_ACCESS_DENIED:
+        return EACCES;
+    case ERROR_INVALID_HANDLE:
+        return EBADF;
+    case ERROR_INVALID_PARAMETER:
+        return EINVAL;
+    case ERROR_NOT_ENOUGH_MEMORY:
+    case ERROR_OUTOFMEMORY:
+        return ENOMEM;
+    case ERROR_SHARING_VIOLATION:
+    case ERROR_LOCK_VIOLATION:
+        return EBUSY;
+    default:
+        return EIO;
+    }
 }
 
 int rpce_windows_process_probe_exited(int64_t pid) {
@@ -330,9 +349,9 @@ int rpce_windows_spawn(const char *command, char *const *arguments, char *const 
 
     SECURITY_ATTRIBUTES inheritable = {sizeof(SECURITY_ATTRIBUTES), NULL, TRUE};
     int failed = 0;
-    if (!CreatePipe(&stdin_read, &stdin_write, &inheritable)) failed = 1;
-    if (!failed && !CreatePipe(&stdout_read, &stdout_write, &inheritable)) failed = 1;
-    if (!failed && !merge_stderr && !CreatePipe(&stderr_read, &stderr_write, &inheritable)) failed = 1;
+    if (!CreatePipe(&stdin_read, &stdin_write, &inheritable, 0)) failed = 1;
+    if (!failed && !CreatePipe(&stdout_read, &stdout_write, &inheritable, 0)) failed = 1;
+    if (!failed && !merge_stderr && !CreatePipe(&stderr_read, &stderr_write, &inheritable, 0)) failed = 1;
 
     if (!failed) {
         SetHandleInformation(stdin_write, HANDLE_FLAG_INHERIT, 0);
