@@ -37,6 +37,7 @@ import RepoPromptC
 
     let MAXNAMLEN: Int32 = 255
 
+    let S_IFMT: mode_t = 0o170000
     let S_IFLNK: mode_t = 0o120000
     let S_IRUSR: mode_t = 0o0400
     let S_IWUSR: mode_t = 0o0200
@@ -72,6 +73,10 @@ import RepoPromptC
 
     func lstat(_ path: String, _ buf: UnsafeMutablePointer<stat>) -> Int32 {
         rpce_lstat_path(path, buf)
+    }
+
+    func write(_ fd: Int32, _ buf: UnsafeRawPointer?, _ count: Int) -> Int {
+        Int(rpce_write_fd(fd, buf, count))
     }
 
     func pread(_ fd: Int32, _ buf: UnsafeMutableRawPointer?, _ count: Int, _ offset: off_t) -> Int {
