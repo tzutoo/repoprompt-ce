@@ -1009,8 +1009,20 @@ package final actor ClaudeNativeProcessSessionController: NativeAgentRuntimeCont
         latestRuntimeInitMcpServerStatuses = [:]
         lastEmittedRuntimeInitStatus = nil
         do {
-            try host.validateReadSourceFD(spawned.stdout.fileDescriptor, label: "Claude stdout")
-            try host.validateReadSourceFD(spawned.stderr.fileDescriptor, label: "Claude stderr")
+            #if os(Windows)
+                // FileHandle has no fd accessor on Windows; validate the CRT
+                // descriptors the launcher exposed instead. A missing
+                // descriptor means this spawn path provided none to check.
+                if let fd = spawned.stdoutDescriptor {
+                    try host.validateReadSourceFD(fd, label: "Claude stdout")
+                }
+                if let fd = spawned.stderrDescriptor {
+                    try host.validateReadSourceFD(fd, label: "Claude stderr")
+                }
+            #else
+                try host.validateReadSourceFD(spawned.stdout.fileDescriptor, label: "Claude stdout")
+                try host.validateReadSourceFD(spawned.stderr.fileDescriptor, label: "Claude stderr")
+            #endif
         } catch {
             try? spawned.stdout.close()
             try? spawned.stderr.close()
@@ -1288,7 +1300,15 @@ package final actor ClaudeNativeProcessSessionController: NativeAgentRuntimeCont
             var frame = lineData
             frame.append(0x0A)
             if isShuttingDown, let input = process.stdin {
-                try Self.writeRetirementFrame(frame, to: input.fileDescriptor)
+                #if os(Windows)
+                    if let fd = process.stdinDescriptor {
+                        try Self.writeRetirementFrame(frame, to: fd)
+                    } else {
+                        try input.write(contentsOf: frame)
+                    }
+                #else
+                    try Self.writeRetirementFrame(frame, to: input.fileDescriptor)
+                #endif
             } else if nonblockingWrite, let input = process.stdin {
                 #if canImport(Darwin) || canImport(Glibc)
                     let fd = input.fileDescriptor
