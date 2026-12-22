@@ -38,11 +38,13 @@ jobs:
         # never built on Windows.
         shell: bash
         run: echo "REPOPROMPT_IROH_LOCAL_ARTIFACT=$(bash Scripts/iroh_stub_path.sh)" >> "$GITHUB_ENV"
-      - name: Install Swift 6.2.3 toolchain
+      # 6.2.4: 6.2.3's Windows frontend deterministically AVs in the SIL
+      # coro-split pass compiling RepoPromptVCS (GitService+ProcessExecution).
+      - name: Install Swift 6.2.4 toolchain
         uses: compnerd/gha-setup-swift@main
         with:
-          branch: swift-6.2.3-release
-          tag: 6.2.3-RELEASE
+          branch: swift-6.2.4-release
+          tag: 6.2.4-RELEASE
       - name: Run Windows doctor and host tooling tests
         shell: pwsh
         run: |
