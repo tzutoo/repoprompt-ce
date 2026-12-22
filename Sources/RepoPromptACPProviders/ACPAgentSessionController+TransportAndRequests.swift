@@ -16,8 +16,10 @@ extension ACPAgentSessionController {
     // MARK: - Transport
 
     func startReaders(stdout: FileHandle, stderr: FileHandle) throws {
-        try ReadSourceFDPreflight.validateOpenFD(stdout.fileDescriptor, label: "ACP stdout")
-        try ReadSourceFDPreflight.validateOpenFD(stderr.fileDescriptor, label: "ACP stderr")
+        #if !os(Windows)
+            try ReadSourceFDPreflight.validateOpenFD(stdout.fileDescriptor, label: "ACP stdout")
+            try ReadSourceFDPreflight.validateOpenFD(stderr.fileDescriptor, label: "ACP stderr")
+        #endif
         let stdoutChannel = FileHandleChunkChannel(adopting: stdout, label: "RepoPrompt.ACP.stdout")
         self.stdoutChannel = stdoutChannel
         stdoutConsumerTask = Task { [weak self] in
