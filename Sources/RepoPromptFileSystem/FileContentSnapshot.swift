@@ -86,11 +86,18 @@ package enum FileContentFingerprintReader {
         return try fingerprint(from: info)
     }
 
-    package static func openReadOnlyFileHandle(atPath path: String) throws -> FileHandle {
+    /// Opens with O_NOFOLLOW and returns the raw descriptor (caller closes).
+    /// Exists for Windows, where FileHandle exposes no fd accessor.
+    package static func openReadOnlyDescriptor(atPath path: String) throws -> Int32 {
         let descriptor = rpce_open_at(AT_FDCWD, path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW, 0)
         guard descriptor >= 0 else {
             throw fileSystemError(for: errno)
         }
+        return descriptor
+    }
+
+    package static func openReadOnlyFileHandle(atPath path: String) throws -> FileHandle {
+        let descriptor = try openReadOnlyDescriptor(atPath: path)
         return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
     }
 

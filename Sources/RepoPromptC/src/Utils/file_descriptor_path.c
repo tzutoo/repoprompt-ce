@@ -2,6 +2,13 @@
 
 #include <errno.h>
 
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <io.h>
+#include <string.h>
+#endif
+
 #if defined(__APPLE__)
 #include <fcntl.h>
 #include <sys/param.h>
@@ -51,6 +58,46 @@ int repo_get_file_descriptor_path(int file_descriptor, char *buffer, size_t buff
         errno = ESTALE;
         return -1;
     }
+    return 0;
+#elif defined(_WIN32)
+    if (file_descriptor < 0 || buffer == NULL || buffer_size < 2) {
+        errno = EINVAL;
+        return -1;
+    }
+    HANDLE handle = (HANDLE)_get_osfhandle(file_descriptor);
+    if (handle == INVALID_HANDLE_VALUE) {
+        errno = EBADF;
+        return -1;
+    }
+    wchar_t wide_path[4096];
+    DWORD length = GetFinalPathNameByHandleW(handle, wide_path, 4096, FILE_NAME_NORMALIZED);
+    if (length == 0 || length >= 4096) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    /* Strip the extended-length prefix so callers compare plain paths. */
+    const wchar_t *plain = wide_path;
+    if (length >= 8 && wide_path[0] == L'\\' && wide_path[1] == L'\\' && wide_path[2] == L'?' && wide_path[3] == L'\\' &&
+        wide_path[4] == L'U' && wide_path[5] == L'N' && wide_path[6] == L'C' && wide_path[7] == L'\\') {
+        /* \\?\UNC\server\share -> \\server\share (best effort via temp shift) */
+        memmove(wide_path, wide_path + 8, (length - 8 + 1) * sizeof(wchar_t));
+        wide_path[0] = L'\\';
+        wide_path[1] = L'\\';
+        length -= 6;
+    } else if (length >= 4 && wide_path[0] == L'\\' && wide_path[1] == L'\\' && wide_path[2] == L'?' && wide_path[3] == L'\\') {
+        plain = wide_path + 4;
+        length -= 4;
+    }
+    int needed = WideCharToMultiByte(CP_UTF8, 0, plain, (int)length, NULL, 0, NULL, NULL);
+    if (needed <= 0 || (size_t)needed >= buffer_size) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    if (WideCharToMultiByte(CP_UTF8, 0, plain, (int)length, buffer, needed, NULL, NULL) != needed) {
+        errno = EIO;
+        return -1;
+    }
+    buffer[needed] = '\0';
     return 0;
 #else
     (void)file_descriptor;

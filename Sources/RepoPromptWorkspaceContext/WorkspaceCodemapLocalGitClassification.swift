@@ -5,6 +5,7 @@
 #endif
 import Foundation
 import RepoPromptFileSystem
+import RepoPromptPlatform
 
 enum WorkspaceCodemapLocalGitClassification: Equatable {
     case definitelyNonGit(WorkspaceCodemapNonGitFilesystemProof)
@@ -264,10 +265,15 @@ package struct WorkspaceCodemapLocalGitClassificationProbe {
     }
 
     private static func resolvedPath(_ path: String) -> String? {
-        guard let resolved = realpath(path, nil) else { return nil }
-        defer { free(resolved) }
-        let value = String(cString: resolved)
-        return value.utf8.count <= Int(PATH_MAX) ? value : nil
+        #if os(Windows)
+            let value = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+            return value.utf8.count <= Int(PATH_MAX) ? value : nil
+        #else
+            guard let resolved = realpath(path, nil) else { return nil }
+            defer { free(resolved) }
+            let value = String(cString: resolved)
+            return value.utf8.count <= Int(PATH_MAX) ? value : nil
+        #endif
     }
 
     private static func lexicalPathWitnesses(
@@ -356,7 +362,7 @@ package struct WorkspaceCodemapLocalGitClassificationProbe {
         // preflight decides rather than admitting an unreadable repository as filesystem.
         guard (headIdentity.mode & UInt32(S_IFMT)) == UInt32(S_IFREG) else { return true }
         let path = (directoryPath as NSString).appendingPathComponent("HEAD")
-        let fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        let fd = PlatformPOSIX.open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         guard fd >= 0 else { return true }
         defer { close(fd) }
         var bytes = [UInt8](repeating: 0, count: 256)

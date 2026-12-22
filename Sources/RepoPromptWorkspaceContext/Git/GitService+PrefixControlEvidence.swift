@@ -231,10 +231,10 @@ package extension GitService {
                 changedSeconds = value.st_ctimespec.tv_sec
                 changedNanoseconds = value.st_ctimespec.tv_nsec
             #else
-                modifiedSeconds = value.st_mtim.tv_sec
-                modifiedNanoseconds = value.st_mtim.tv_nsec
-                changedSeconds = value.st_ctim.tv_sec
-                changedNanoseconds = value.st_ctim.tv_nsec
+                modifiedSeconds = Int(value.st_mtim.tv_sec)
+                modifiedNanoseconds = Int(value.st_mtim.tv_nsec)
+                changedSeconds = Int(value.st_ctim.tv_sec)
+                changedNanoseconds = Int(value.st_ctim.tv_nsec)
             #endif
         }
 
@@ -245,10 +245,10 @@ package extension GitService {
                 let cSec = value.st_ctimespec.tv_sec
                 let cNsec = value.st_ctimespec.tv_nsec
             #else
-                let mSec = value.st_mtim.tv_sec
-                let mNsec = value.st_mtim.tv_nsec
-                let cSec = value.st_ctim.tv_sec
-                let cNsec = value.st_ctim.tv_nsec
+                let mSec = Int(value.st_mtim.tv_sec)
+                let mNsec = Int(value.st_mtim.tv_nsec)
+                let cSec = Int(value.st_ctim.tv_sec)
+                let cNsec = Int(value.st_ctim.tv_nsec)
             #endif
             return value.st_mode & S_IFMT == S_IFDIR
                 && device == value.st_dev
