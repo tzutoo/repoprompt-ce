@@ -353,6 +353,25 @@ public enum PlatformUTType: String, Sendable, Equatable {
             #endif
         }
 
+        public static func readNonBlocking(_ fd: Int32, _ buf: UnsafeMutableRawPointer?, _ count: Int) -> Int {
+            #if os(Windows)
+                guard let buf else {
+                    errno = 14 // EFAULT
+                    return -1
+                }
+                return Int(rpce_read_fd_nb(fd, buf, count))
+            #elseif canImport(Darwin)
+                return Darwin.read(fd, buf, count)
+            #else
+                return Glibc.read(fd, buf, count)
+            #endif
+        }
+
+        @discardableResult
+        public static func setNonBlocking(_ fd: Int32, _ enabled: Bool) -> Int32 {
+            rpce_fd_set_nonblocking(fd, enabled ? 1 : 0)
+        }
+
         public static func access(_ path: UnsafePointer<CChar>, _ mode: Int32) -> Int32 {
             #if os(Windows)
                 return rpce_access_path(String(cString: path), mode)

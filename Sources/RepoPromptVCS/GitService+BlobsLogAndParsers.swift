@@ -465,16 +465,30 @@ package extension GitService {
         #if DEBUG
             untrackedStatsReadCount += 1
         #endif
-        let openedFingerprint = try? FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor)
+        let openedFingerprint: FileContentFingerprint?
+        #if os(Windows)
+            // FileHandle exposes no fd on Windows; fingerprint by path
+            // (the defer below re-checks the path at close time).
+            openedFingerprint = try? FileContentFingerprintReader.fingerprint(atPath: fileURL.path)
+        #else
+            openedFingerprint = try? FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor)
+        #endif
         var stats: (additions: Int?, deletions: Int?) = (nil, nil)
         var cacheable = false
         defer {
             // Never retain partial reads, non-regular files, or content changed/replaced during reading.
-            if cacheable, untrackedStatsCache.count < untrackedStatsCacheLimit,
-               let fingerprint, openedFingerprint == fingerprint,
-               (try? FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor)) == fingerprint,
-               (try? FileContentFingerprintReader.fingerprint(atPath: fileURL.path)) == fingerprint
-            {
+            let canCache: Bool
+            #if os(Windows)
+                canCache = cacheable && untrackedStatsCache.count < untrackedStatsCacheLimit
+                    && openedFingerprint == fingerprint && fingerprint != nil
+                    && (try? FileContentFingerprintReader.fingerprint(atPath: fileURL.path)) == fingerprint
+            #else
+                canCache = cacheable && untrackedStatsCache.count < untrackedStatsCacheLimit
+                    && openedFingerprint == fingerprint && fingerprint != nil
+                    && (try? FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor)) == fingerprint
+                    && (try? FileContentFingerprintReader.fingerprint(atPath: fileURL.path)) == fingerprint
+            #endif
+            if canCache, let fingerprint {
                 untrackedStatsCache[key] = CachedUntrackedStats(
                     fingerprint: fingerprint, additions: stats.additions, deletions: stats.deletions, lastUsed: Date()
                 )

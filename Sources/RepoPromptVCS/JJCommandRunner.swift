@@ -240,9 +240,9 @@ public actor JJCommandRunner {
         let stdout: (stream: AsyncStream<Data>, drain: GitProcessPipeDrain)
         let stderr: (stream: AsyncStream<Data>, drain: GitProcessPipeDrain)
         do {
-            stdout = try GitProcessPipeDrain.makeStream(readingFrom: process.stdout)
+            stdout = try GitProcessPipeDrain.makeStream(readingFromDescriptor: process.stdoutDescriptor ?? -1)
             partialOutDrain = stdout.drain
-            stderr = try GitProcessPipeDrain.makeStream(readingFrom: process.stderr)
+            stderr = try GitProcessPipeDrain.makeStream(readingFromDescriptor: process.stderrDescriptor ?? -1)
         } catch {
             partialOutDrain?.cancel()
             try? process.stdin?.close()

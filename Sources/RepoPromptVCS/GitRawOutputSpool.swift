@@ -481,16 +481,15 @@ package final class GitProcessPipeSpoolDrain: @unchecked Sendable {
     }
 
     package static func make(
-        readingFrom handle: FileHandle,
+        readingFromDescriptor sourceDescriptor: Int32,
         spool: GitRawOutputSpool,
         activityHandler: @escaping @Sendable () -> Void
     ) throws -> GitProcessPipeSpoolDrain {
-        let descriptor = fcntl(handle.fileDescriptor, F_DUPFD_CLOEXEC, 0)
+        let descriptor = rpce_dup_cloexec(sourceDescriptor)
         guard descriptor >= 0 else {
             throw GitRawOutputSpoolError.io(operation: "spool-pipe-dup", code: errno)
         }
-        let flags = fcntl(descriptor, F_GETFL)
-        guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) >= 0 else {
+        guard PlatformPOSIX.setNonBlocking(descriptor, true) == 0 else {
             let failure = errno
             _ = PlatformPOSIX.close(descriptor)
             throw GitRawOutputSpoolError.io(operation: "spool-pipe-nonblock", code: failure)
@@ -607,7 +606,7 @@ package final class GitProcessPipeSpoolDrain: @unchecked Sendable {
         var bytes = [UInt8](repeating: 0, count: spool.resourcePolicy.maximumWriteChunkByteCount)
         while true {
             let amount = bytes.withUnsafeMutableBytes { buffer in
-                PlatformPOSIX.read(descriptor, buffer.baseAddress, buffer.count)
+                PlatformPOSIX.readNonBlocking(descriptor, buffer.baseAddress, buffer.count)
             }
             if amount > 0 {
                 return .data(Data(bytes.prefix(amount)))

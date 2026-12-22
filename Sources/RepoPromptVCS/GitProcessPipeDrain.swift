@@ -1,7 +1,11 @@
 #if canImport(Darwin)
     import Darwin
+#elseif canImport(Glibc)
+    import Glibc
 #endif
 import Foundation
+import RepoPromptC
+import RepoPromptPlatform
 
 package enum GitProcessCaptureError: Error, Equatable {
     case stdoutByteLimitExceeded
@@ -62,66 +66,82 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
 
     deinit {
         if let ownedDescriptor {
-            _ = close(ownedDescriptor)
+            _ = rpce_close_fd(ownedDescriptor)
         }
     }
 
     /// Cancel on EOF or after reaping. The cancel handler is the only place that
     /// closes the original descriptor, once dispatch has stopped monitoring it.
     static func monitor(_ handle: FileHandle, read: @escaping @Sendable () -> Bool) -> DispatchSourceRead {
-        let source = DispatchSource.makeReadSource(fileDescriptor: handle.fileDescriptor, queue: .global(qos: .userInitiated))
-        #if canImport(Darwin)
-            source.setEventHandler { [weak source] in
-                if read() { source?.cancel() }
-            }
-            source.setCancelHandler { try? handle.close() }
-        #else
-            // DispatchSourceRead is a value type off Darwin, so the handler
-            // cannot capture it weakly. A box holds the source and the
-            // cancel handler clears it to break the retain cycle.
-            final class ReadSourceBox: @unchecked Sendable {
-                var source: DispatchSourceRead?
-            }
-            let box = ReadSourceBox()
-            box.source = source
-            source.setEventHandler { [box] in
-                if read() {
-                    let current = box.source
-                    box.source = nil
-                    current?.cancel()
-                }
-            }
-            source.setCancelHandler { [box] in
-                box.source = nil
+        #if os(Windows)
+            // DispatchSourceRead has no fd-based variant on Windows. Drive
+            // the same readability closure from FileHandle's handler and
+            // hand back an inert timer source whose cancel handler tears
+            // the handler down, mirroring the cancel-closes-handle contract.
+            // Callers always cancel on termination, which breaks the
+            // handle -> handler -> source -> cancel-handler cycle.
+            let source = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+            source.setCancelHandler {
+                handle.readabilityHandler = nil
                 try? handle.close()
             }
+            handle.readabilityHandler = { _ in
+                if read() { source.cancel() }
+            }
+            source.resume()
+            return source
+        #else
+            let source = DispatchSource.makeReadSource(fileDescriptor: handle.fileDescriptor, queue: .global(qos: .userInitiated))
+            #if canImport(Darwin)
+                source.setEventHandler { [weak source] in
+                    if read() { source?.cancel() }
+                }
+                source.setCancelHandler { try? handle.close() }
+            #else
+                // DispatchSourceRead is a value type off Darwin, so the handler
+                // cannot capture it weakly. A box holds the source and the
+                // cancel handler clears it to break the retain cycle.
+                final class ReadSourceBox: @unchecked Sendable {
+                    var source: DispatchSourceRead?
+                }
+                let box = ReadSourceBox()
+                box.source = source
+                source.setEventHandler { [box] in
+                    if read() {
+                        let current = box.source
+                        box.source = nil
+                        current?.cancel()
+                    }
+                }
+                source.setCancelHandler { [box] in
+                    box.source = nil
+                    try? handle.close()
+                }
+            #endif
+            source.resume()
+            return source
         #endif
-        source.resume()
-        return source
     }
 
     package static func makeStream() -> (stream: AsyncStream<Data>, drain: GitProcessPipeDrain) {
         makeStream(byteLimit: nil, ownedDescriptor: nil)
     }
 
+    /// Duplicates `descriptor` (non-owning; typically
+    /// `SpawnedProcess.stdoutDescriptor`) and switches the duplicate to
+    /// nonblocking reads owned by the drain.
     package static func makeStream(
-        readingFrom handle: FileHandle,
+        readingFromDescriptor descriptor: Int32,
         byteLimit: Int? = nil
     ) throws -> (stream: AsyncStream<Data>, drain: GitProcessPipeDrain) {
-        let duplicateDescriptor = fcntl(handle.fileDescriptor, F_DUPFD_CLOEXEC, 0)
+        let duplicateDescriptor = rpce_dup_cloexec(descriptor)
         guard duplicateDescriptor >= 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
 
-        let statusFlags = fcntl(duplicateDescriptor, F_GETFL)
-        guard statusFlags >= 0 else {
+        guard PlatformPOSIX.setNonBlocking(duplicateDescriptor, true) == 0 else {
             let failureErrno = errno
-            _ = close(duplicateDescriptor)
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(failureErrno))
-        }
-        guard fcntl(duplicateDescriptor, F_SETFL, statusFlags | O_NONBLOCK) >= 0 else {
-            let failureErrno = errno
-            _ = close(duplicateDescriptor)
+            _ = rpce_close_fd(duplicateDescriptor)
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(failureErrno))
         }
 
@@ -267,7 +287,7 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
         var buffer = [UInt8](repeating: 0, count: readBufferSize)
         while true {
             let count = buffer.withUnsafeMutableBytes { bytes in
-                read(descriptor, bytes.baseAddress, bytes.count)
+                PlatformPOSIX.readNonBlocking(descriptor, bytes.baseAddress, bytes.count)
             }
             if count > 0 {
                 return .data(Data(buffer.prefix(Int(count))))

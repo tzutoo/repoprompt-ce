@@ -7,8 +7,15 @@ import Foundation
     package typealias mode_t = UInt32
     package typealias dev_t = UInt64
     package typealias ino_t = UInt64
+    package typealias pid_t = Int32
 
+    let S_IFLNK: mode_t = 0o120000
+    let S_IRUSR: mode_t = 0o0400
+    let S_IWUSR: mode_t = 0o0200
     let S_IRWXU: mode_t = 0o0700
+
+    let SIGTERM: Int32 = 15
+    let SIGKILL: Int32 = 9
 
     let O_NOFOLLOW: Int32 = 0x0010_0000
     let O_DIRECTORY: Int32 = 0x0020_0000

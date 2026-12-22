@@ -846,6 +846,49 @@ int64_t rpce_read_fd(int fd, void *buffer, size_t count) {
     return (int64_t)readCount;
 }
 
+int rpce_fd_set_nonblocking(int fd, int enabled) {
+    (void)enabled;
+    /* No per-fd nonblocking flag exists for CRT descriptors; the matching
+       rpce_read_fd_nb enforces would-block semantics via PeekNamedPipe. */
+    if (_get_osfhandle(fd) == INVALID_HANDLE_VALUE) {
+        errno = EBADF;
+        return -1;
+    }
+    return 0;
+}
+
+int64_t rpce_read_fd_nb(int fd, void *buffer, size_t count) {
+    HANDLE handle = (HANDLE)_get_osfhandle(fd);
+    if (handle == INVALID_HANDLE_VALUE) {
+        errno = EBADF;
+        return -1;
+    }
+    DWORD available = 0;
+    if (!PeekNamedPipe(handle, NULL, 0, NULL, &available, NULL)) {
+        DWORD error = GetLastError();
+        if (error == ERROR_BROKEN_PIPE) {
+            return 0;
+        }
+        if (error != ERROR_INVALID_FUNCTION) {
+            errno = rpce_io_map_error(error);
+            return -1;
+        }
+        /* Not a pipe (regular file): a plain read cannot block on data. */
+        return rpce_read_fd(fd, buffer, count);
+    }
+    if (available == 0) {
+        errno = EAGAIN;
+        return -1;
+    }
+    DWORD toRead = count > available ? available : (DWORD)count;
+    DWORD readCount = 0;
+    if (!ReadFile(handle, buffer, toRead, &readCount, NULL)) {
+        errno = rpce_io_map_error(GetLastError());
+        return -1;
+    }
+    return (int64_t)readCount;
+}
+
 int rpce_close_fd(int fd) {
     if (_close(fd) == 0) return 0;
     errno = EBADF;
@@ -1351,6 +1394,17 @@ int64_t rpce_write_fd(int fd, const void *buffer, size_t count) {
 }
 
 int64_t rpce_read_fd(int fd, void *buffer, size_t count) {
+    return (int64_t)read(fd, buffer, count);
+}
+
+int rpce_fd_set_nonblocking(int fd, int enabled) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) return -1;
+    flags = enabled ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK);
+    return fcntl(fd, F_SETFL, flags);
+}
+
+int64_t rpce_read_fd_nb(int fd, void *buffer, size_t count) {
     return (int64_t)read(fd, buffer, count);
 }
 

@@ -480,14 +480,17 @@ package extension GitService {
                 let errStream: AsyncStream<Data>
                 let errDrain: GitProcessPipeDrain
                 do {
+                    // -1 (dup failure) is intentional if a future spawn path
+                    // leaves descriptors unset: the catch below terminates
+                    // and reaps the child before resuming.
                     outDrain = try GitProcessPipeSpoolDrain.make(
-                        readingFrom: spawned.stdout,
+                        readingFromDescriptor: spawned.stdoutDescriptor ?? -1,
                         spool: spool,
                         activityHandler: activityHandler
                     )
                     partialOutDrain = outDrain
                     (errStream, errDrain) = try GitProcessPipeDrain.makeStream(
-                        readingFrom: spawned.stderr,
+                        readingFromDescriptor: spawned.stderrDescriptor ?? -1,
                         byteLimit: 64 * 1024
                     )
                 } catch {
@@ -962,7 +965,7 @@ package extension GitService {
                 let errDrain: GitProcessPipeDrain
                 do {
                     (outStream, outDrain) = try GitProcessPipeDrain.makeStream(
-                        readingFrom: spawned.stdout,
+                        readingFromDescriptor: spawned.stdoutDescriptor ?? -1,
                         byteLimit: stdoutByteLimit
                     )
                     partialOutDrain = outDrain
@@ -972,7 +975,7 @@ package extension GitService {
                         }
                     #endif
                     (errStream, errDrain) = try GitProcessPipeDrain.makeStream(
-                        readingFrom: spawned.stderr,
+                        readingFromDescriptor: spawned.stderrDescriptor ?? -1,
                         byteLimit: stderrByteLimit
                     )
                 } catch {

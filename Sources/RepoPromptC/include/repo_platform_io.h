@@ -120,6 +120,8 @@ int64_t rpce_readlink_path(const char *path, char *buffer, size_t capacity);
 uint32_t rpce_current_uid(void);
 int64_t rpce_write_fd(int fd, const void *buffer, size_t count);
 int64_t rpce_read_fd(int fd, void *buffer, size_t count);
+int rpce_fd_set_nonblocking(int fd, int enabled);
+int64_t rpce_read_fd_nb(int fd, void *buffer, size_t count);
 int rpce_close_fd(int fd);
 int rpce_unlink_path(const char *path);
 int rpce_rename_path(const char *from_path, const char *to_path);
