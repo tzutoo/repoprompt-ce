@@ -322,7 +322,7 @@ var packageTargets: [Target] = [
     ),
     .target(
         name: "RepoPromptCodexProvider",
-        dependencies: ["CCodexZstdDecoder", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptMCPCore", "RepoPromptPlatform", "RepoPromptProcess", "RepoPromptProviderQuota", "RepoPromptShared", "RepoPromptAgentProviderContracts", "RepoPromptFoundation", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))],
+        dependencies: ["CCodexZstdDecoder", "RepoPromptC", "RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptMCPCore", "RepoPromptPlatform", "RepoPromptProcess", "RepoPromptProviderQuota", "RepoPromptShared", "RepoPromptAgentProviderContracts", "RepoPromptFoundation", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))],
         path: "Sources/RepoPromptCodexProvider",
         swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
     ),

@@ -228,6 +228,7 @@
       "source_root": "Sources/RepoPromptCodexProvider",
       "allowed_dependencies": [
         "CCodexZstdDecoder",
+        "RepoPromptC",
         "RepoPromptAIContracts",
         "RepoPromptDomainRuntime",
         "RepoPromptMCPCore",
