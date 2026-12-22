@@ -190,6 +190,29 @@ int rpce_waitid_probe_exited(int64_t pid, int *out_errno) {
     return result;
 }
 
+int rpce_process_alive(int64_t pid) {
+    if (pid <= 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    HANDLE handle = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    if (!handle) {
+        if (GetLastError() == ERROR_INVALID_PARAMETER) {
+            return 0;
+        }
+        errno = rpce_map_last_error();
+        return -1;
+    }
+    DWORD exit_code = STILL_ACTIVE;
+    BOOL queried = GetExitCodeProcess(handle, &exit_code);
+    CloseHandle(handle);
+    if (!queried) {
+        errno = rpce_map_last_error();
+        return -1;
+    }
+    return exit_code == STILL_ACTIVE ? 1 : 0;
+}
+
 int rpce_windows_process_wait(int64_t pid, int32_t timeout_ms, int32_t *out_exit_code) {
     if (pid <= 0) {
         errno = EINVAL;
@@ -497,6 +520,7 @@ int rpce_process_executable_path(int64_t pid, char *out_path, size_t capacity) {
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -631,6 +655,20 @@ int rpce_host_open_handle_count(uint32_t *out_count) {
 #else
     return ENOTSUP;
 #endif
+}
+
+int rpce_process_alive(int64_t pid) {
+    if (pid <= 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (kill((pid_t)pid, 0) == 0) {
+        return 1;
+    }
+    if (errno == ESRCH) {
+        return 0;
+    }
+    return -1;
 }
 
 int rpce_waitid_probe_exited(int64_t pid, int *out_errno) {

@@ -37,6 +37,12 @@ int rpce_host_open_handle_count(uint32_t *out_count);
 //  -1  on error (sets *out_errno to errno; e.g. ECHILD if already reaped or not a child)
 int rpce_waitid_probe_exited(int64_t pid, int *out_errno);
 
+// Liveness probe for any process (not just launcher children), equivalent
+// to kill(pid, 0). Returns 1 if the process exists, 0 if it does not, and
+// -1 on error with errno set (e.g. EACCES when existence is confirmed but
+// the probe is denied).
+int rpce_process_alive(int64_t pid);
+
 // Resolve the executable path of a running process by PID into UTF-8 out_path.
 // Returns 0 on success, or an OS/POSIX error code on failure.
 int rpce_process_executable_path(int64_t pid, char *out_path, size_t capacity);
