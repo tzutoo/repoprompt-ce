@@ -1,6 +1,7 @@
 import Foundation
 import Logging
 import MCP
+import RepoPromptShared
 
 #if os(Windows)
     /// Windows stub for the bootstrap-socket MCP transport. The real

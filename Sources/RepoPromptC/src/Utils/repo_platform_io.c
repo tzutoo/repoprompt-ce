@@ -889,6 +889,59 @@ int64_t rpce_read_fd_nb(int fd, void *buffer, size_t count) {
     return (int64_t)readCount;
 }
 
+int rpce_poll_fd(int fd, int events, int timeout_ms, int *out_revents) {
+    if (!out_revents) {
+        errno = EINVAL;
+        return -1;
+    }
+    *out_revents = 0;
+    HANDLE handle = (HANDLE)_get_osfhandle(fd);
+    if (handle == INVALID_HANDLE_VALUE) {
+        errno = EBADF;
+        return -1;
+    }
+    if (!(events & RPCE_POLLIN)) {
+        /* Write-readiness cannot be probed on pipe handles; report ready
+           and let the blocking write apply flow control. */
+        *out_revents = (events & RPCE_POLLOUT) ? RPCE_POLLOUT : 0;
+        return *out_revents ? 1 : 0;
+    }
+    ULONGLONG deadline = GetTickCount64() + (timeout_ms > 0 ? (ULONGLONG)timeout_ms : 0);
+    for (;;) {
+        int revents = 0;
+        DWORD available = 0;
+        if (PeekNamedPipe(handle, NULL, 0, NULL, &available, NULL)) {
+            if (available > 0) {
+                revents |= RPCE_POLLIN;
+            }
+        } else {
+            DWORD error = GetLastError();
+            if (error == ERROR_BROKEN_PIPE) {
+                revents |= RPCE_POLLHUP;
+            } else if (error != ERROR_INVALID_FUNCTION) {
+                errno = rpce_io_map_error(error);
+                return -1;
+            } else {
+                /* Not a pipe (regular file): reads cannot block on data. */
+                revents |= RPCE_POLLIN;
+            }
+        }
+        if (revents != 0) {
+            *out_revents = revents;
+            return 1;
+        }
+        if (timeout_ms == 0) {
+            return 0;
+        }
+        ULONGLONG now = GetTickCount64();
+        if (now >= deadline) {
+            return 0;
+        }
+        ULONGLONG remaining = deadline - now;
+        Sleep(remaining > 5 ? 5 : (DWORD)remaining);
+    }
+}
+
 int rpce_close_fd(int fd) {
     if (_close(fd) == 0) return 0;
     errno = EBADF;
@@ -915,6 +968,7 @@ int64_t rpce_lseek_fd(int fd, int64_t offset, int whence) {
 
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -1406,6 +1460,26 @@ int rpce_fd_set_nonblocking(int fd, int enabled) {
 
 int64_t rpce_read_fd_nb(int fd, void *buffer, size_t count) {
     return (int64_t)read(fd, buffer, count);
+}
+
+int rpce_poll_fd(int fd, int events, int timeout_ms, int *out_revents) {
+    if (!out_revents) {
+        errno = EINVAL;
+        return -1;
+    }
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = (short)events;
+    pfd.revents = 0;
+    int rc;
+    do {
+        rc = poll(&pfd, 1, timeout_ms);
+    } while (rc < 0 && errno == EINTR);
+    if (rc < 0) {
+        return -1;
+    }
+    *out_revents = pfd.revents;
+    return rc;
 }
 
 int rpce_close_fd(int fd) {

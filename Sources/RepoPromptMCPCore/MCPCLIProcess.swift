@@ -982,80 +982,86 @@ actor BootstrapSocketProxy {
     // MARK: - Socket Connection
 
     private func connectToSocket() throws {
-        let directory: MCPBootstrapDirectory
-        do {
-            directory = try MCPBootstrapDirectory.open(at: socketURL.deletingLastPathComponent())
-            try directory.validateSocket(at: socketURL)
-        } catch let error as MCPBootstrapDirectory.DirectoryError where error.isMissing {
-            throw SocketProxyError.connectFailed(errno: ENOENT)
-        }
-        // Create socket
-        let fd = PlatformPOSIX.socket(AF_UNIX, PlatformPOSIX.sockStream, 0)
-        guard fd >= 0 else {
-            throw SocketProxyError.socketCreationFailed(errno: errno)
-        }
-
-        do {
-            try POSIXDescriptorSupport.setCloseOnExec(fd)
-        } catch let error as POSIXDescriptorConfigurationError {
-            PlatformPOSIX.close(fd)
-            throw SocketProxyError.descriptorConfigurationFailed(errno: error.errnoValue)
-        }
-
-        // Disable SIGPIPE
-        PlatformPOSIX.disableSigPipe(fd)
-
-        // Set up socket address
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-
-        let path = socketURL.path
-        guard path.utf8.count < MemoryLayout.size(ofValue: addr.sun_path) else {
-            PlatformPOSIX.close(fd)
-            throw SocketProxyError.pathTooLong
-        }
-
-        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
-            path.withCString { cstr in
-                _ = strcpy(UnsafeMutableRawPointer(ptr).assumingMemoryBound(to: CChar.self), cstr)
+        #if os(Windows)
+            // No Unix-socket daemon transport on Windows in this layer
+            // (named-pipe transport is future work); fail closed.
+            throw SocketProxyError.connectFailed(errno: 95) // ENOTSUP
+        #else
+            let directory: MCPBootstrapDirectory
+            do {
+                directory = try MCPBootstrapDirectory.open(at: socketURL.deletingLastPathComponent())
+                try directory.validateSocket(at: socketURL)
+            } catch let error as MCPBootstrapDirectory.DirectoryError where error.isMissing {
+                throw SocketProxyError.connectFailed(errno: ENOENT)
             }
-        }
-
-        // Connect
-        let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
-        let result = withUnsafePointer(to: &addr) { addrPtr in
-            addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPtr in
-                PlatformPOSIX.connect(fd, sockaddrPtr, addrLen)
+            // Create socket
+            let fd = PlatformPOSIX.socket(AF_UNIX, PlatformPOSIX.sockStream, 0)
+            guard fd >= 0 else {
+                throw SocketProxyError.socketCreationFailed(errno: errno)
             }
-        }
 
-        if result < 0 {
-            let err = errno
-            PlatformPOSIX.close(fd)
-            if err == ECONNREFUSED {
-                let socketPath = socketURL.path
-                if FileManager.default.fileExists(atPath: socketPath),
-                   isUnixDomainSocket(atPath: socketPath)
-                {
-                    throw SocketProxyError.connectionRefused
+            do {
+                try POSIXDescriptorSupport.setCloseOnExec(fd)
+            } catch let error as POSIXDescriptorConfigurationError {
+                PlatformPOSIX.close(fd)
+                throw SocketProxyError.descriptorConfigurationFailed(errno: error.errnoValue)
+            }
+
+            // Disable SIGPIPE
+            PlatformPOSIX.disableSigPipe(fd)
+
+            // Set up socket address
+            var addr = sockaddr_un()
+            addr.sun_family = sa_family_t(AF_UNIX)
+
+            let path = socketURL.path
+            guard path.utf8.count < MemoryLayout.size(ofValue: addr.sun_path) else {
+                PlatformPOSIX.close(fd)
+                throw SocketProxyError.pathTooLong
+            }
+
+            withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+                path.withCString { cstr in
+                    _ = strcpy(UnsafeMutableRawPointer(ptr).assumingMemoryBound(to: CChar.self), cstr)
                 }
             }
-            throw SocketProxyError.connectFailed(errno: err)
-        }
 
-        let flags = fcntl(fd, F_GETFL)
-        if flags >= 0 {
-            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
-        }
+            // Connect
+            let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
+            let result = withUnsafePointer(to: &addr) { addrPtr in
+                addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPtr in
+                    PlatformPOSIX.connect(fd, sockaddrPtr, addrLen)
+                }
+            }
 
-        do {
-            try directory.validateSocket(at: socketURL)
-        } catch {
-            PlatformPOSIX.close(fd)
-            throw error
-        }
-        socketFD = fd
-        log.debug("BootstrapSocketProxy: Connected to \(socketURL.path)")
+            if result < 0 {
+                let err = errno
+                PlatformPOSIX.close(fd)
+                if err == ECONNREFUSED {
+                    let socketPath = socketURL.path
+                    if FileManager.default.fileExists(atPath: socketPath),
+                       isUnixDomainSocket(atPath: socketPath)
+                    {
+                        throw SocketProxyError.connectionRefused
+                    }
+                }
+                throw SocketProxyError.connectFailed(errno: err)
+            }
+
+            let flags = fcntl(fd, F_GETFL)
+            if flags >= 0 {
+                _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+            }
+
+            do {
+                try directory.validateSocket(at: socketURL)
+            } catch {
+                PlatformPOSIX.close(fd)
+                throw error
+            }
+            socketFD = fd
+            log.debug("BootstrapSocketProxy: Connected to \(socketURL.path)")
+        #endif
     }
 
     private func closeSocket() {
@@ -2520,6 +2526,11 @@ package actor MCPService: Service {
 
     /// Single connection attempt to the bootstrap socket.
     private func runSocketLoop(socketURL: URL) async throws {
+        #if os(Windows)
+            // No Unix-socket transport on Windows in this layer; fail closed
+            // (named-pipe transport is future work).
+            throw CLIRuntimeError.connectionFailed(underlying: SocketProxyError.appUnavailable(errno: 95))
+        #endif
         let snapshotBeforeReconnect = await bridgeLedger.snapshot()
         let replayInitialization = snapshotBeforeReconnect.hasForwardedProtocolFrame
         if replayInitialization {

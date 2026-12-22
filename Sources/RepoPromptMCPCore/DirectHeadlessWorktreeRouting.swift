@@ -549,7 +549,7 @@ enum DirectHeadlessWorktreeRouting {
     }
 
     private static func smallMetadataString(at url: URL) -> String? {
-        let descriptor = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        let descriptor = PlatformPOSIX.open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         guard descriptor >= 0 else { return nil }
         defer { close(descriptor) }
         var metadata = stat()

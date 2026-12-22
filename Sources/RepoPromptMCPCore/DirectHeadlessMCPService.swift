@@ -104,14 +104,16 @@ package actor DirectHeadlessMCPService {
         )
 
         do {
-            try await prepared.childEndpoint.start { [weak self] fd, peerPID, handshake in
-                await self?.servePrivateChild(
-                    fd: fd,
-                    peerPID: peerPID,
-                    handshake: handshake,
-                    prepared: prepared
-                )
-            }
+            #if !os(Windows)
+                try await prepared.childEndpoint.start { [weak self] fd, peerPID, handshake in
+                    await self?.servePrivateChild(
+                        fd: fd,
+                        peerPID: peerPID,
+                        handshake: handshake,
+                        prepared: prepared
+                    )
+                }
+            #endif
             try await server.start(transport: transport)
             let terminal = await transport.waitUntilTerminal()
             logger.debug("Headless stdio terminal", metadata: ["reason": "\(terminal)"])
@@ -451,7 +453,9 @@ package actor DirectHeadlessMCPService {
               handshake.oracleGroupClaimID == accepted.oracleGroupClaimID
         else {
             logger.warning("Rejected private child launch token", metadata: ["result": "\(redemption)"])
-            PlatformPOSIX.shutdown(fd, Int32(SHUT_RDWR))
+            #if !os(Windows)
+                PlatformPOSIX.shutdown(fd, Int32(SHUT_RDWR))
+            #endif
             return
         }
 

@@ -122,6 +122,16 @@ int64_t rpce_write_fd(int fd, const void *buffer, size_t count);
 int64_t rpce_read_fd(int fd, void *buffer, size_t count);
 int rpce_fd_set_nonblocking(int fd, int enabled);
 int64_t rpce_read_fd_nb(int fd, void *buffer, size_t count);
+#define RPCE_POLLIN 0x0001
+#define RPCE_POLLOUT 0x0004
+#define RPCE_POLLERR 0x0008
+#define RPCE_POLLHUP 0x0010
+#define RPCE_POLLNVAL 0x0020
+// Single-fd poll(2). Returns 1 with *out_revents (RPCE_POLL* bits) when an
+// event fires, 0 on timeout, -1 on error (errno set). On Windows, write
+// readiness cannot be probed for pipes: POLLOUT-only waits return ready
+// immediately and the blocking write enforces flow control.
+int rpce_poll_fd(int fd, int events, int timeout_ms, int *out_revents);
 int rpce_close_fd(int fd);
 int rpce_unlink_path(const char *path);
 int rpce_rename_path(const char *from_path, const char *to_path);

@@ -3,6 +3,22 @@ import MCP
 import RepoPromptProcess
 import RepoPromptVCS
 
+// DispatchIO's fileDescriptor is Int32 on POSIX but Int (dispatch_fd_t)
+// in the Windows.Dispatch overlay.
+#if os(Windows)
+    private typealias DispatchFileDescriptor = Int
+#else
+    private typealias DispatchFileDescriptor = Int32
+#endif
+
+private func dispatchFileDescriptor(_ handle: FileHandle) -> DispatchFileDescriptor {
+    #if os(Windows)
+        Int(handle.fileDescriptor)
+    #else
+        handle.fileDescriptor
+    #endif
+}
+
 /// Owns launch admission, the sole child observer, and every pipe until cleanup.
 /// Cancellation may arrive before the spawned child is registered with this owner.
 final class DirectProcessInvocation: @unchecked Sendable {
@@ -301,7 +317,7 @@ final class DirectProcessPipeIO: @unchecked Sendable {
     ) {
         capture = DirectProcessOutputCapture()
         completion.enter()
-        channel = DispatchIO(type: .stream, fileDescriptor: handle.fileDescriptor, queue: queue) { _ in
+        channel = DispatchIO(type: .stream, fileDescriptor: dispatchFileDescriptor(handle), queue: queue) { _ in
             try? handle.close()
             onClosed?()
             completion.leave()
@@ -327,7 +343,7 @@ final class DirectProcessPipeIO: @unchecked Sendable {
     ) {
         capture = nil
         completion.enter()
-        channel = DispatchIO(type: .stream, fileDescriptor: handle.fileDescriptor, queue: queue) { _ in
+        channel = DispatchIO(type: .stream, fileDescriptor: dispatchFileDescriptor(handle), queue: queue) { _ in
             try? handle.close()
             onClosed?()
             completion.leave()
