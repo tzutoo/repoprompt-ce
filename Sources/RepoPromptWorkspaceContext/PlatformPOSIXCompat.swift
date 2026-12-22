@@ -60,6 +60,10 @@ import RepoPromptC
         rpce_fstatat_fd(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0 ? 1 : 0, buf)
     }
 
+    func fstatat(_ dirfd: Int32, _ path: UnsafePointer<CChar>, _ buf: UnsafeMutablePointer<stat>, _ flags: Int32) -> Int32 {
+        rpce_fstatat_fd(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0 ? 1 : 0, buf)
+    }
+
     func fstat(_ fd: Int32, _ buf: UnsafeMutablePointer<stat>) -> Int32 {
         rpce_fstat_fd(fd, buf)
     }

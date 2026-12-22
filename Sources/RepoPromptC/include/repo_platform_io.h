@@ -132,6 +132,9 @@ int64_t rpce_read_fd_nb(int fd, void *buffer, size_t count);
 // readiness cannot be probed for pipes: POLLOUT-only waits return ready
 // immediately and the blocking write enforces flow control.
 int rpce_poll_fd(int fd, int events, int timeout_ms, int *out_revents);
+// AF_UNIX stream socketpair(2) returning CRT descriptors. Windows has no
+// socketpair(); implemented via a temporary AF_UNIX listener.
+int rpce_socketpair(int domain, int type, int protocol, int fds[2]);
 int rpce_close_fd(int fd);
 int rpce_unlink_path(const char *path);
 int rpce_rename_path(const char *from_path, const char *to_path);

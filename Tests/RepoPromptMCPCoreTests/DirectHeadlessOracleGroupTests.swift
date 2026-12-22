@@ -1394,10 +1394,12 @@ final class DirectHeadlessOracleGroupTests: XCTestCase {
         XCTAssertEqual(cancelled["status"] as? String, "failed")
         let cancelledLanes = try XCTUnwrap(cancelled["oracle_results"] as? [[String: Any]])
         XCTAssertEqual(cancelledLanes.compactMap { $0["status"] as? String }, ["cancelled", "cancelled"])
-        for pid in pids {
-            XCTAssertEqual(kill(pid, 0), -1, "provider process still alive: \(pid)")
-            XCTAssertEqual(errno, ESRCH)
-        }
+        #if !os(Windows)
+            for pid in pids {
+                XCTAssertEqual(kill(pid, 0), -1, "provider process still alive: \(pid)")
+                XCTAssertEqual(errno, ESRCH)
+            }
+        #endif
         guard case let .group(group)? = try await prepared.oracleStore.loadMostRecentConversation(owner: owner) else {
             return XCTFail("Expected the cancelled Oracle group to remain durable")
         }

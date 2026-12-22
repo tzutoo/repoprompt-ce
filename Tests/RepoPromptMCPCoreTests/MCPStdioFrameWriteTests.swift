@@ -6,7 +6,24 @@
 import Foundation
 @testable import MCP
 @testable import RepoPromptMCPCore
+import RepoPromptPlatform
 import XCTest
+
+/// Connected descriptor pair for stdio fixtures: pipe(2) on POSIX,
+/// socketpair on Windows (no pipe(2) there).
+private func makeTestPipePair() throws -> [Int32] {
+    var descriptors = [Int32](repeating: -1, count: 2)
+    #if os(Windows)
+        guard PlatformPOSIX.socketpair(1, 1, 0, &descriptors) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+    #else
+        guard pipe(&descriptors) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+    #endif
+    return descriptors
+}
 
 final class MCPStdioFrameWriteTests: XCTestCase {
     func testScriptedSinkReportsSyscallFailureWithoutNegativeWriteCounts() throws {
@@ -422,9 +439,7 @@ private final class ScriptedStdioSink: MCPStdioOutputSink, @unchecked Sendable {
 
     init(prefixBytes: Int) throws {
         self.prefixBytes = prefixBytes
-        var descriptors = [Int32](repeating: -1, count: 2)
-        guard pipe(&descriptors) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
-        self.descriptors = descriptors
+        descriptors = try makeTestPipePair()
     }
 
     deinit { descriptors.forEach { _ = close($0) } }
@@ -461,8 +476,10 @@ private final class ScriptedStdioSink: MCPStdioOutputSink, @unchecked Sendable {
         failNextWrite = false
         #if canImport(Darwin)
             return Darwin.write(descriptor, bytes.baseAddress, count)
-        #else
+        #elseif canImport(Glibc)
             return Glibc.write(descriptor, bytes.baseAddress, count)
+        #else
+            return PlatformPOSIX.write(descriptor, bytes.baseAddress, count)
         #endif
     }
 
@@ -581,16 +598,16 @@ private final class StdioInputFixture {
     }
 
     init() throws {
-        var descriptors = [Int32](repeating: -1, count: 2)
-        guard pipe(&descriptors) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
-        self.descriptors = descriptors
+        descriptors = try makeTestPipePair()
     }
 
     func write(_ data: Data) throws {
         #if canImport(Darwin)
             let count = data.withUnsafeBytes { Darwin.write(descriptors[1], $0.baseAddress, $0.count) }
-        #else
+        #elseif canImport(Glibc)
             let count = data.withUnsafeBytes { Glibc.write(descriptors[1], $0.baseAddress, $0.count) }
+        #else
+            let count = data.withUnsafeBytes { PlatformPOSIX.write(descriptors[1], $0.baseAddress, $0.count) }
         #endif
         guard count == data.count else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
     }

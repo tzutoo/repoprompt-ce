@@ -6,6 +6,7 @@
 import Foundation
 import RepoPromptDomainRuntime
 @testable import RepoPromptMCPCore
+import RepoPromptPlatform
 import XCTest
 
 final class MCPStdioServerTransportTests: XCTestCase {
@@ -202,9 +203,15 @@ final class MCPStdioServerTransportTests: XCTestCase {
 
     private func makePipe() throws -> [Int32] {
         var descriptors = [Int32](repeating: -1, count: 2)
-        guard pipe(&descriptors) == 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
+        #if os(Windows)
+            guard PlatformPOSIX.socketpair(1, 1, 0, &descriptors) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+        #else
+            guard pipe(&descriptors) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+        #endif
         return descriptors
     }
 
@@ -215,7 +222,7 @@ final class MCPStdioServerTransportTests: XCTestCase {
         line: UInt = #line
     ) {
         let written = data.withUnsafeBytes { bytes in
-            write(descriptor, bytes.baseAddress, bytes.count)
+            PlatformPOSIX.write(descriptor, bytes.baseAddress, bytes.count)
         }
         XCTAssertEqual(written, data.count, file: file, line: line)
     }

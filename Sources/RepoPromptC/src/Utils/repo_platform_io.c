@@ -10,6 +10,8 @@
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <fcntl.h>
 #include <io.h>
@@ -942,6 +944,83 @@ int rpce_poll_fd(int fd, int events, int timeout_ms, int *out_revents) {
     }
 }
 
+int rpce_socketpair(int domain, int type, int protocol, int fds[2]) {
+    (void)protocol;
+    if (!fds || domain != AF_UNIX || (type & 0xF) != SOCK_STREAM) {
+        errno = EINVAL;
+        return -1;
+    }
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    SOCKET listener = WSASocketW(AF_UNIX, SOCK_STREAM, 0, NULL, 0, 0);
+    if (listener == INVALID_SOCKET) {
+        errno = rpce_io_map_error((DWORD)WSAGetLastError());
+        return -1;
+    }
+    static volatile LONG rpce_pair_counter = 0;
+    LONG serial = InterlockedIncrement(&rpce_pair_counter);
+    char path_utf8[512];
+    DWORD temp_len = GetTempPathA(sizeof(path_utf8), path_utf8);
+    if (temp_len == 0 || temp_len >= sizeof(path_utf8) - 64) {
+        closesocket(listener);
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    snprintf(path_utf8 + temp_len, sizeof(path_utf8) - temp_len, "rpce-pair-%lu-%ld.sock",
+             (unsigned long)GetCurrentProcessId(), (long)serial);
+    struct sockaddr_un address;
+    memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    strncpy(address.sun_path, path_utf8, sizeof(address.sun_path) - 1);
+    int ok = 0;
+    SOCKET client = INVALID_SOCKET;
+    SOCKET server = INVALID_SOCKET;
+    if (bind(listener, (struct sockaddr *)&address, (int)sizeof(address)) == 0 && listen(listener, 1) == 0) {
+        client = WSASocketW(AF_UNIX, SOCK_STREAM, 0, NULL, 0, 0);
+        if (client != INVALID_SOCKET &&
+            connect(client, (struct sockaddr *)&address, (int)sizeof(address)) == 0) {
+            server = accept(listener, NULL, NULL);
+            ok = server != INVALID_SOCKET;
+        }
+    }
+    if (listener != INVALID_SOCKET) {
+        closesocket(listener);
+    }
+    DeleteFileA(path_utf8);
+    if (!ok) {
+        if (client != INVALID_SOCKET) {
+            closesocket(client);
+        }
+        if (server != INVALID_SOCKET) {
+            closesocket(server);
+        }
+        errno = rpce_io_map_error((DWORD)WSAGetLastError());
+        return -1;
+    }
+    int server_fd = _open_osfhandle((intptr_t)server, _O_RDWR);
+    int client_fd = _open_osfhandle((intptr_t)client, _O_RDWR);
+    if (server_fd < 0 || client_fd < 0) {
+        if (server_fd >= 0) {
+            _close(server_fd);
+        } else {
+            closesocket(server);
+        }
+        if (client_fd >= 0) {
+            _close(client_fd);
+        } else {
+            closesocket(client);
+        }
+        errno = EBADF;
+        return -1;
+    }
+    fds[0] = server_fd;
+    fds[1] = client_fd;
+    return 0;
+}
+
 int rpce_close_fd(int fd) {
     if (_close(fd) == 0) return 0;
     errno = EBADF;
@@ -970,6 +1049,7 @@ int64_t rpce_lseek_fd(int fd, int64_t offset, int whence) {
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/socket.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -1480,6 +1560,10 @@ int rpce_poll_fd(int fd, int events, int timeout_ms, int *out_revents) {
     }
     *out_revents = pfd.revents;
     return rc;
+}
+
+int rpce_socketpair(int domain, int type, int protocol, int fds[2]) {
+    return socketpair(domain, type, protocol, fds);
 }
 
 int rpce_close_fd(int fd) {

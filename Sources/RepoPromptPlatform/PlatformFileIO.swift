@@ -316,9 +316,17 @@ public enum PlatformUTType: String, Sendable, Equatable {
             public static let lockNonBlocking: Int32 = 4
             public static let lockUnlock: Int32 = 8
         #else
-            public static var lockExclusive: Int32 { LOCK_EX }
-            public static var lockNonBlocking: Int32 { LOCK_NB }
-            public static var lockUnlock: Int32 { LOCK_UN }
+            public static var lockExclusive: Int32 {
+                LOCK_EX
+            }
+
+            public static var lockNonBlocking: Int32 {
+                LOCK_NB
+            }
+
+            public static var lockUnlock: Int32 {
+                LOCK_UN
+            }
         #endif
 
         @discardableResult
@@ -430,14 +438,6 @@ public enum PlatformUTType: String, Sendable, Equatable {
                 #endif
             }
 
-            public static func socketpair(_ domain: Int32, _ type: Int32, _ proto: Int32, _ fds: UnsafeMutablePointer<Int32>) -> Int32 {
-                #if canImport(Darwin)
-                    return Darwin.socketpair(domain, type, proto, fds)
-                #else
-                    return Glibc.socketpair(domain, type, proto, fds)
-                #endif
-            }
-
             public static func connect(_ fd: Int32, _ addr: UnsafePointer<sockaddr>, _ len: socklen_t) -> Int32 {
                 #if canImport(Darwin)
                     return Darwin.connect(fd, addr, len)
@@ -495,6 +495,16 @@ public enum PlatformUTType: String, Sendable, Equatable {
                 #endif
             }
         #endif
+
+        public static func socketpair(_ domain: Int32, _ type: Int32, _ proto: Int32, _ fds: UnsafeMutablePointer<Int32>) -> Int32 {
+            #if os(Windows)
+                return rpce_socketpair(domain, type, proto, fds)
+            #elseif canImport(Darwin)
+                return Darwin.socketpair(domain, type, proto, fds)
+            #else
+                return Glibc.socketpair(domain, type, proto, fds)
+            #endif
+        }
 
         @discardableResult
         public static func disableSigPipe(_ fd: Int32) -> Int32 {

@@ -464,30 +464,33 @@ final class DirectHeadlessCompositionTests: XCTestCase {
         )
     }
 
-    func testChildBridgeWriteTimeoutIsBoundedWhenDestinationStalls() throws {
-        var descriptors = [Int32](repeating: -1, count: 2)
-        XCTAssertEqual(pipe(&descriptors), 0)
-        defer {
-            if descriptors[0] >= 0 { close(descriptors[0]) }
-            if descriptors[1] >= 0 { close(descriptors[1]) }
+    #if !os(Windows)
+        func testChildBridgeWriteTimeoutIsBoundedWhenDestinationStalls() throws {
+            var descriptors = [Int32](repeating: -1, count: 2)
+            XCTAssertEqual(pipe(&descriptors), 0)
+            defer {
+                if descriptors[0] >= 0 { close(descriptors[0]) }
+                if descriptors[1] >= 0 { close(descriptors[1]) }
+            }
+
+            let payload = Data(repeating: 0x41, count: 1_000_000)
+            let clock = ContinuousClock()
+            let started = clock.now
+            XCTAssertThrowsError(
+                try DirectHeadlessChildBridge.writeAll(
+                    payload,
+                    to: descriptors[1],
+                    stallTimeout: 0.05
+                )
+            ) { error in
+                guard case DirectHeadlessChildBridge.BridgeError.writeTimeout = error else {
+                    return XCTFail("Expected writeTimeout, got \(error)")
+                }
+            }
+            XCTAssertTrue(started.duration(to: clock.now) < .seconds(2))
         }
 
-        let payload = Data(repeating: 0x41, count: 1_000_000)
-        let clock = ContinuousClock()
-        let started = clock.now
-        XCTAssertThrowsError(
-            try DirectHeadlessChildBridge.writeAll(
-                payload,
-                to: descriptors[1],
-                stallTimeout: 0.05
-            )
-        ) { error in
-            guard case DirectHeadlessChildBridge.BridgeError.writeTimeout = error else {
-                return XCTFail("Expected writeTimeout, got \(error)")
-            }
-        }
-        XCTAssertTrue(started.duration(to: clock.now) < .seconds(2))
-    }
+    #endif
 
     func testManageWorktreeFencesAbsoluteSelectorsToBoundWorkspaceRoots() throws {
         let root = FileManager.default.temporaryDirectory
