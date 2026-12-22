@@ -313,6 +313,7 @@
     "RepoPromptAgentRuntime": {
       "source_root": "Sources/RepoPromptAgentRuntime",
       "allowed_dependencies": [
+        "RepoPromptC",
         "RepoPromptACPProviders",
         "RepoPromptAgentProviderContracts",
         "RepoPromptAIContracts",

@@ -1221,11 +1221,13 @@ final class ACPAgentSessionControllerHostTests: XCTestCase {
             _ = try await controller.bootstrap()
             let installed = await controller.process
             let process = try XCTUnwrap(installed)
-            let descriptors = try [XCTUnwrap(process.stdin), process.stdout, process.stderr].map { handle in
-                var info = stat()
-                XCTAssertEqual(fstat(handle.fileDescriptor, &info), 0)
-                return (fd: handle.fileDescriptor, inode: info.st_ino)
-            }
+            #if !os(Windows)
+                let descriptors = try [XCTUnwrap(process.stdin), process.stdout, process.stderr].map { handle in
+                    var info = stat()
+                    XCTAssertEqual(fstat(handle.fileDescriptor, &info), 0)
+                    return (fd: handle.fileDescriptor, inode: info.st_ino)
+                }
+            #endif
             if unexpectedExit {
                 let events = await controller.events
                 let finished = expectation(description: "unexpected exit retired the transport")
@@ -1239,18 +1241,20 @@ final class ACPAgentSessionControllerHostTests: XCTestCase {
             } else {
                 await controller.shutdown()
             }
-            func remaining() -> Int {
-                // The numeric fd can already have been reused by another test.
-                descriptors.count(where: { endpoint in
-                    var info = stat()
-                    return fstat(endpoint.fd, &info) == 0 && info.st_ino == endpoint.inode
-                })
-            }
-            let deadline = ContinuousClock.now + .seconds(2)
-            while remaining() > 0, ContinuousClock.now < deadline {
-                await Task.yield()
-            }
-            withExtendedLifetime(process) { XCTAssertEqual(remaining(), 0, "unexpectedExit=\(unexpectedExit)") }
+            #if !os(Windows)
+                func remaining() -> Int {
+                    // The numeric fd can already have been reused by another test.
+                    descriptors.count(where: { endpoint in
+                        var info = stat()
+                        return fstat(endpoint.fd, &info) == 0 && info.st_ino == endpoint.inode
+                    })
+                }
+                let deadline = ContinuousClock.now + .seconds(2)
+                while remaining() > 0, ContinuousClock.now < deadline {
+                    await Task.yield()
+                }
+                withExtendedLifetime(process) { XCTAssertEqual(remaining(), 0, "unexpectedExit=\(unexpectedExit)") }
+            #endif
             let current = await controller.process
             XCTAssertNil(current)
             await controller.shutdown()

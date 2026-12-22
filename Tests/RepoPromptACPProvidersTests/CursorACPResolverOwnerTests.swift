@@ -130,74 +130,76 @@ final class CursorACPResolverOwnerTests: XCTestCase {
         try await assertDiscoveryPreservesProbeBudget(staleLegacy: true)
     }
 
-    func testCancellationDuringDiscoveryDoesNotAdmitProducer() async throws {
-        let root = try makeTemporaryDirectory()
-        let bin = root.appendingPathComponent("bin", isDirectory: true)
-        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
-        let executable = try makeExecutable(named: "cursor-agent", in: root)
-        let enteredFIFO = root.appendingPathComponent("lookup-entered")
-        let releaseFIFO = root.appendingPathComponent("lookup-release")
-        for fifo in [enteredFIFO, releaseFIFO] {
-            guard mkfifo(fifo.path, 0o600) == 0 else { throw POSIXError(.EIO) }
-        }
-        let enteredDescriptor = open(enteredFIFO.path, O_RDWR | O_NONBLOCK)
-        guard enteredDescriptor >= 0 else { throw POSIXError(.EIO) }
-        let entered = expectation(description: "Shell lookup reached the release barrier")
-        let reader = DispatchSource.makeReadSource(fileDescriptor: enteredDescriptor, queue: .global())
-        reader.setEventHandler {
-            var byte: UInt8 = 0
-            if read(enteredDescriptor, &byte, 1) == 1 {
-                entered.fulfill()
+    #if !os(Windows)
+        func testCancellationDuringDiscoveryDoesNotAdmitProducer() async throws {
+            let root = try makeTemporaryDirectory()
+            let bin = root.appendingPathComponent("bin", isDirectory: true)
+            try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+            let executable = try makeExecutable(named: "cursor-agent", in: root)
+            let enteredFIFO = root.appendingPathComponent("lookup-entered")
+            let releaseFIFO = root.appendingPathComponent("lookup-release")
+            for fifo in [enteredFIFO, releaseFIFO] {
+                guard mkfifo(fifo.path, 0o600) == 0 else { throw POSIXError(.EIO) }
             }
-        }
-        reader.setCancelHandler { close(enteredDescriptor) }
-        reader.resume()
-        defer { reader.cancel() }
-        let releaseDescriptor = open(releaseFIFO.path, O_RDWR | O_NONBLOCK)
-        guard releaseDescriptor >= 0 else { throw POSIXError(.EIO) }
-        defer { close(releaseDescriptor) }
-        let completedMarker = root.appendingPathComponent("lookup-completed")
-        let shell = try makeExecutable(named: "shell", in: root)
-        try """
-        #!/bin/sh
-        printf '1' > '\(enteredFIFO.path)'
-        IFS= read -r release < '\(releaseFIFO.path)'
-        printf '1' > '\(completedMarker.path)'
-        printf '%s\\n' '__RP_BEGIN__' '\(executable.path)' '__RP_END__'
-        """.write(to: shell, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shell.path)
-        let calls = CursorProbeCallCounter()
-        let resolver = makeTestResolver(
-            environmentProvider: { _ in ["PATH": bin.path, "SHELL": shell.path] },
-            supplementalPathProvider: { $0 },
-            probeRunner: { _, _, _, _ in
-                _ = await calls.nextCall()
-                return CLIProcessRunner.Result(
-                    stdout: Data("Cursor Agent ACP support".utf8), stderr: Data(), status: 0, timedOut: false
-                )
+            let enteredDescriptor = open(enteredFIFO.path, O_RDWR | O_NONBLOCK)
+            guard enteredDescriptor >= 0 else { throw POSIXError(.EIO) }
+            let entered = expectation(description: "Shell lookup reached the release barrier")
+            let reader = DispatchSource.makeReadSource(fileDescriptor: enteredDescriptor, queue: .global())
+            reader.setEventHandler {
+                var byte: UInt8 = 0
+                if read(enteredDescriptor, &byte, 1) == 1 {
+                    entered.fulfill()
+                }
             }
-        )
-        let config = CursorAgentConfig(commandName: "cursor-agent", additionalPathHints: [])
-        let supportTask = Task { try await ProviderProcessLaunchPolicy.$allowsLaunchForTesting.withValue(true) { try await resolver.probeSupport(for: config) } }
+            reader.setCancelHandler { close(enteredDescriptor) }
+            reader.resume()
+            defer { reader.cancel() }
+            let releaseDescriptor = open(releaseFIFO.path, O_RDWR | O_NONBLOCK)
+            guard releaseDescriptor >= 0 else { throw POSIXError(.EIO) }
+            defer { close(releaseDescriptor) }
+            let completedMarker = root.appendingPathComponent("lookup-completed")
+            let shell = try makeExecutable(named: "shell", in: root)
+            try """
+            #!/bin/sh
+            printf '1' > '\(enteredFIFO.path)'
+            IFS= read -r release < '\(releaseFIFO.path)'
+            printf '1' > '\(completedMarker.path)'
+            printf '%s\\n' '__RP_BEGIN__' '\(executable.path)' '__RP_END__'
+            """.write(to: shell, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shell.path)
+            let calls = CursorProbeCallCounter()
+            let resolver = makeTestResolver(
+                environmentProvider: { _ in ["PATH": bin.path, "SHELL": shell.path] },
+                supplementalPathProvider: { $0 },
+                probeRunner: { _, _, _, _ in
+                    _ = await calls.nextCall()
+                    return CLIProcessRunner.Result(
+                        stdout: Data("Cursor Agent ACP support".utf8), stderr: Data(), status: 0, timedOut: false
+                    )
+                }
+            )
+            let config = CursorAgentConfig(commandName: "cursor-agent", additionalPathHints: [])
+            let supportTask = Task { try await ProviderProcessLaunchPolicy.$allowsLaunchForTesting.withValue(true) { try await resolver.probeSupport(for: config) } }
 
-        // This timeout is a deadlock guard, not a performance oracle.
-        await fulfillment(of: [entered], timeout: 30)
-        supportTask.cancel()
-        var releaseByte: UInt8 = 10
-        XCTAssertEqual(write(releaseDescriptor, &releaseByte, 1), 1)
-        do {
-            _ = try await supportTask.value
-            XCTFail("Expected cancellation after shell discovery")
-        } catch is CancellationError {
-            // Expected.
+            // This timeout is a deadlock guard, not a performance oracle.
+            await fulfillment(of: [entered], timeout: 30)
+            supportTask.cancel()
+            var releaseByte: UInt8 = 10
+            XCTAssertEqual(write(releaseDescriptor, &releaseByte, 1), 1)
+            do {
+                _ = try await supportTask.value
+                XCTFail("Expected cancellation after shell discovery")
+            } catch is CancellationError {
+                // Expected.
+            }
+            await resolver.waitForProbeAttemptSettlementForTesting()
+
+            XCTAssertTrue(FileManager.default.fileExists(atPath: completedMarker.path))
+            let callCount = await calls.count()
+            XCTAssertEqual(callCount, 0)
+            XCTAssertThrowsError(try resolver.resolvedLaunch(for: config))
         }
-        await resolver.waitForProbeAttemptSettlementForTesting()
-
-        XCTAssertTrue(FileManager.default.fileExists(atPath: completedMarker.path))
-        let callCount = await calls.count()
-        XCTAssertEqual(callCount, 0)
-        XCTAssertThrowsError(try resolver.resolvedLaunch(for: config))
-    }
+    #endif
 
     func testCapabilityProbeRejectsTimedOutZeroStatusAndDoesNotCacheLaunch() async throws {
         let directory = try makeTemporaryDirectory()

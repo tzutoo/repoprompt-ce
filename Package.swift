@@ -391,6 +391,7 @@ var packageTargets: [Target] = [
     .target(
         name: "RepoPromptAgentRuntime",
         dependencies: [
+            "RepoPromptC",
             "RepoPromptACPProviders",
             "RepoPromptAgentProviderContracts",
             "RepoPromptAIContracts",

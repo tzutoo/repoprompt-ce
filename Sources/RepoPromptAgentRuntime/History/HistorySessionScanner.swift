@@ -1775,17 +1775,21 @@ package actor HistorySessionScanner: HistorySessionScanning {
     }
 
     private static func canonicalPath(_ url: URL) -> String? {
-        url.withUnsafeFileSystemRepresentation { path in
-            guard let path, let resolved = realpath(path, nil) else { return nil }
-            defer { free(resolved) }
-            return String(cString: resolved)
-        }
+        #if os(Windows)
+            return url.resolvingSymlinksInPath().path
+        #else
+            return url.withUnsafeFileSystemRepresentation { path in
+                guard let path, let resolved = realpath(path, nil) else { return nil }
+                defer { free(resolved) }
+                return String(cString: resolved)
+            }
+        #endif
     }
 
     private func directoryExists(at url: URL) -> Bool {
         var statResult = stat()
         return url.withUnsafeFileSystemRepresentation { path in
-            guard let path, stat(path, &statResult) == 0 else { return false }
+            guard let path, statPath(path, &statResult) == 0 else { return false }
             return (statResult.st_mode & S_IFMT) == S_IFDIR
         }
     }
