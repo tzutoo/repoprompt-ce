@@ -4,7 +4,7 @@ import XCTest
 
 #if canImport(Darwin)
     import Darwin
-#else
+#elseif canImport(Glibc)
     import Glibc
 #endif
 
@@ -208,48 +208,55 @@ final class DirectProcessOutputCaptureTests: XCTestCase {
         }
     }
 
-    func testStoppedOutputDrainClosesWhileAnotherWriterRemainsOpen() async throws {
-        let pipe = Pipe()
-        defer { try? pipe.fileHandleForWriting.close() }
-        let submitted = expectation(description: "read submitted")
-        let consumed = expectation(description: "prefix consumed")
-        let closed = expectation(description: "owned reader relinquished")
-        let group = DispatchGroup()
-        let probe = DirectProcessTestProbe()
-        let operation = DirectProcessPipeIO(
-            reading: pipe.fileHandleForReading,
-            completion: group,
-            afterRead: { data in
-                if probe.appendUntilReady(data) { consumed.fulfill() }
-            },
-            onSubmitted: { submitted.fulfill() },
-            onClosed: { closed.fulfill() }
-        )
-        defer { operation.stop() }
-        try pipe.fileHandleForWriting.write(contentsOf: Data("READY\n".utf8))
-        await fulfillment(of: [submitted, consumed], timeout: 5)
-        operation.stop()
-        await fulfillment(of: [closed], timeout: 5)
-        XCTAssertEqual(group.wait(timeout: .now() + 1), .success)
-        XCTAssertEqual(operation.snapshot?.data, Data("READY\n".utf8))
-        XCTAssertNotEqual(fcntl(pipe.fileHandleForWriting.fileDescriptor, F_GETFD), -1)
-    }
+    #if !os(Windows)
+        func testStoppedOutputDrainClosesWhileAnotherWriterRemainsOpen() async throws {
+            let pipe = Pipe()
+            defer { try? pipe.fileHandleForWriting.close() }
+            let submitted = expectation(description: "read submitted")
+            let consumed = expectation(description: "prefix consumed")
+            let closed = expectation(description: "owned reader relinquished")
+            let group = DispatchGroup()
+            let probe = DirectProcessTestProbe()
+            let operation = DirectProcessPipeIO(
+                reading: pipe.fileHandleForReading,
+                descriptor: nil,
+                completion: group,
+                afterRead: { data in
+                    if probe.appendUntilReady(data) { consumed.fulfill() }
+                },
+                onSubmitted: { submitted.fulfill() },
+                onClosed: { closed.fulfill() }
+            )
+            defer { operation.stop() }
+            try pipe.fileHandleForWriting.write(contentsOf: Data("READY\n".utf8))
+            await fulfillment(of: [submitted, consumed], timeout: 5)
+            operation.stop()
+            await fulfillment(of: [closed], timeout: 5)
+            XCTAssertEqual(group.wait(timeout: .now() + 1), .success)
+            XCTAssertEqual(operation.snapshot?.data, Data("READY\n".utf8))
+            XCTAssertNotEqual(fcntl(pipe.fileHandleForWriting.fileDescriptor, F_GETFD), -1)
+        }
 
-    func testStoppedInputWriteClosesWhileAnotherReaderRemainsOpen() async {
-        let pipe = Pipe()
-        defer { try? pipe.fileHandleForReading.close() }
-        let closed = expectation(description: "owned writer relinquished")
-        let group = DispatchGroup()
-        let operation = DirectProcessPipeIO(
-            writingTo: pipe.fileHandleForWriting, completion: group, onClosed: { closed.fulfill() }
-        )
-        defer { operation.stop() }
-        operation.write(Data(repeating: 65, count: 16 * 1024 * 1024))
-        operation.stop()
-        await fulfillment(of: [closed], timeout: 5)
-        XCTAssertEqual(group.wait(timeout: .now() + 1), .success)
-        XCTAssertNotEqual(fcntl(pipe.fileHandleForReading.fileDescriptor, F_GETFD), -1)
-    }
+    #endif
+
+    #if !os(Windows)
+        func testStoppedInputWriteClosesWhileAnotherReaderRemainsOpen() async {
+            let pipe = Pipe()
+            defer { try? pipe.fileHandleForReading.close() }
+            let closed = expectation(description: "owned writer relinquished")
+            let group = DispatchGroup()
+            let operation = DirectProcessPipeIO(
+                writingTo: pipe.fileHandleForWriting, descriptor: nil, completion: group, onClosed: { closed.fulfill() }
+            )
+            defer { operation.stop() }
+            operation.write(Data(repeating: 65, count: 16 * 1024 * 1024))
+            operation.stop()
+            await fulfillment(of: [closed], timeout: 5)
+            XCTAssertEqual(group.wait(timeout: .now() + 1), .success)
+            XCTAssertNotEqual(fcntl(pipe.fileHandleForReading.fileDescriptor, F_GETFD), -1)
+        }
+
+    #endif
 
     func testLaunchFailureDoesNotRegisterAChildOrSubmitInput() async {
         let probe = DirectProcessTestProbe()

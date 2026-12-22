@@ -31,7 +31,9 @@ struct MCPStdioFileDescriptorOutputSink: MCPStdioOutputSink {
     let pollIntervalMilliseconds: Int32
 
     func prepare() throws {
-        signal(SIGPIPE, SIG_IGN)
+        #if !os(Windows)
+            signal(SIGPIPE, SIG_IGN)
+        #endif
         guard PlatformPOSIX.disableSigPipe(descriptor) == 0 || errno == ENOTSOCK else {
             throw MCPStdioServerTransport.TerminalError.stdoutWrite(errno: errno, bytesWritten: 0, totalBytes: 0)
         }

@@ -96,6 +96,14 @@ import RepoPromptPlatform
         rpce_lstat_path(path, buf)
     }
 
+    func stat(_ path: String, _ buf: UnsafeMutablePointer<stat>) -> Int32 {
+        rpce_stat_path(path, buf)
+    }
+
+    func read(_ fd: Int32, _ buf: UnsafeMutableRawPointer?, _ count: Int) -> Int {
+        Int(rpce_read_fd(fd, buf, count))
+    }
+
     func fstat(_ fd: Int32, _ buf: UnsafeMutablePointer<stat>) -> Int32 {
         rpce_fstat_fd(fd, buf)
     }
