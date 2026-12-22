@@ -9,6 +9,16 @@ import RepoPromptTestSupport
 @testable import RepoPromptVCS
 import XCTest
 
+/// "Clone syscall unsupported" errno. On Windows the bare name is ambiguous
+/// between the ucrt macro and the VCS compat constant (95).
+private let cloneUnsupportedErrno: Int32 = {
+    #if os(Windows)
+        return 95
+    #else
+        return ENOTSUP
+    #endif
+}()
+
 final class GitWorktreeTrackedCheckoutCloneTests: XCTestCase {
     private var fixture: ReviewGitRepositoryFixture!
 
@@ -99,36 +109,39 @@ final class GitWorktreeTrackedCheckoutCloneTests: XCTestCase {
 
     // MARK: - Materializer safety
 
-    func testCopySymbolicLinkAcceptsEmptyTarget() throws {
-        #if !os(macOS)
-            // Empty-target symlinks are a Darwin allowance; the Linux VFS
-            // rejects symlink("") with ENOENT before any copy logic runs.
-            throw XCTSkip("Empty-target symlinks cannot be created on this platform")
-        #endif
-        let source = fixture.sandbox.appendingPathComponent("empty-link-source", isDirectory: true)
-        let destination = fixture.sandbox.appendingPathComponent("empty-link-destination", isDirectory: true)
-        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-        XCTAssertEqual(symlink("", source.appendingPathComponent("link").path), 0)
+    #if !os(Windows)
+        func testCopySymbolicLinkAcceptsEmptyTarget() throws {
+            #if !os(macOS)
+                // Empty-target symlinks are a Darwin allowance; the Linux VFS
+                // rejects symlink("") with ENOENT before any copy logic runs.
+                throw XCTSkip("Empty-target symlinks cannot be created on this platform")
+            #endif
+            let source = fixture.sandbox.appendingPathComponent("empty-link-source", isDirectory: true)
+            let destination = fixture.sandbox.appendingPathComponent("empty-link-destination", isDirectory: true)
+            try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+            XCTAssertEqual(symlink("", source.appendingPathComponent("link").path), 0)
 
-        let sourceDescriptor = open(source.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        XCTAssertGreaterThanOrEqual(sourceDescriptor, 0)
-        defer { close(sourceDescriptor) }
-        let destinationDescriptor = open(destination.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        XCTAssertGreaterThanOrEqual(destinationDescriptor, 0)
-        defer { close(destinationDescriptor) }
+            let sourceDescriptor = open(source.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            XCTAssertGreaterThanOrEqual(sourceDescriptor, 0)
+            defer { close(sourceDescriptor) }
+            let destinationDescriptor = open(destination.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            XCTAssertGreaterThanOrEqual(destinationDescriptor, 0)
+            defer { close(destinationDescriptor) }
 
-        XCTAssertEqual(
-            GitWorktreeFileCloner.copySymbolicLink(
-                sourceDirectory: sourceDescriptor,
-                name: "link",
-                destinationDirectory: destinationDescriptor
-            ),
-            .symbolicLinkCreated
-        )
-        var target = [CChar](repeating: 0, count: 1)
-        XCTAssertEqual(readlinkat(destinationDescriptor, "link", &target, target.count), 0)
-    }
+            XCTAssertEqual(
+                GitWorktreeFileCloner.copySymbolicLink(
+                    sourceDirectory: sourceDescriptor,
+                    name: "link",
+                    destinationDirectory: destinationDescriptor
+                ),
+                .symbolicLinkCreated
+            )
+            var target = [CChar](repeating: 0, count: 1)
+            XCTAssertEqual(readlinkat(destinationDescriptor, "link", &target, target.count), 0)
+        }
+
+    #endif
 
     func testMaterializerRefusesDestinationSymlinkParentWithoutWritingThroughIt() throws {
         let source = fixture.sandbox.appendingPathComponent("materialize-source", isDirectory: true)
@@ -413,7 +426,7 @@ final class GitWorktreeTrackedCheckoutCloneTests: XCTestCase {
             let source = try makeSourceRepository(named: "unsupported-repo")
             guard try volumeSupportsCloning(source) else { throw XCTSkip("Requires an APFS temporary volume.") }
             let git = GitService()
-            await git.setTrackedCheckoutCloneSyscallForTesting { _, _, _, _ in ENOTSUP }
+            await git.setTrackedCheckoutCloneSyscallForTesting { _, _, _, _ in cloneUnsupportedErrno }
 
             let result = try await createWorktree(from: source, branch: "rp/test/unsupported", service: git)
 
@@ -424,38 +437,40 @@ final class GitWorktreeTrackedCheckoutCloneTests: XCTestCase {
             XCTAssertEqual(try worktreeCount(source), 2)
         }
 
-        func testTamperedCloneIsRejectedByIndexRefreshAndReplacedByGitCheckout() async throws {
-            let source = try makeSourceRepository(named: "tamper-repo")
-            guard try volumeSupportsCloning(source) else { throw XCTSkip("Requires an APFS temporary volume.") }
-            let git = GitService()
-            await git.setTrackedCheckoutCloneSyscallForTesting { sourceDescriptor, directory, name, flags in
-                guard name.withCString({ rpce_clone_file_fd_at(sourceDescriptor, directory, $0, flags) }) == 0 else { return errno }
-                if name == "value.txt" {
-                    let descriptor = openat(directory, name, O_WRONLY | O_TRUNC | O_NOFOLLOW)
-                    if descriptor >= 0 {
-                        _ = "tampered\n".withCString { write(descriptor, $0, strlen($0)) }
-                        close(descriptor)
+        #if !os(Windows)
+            func testTamperedCloneIsRejectedByIndexRefreshAndReplacedByGitCheckout() async throws {
+                let source = try makeSourceRepository(named: "tamper-repo")
+                guard try volumeSupportsCloning(source) else { throw XCTSkip("Requires an APFS temporary volume.") }
+                let git = GitService()
+                await git.setTrackedCheckoutCloneSyscallForTesting { sourceDescriptor, directory, name, flags in
+                    guard name.withCString({ rpce_clone_file_fd_at(sourceDescriptor, directory, $0, flags) }) == 0 else { return errno }
+                    if name == "value.txt" {
+                        let descriptor = openat(directory, name, O_WRONLY | O_TRUNC | O_NOFOLLOW)
+                        if descriptor >= 0 {
+                            _ = "tampered\n".withCString { write(descriptor, $0, strlen($0)) }
+                            close(descriptor)
+                        }
                     }
+                    return 0
                 }
-                return 0
+
+                let result = try await createWorktree(from: source, branch: "rp/test/tampered", service: git)
+
+                let report = try XCTUnwrap(result.checkoutReport)
+                XCTAssertEqual(report.strategy, .checkoutFallback)
+                XCTAssertEqual(report.fallbackReason, "index refresh found files that differ from the target tree")
+                let worktree = URL(fileURLWithPath: result.descriptor.path)
+                try assertCheckout(worktree, matches: source, branch: "rp/test/tampered")
+                XCTAssertEqual(
+                    try String(contentsOf: worktree.appendingPathComponent("src/nested/deep/value.txt")),
+                    "value\n"
+                )
+                XCTAssertEqual(try worktreeCount(source), 2)
             }
-
-            let result = try await createWorktree(from: source, branch: "rp/test/tampered", service: git)
-
-            let report = try XCTUnwrap(result.checkoutReport)
-            XCTAssertEqual(report.strategy, .checkoutFallback)
-            XCTAssertEqual(report.fallbackReason, "index refresh found files that differ from the target tree")
-            let worktree = URL(fileURLWithPath: result.descriptor.path)
-            try assertCheckout(worktree, matches: source, branch: "rp/test/tampered")
-            XCTAssertEqual(
-                try String(contentsOf: worktree.appendingPathComponent("src/nested/deep/value.txt")),
-                "value\n"
-            )
-            XCTAssertEqual(try worktreeCount(source), 2)
-        }
+        #endif
     #endif
 
-    #if DEBUG
+    #if DEBUG && !os(Windows)
         func testDestinationSwappedForSymlinkDuringCloneFailsClosedWithoutTouchingSource() async throws {
             let source = try makeSourceRepository(named: "swap-repo")
             guard try volumeSupportsCloning(source) else { throw XCTSkip("Requires an APFS temporary volume.") }
