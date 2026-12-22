@@ -8,6 +8,8 @@ import RepoPromptWorkspaceCore
     import RepoPromptC
 #elseif os(Linux)
     import Glibc
+#elseif os(Windows)
+    import RepoPromptC
 #endif
 
 package protocol WorkspaceExternalReadWorkRecording: Sendable {

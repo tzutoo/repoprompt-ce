@@ -2331,7 +2331,7 @@ package actor WorkspaceCodemapRootCapabilityService {
     }
 
     private func readBounded(descriptor: Int32, maximumByteCount: Int64) throws -> Data {
-        guard lseek(descriptor, 0, SEEK_SET) >= 0 else {
+        guard PlatformPOSIX.lseek(descriptor, 0, SEEK_SET) >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         var data = Data()

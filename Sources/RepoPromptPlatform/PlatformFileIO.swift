@@ -506,6 +506,16 @@ public enum PlatformUTType: String, Sendable, Equatable {
             #endif
         }
 
+        public static func lseek(_ fd: Int32, _ offset: Int64, _ whence: Int32) -> Int64 {
+            #if os(Windows)
+                return rpce_lseek_fd(fd, offset, whence)
+            #elseif canImport(Darwin)
+                return Int64(Darwin.lseek(fd, off_t(offset), whence))
+            #else
+                return Int64(Glibc.lseek(fd, off_t(offset), whence))
+            #endif
+        }
+
         @discardableResult
         public static func disableSigPipe(_ fd: Int32) -> Int32 {
             #if canImport(Darwin)

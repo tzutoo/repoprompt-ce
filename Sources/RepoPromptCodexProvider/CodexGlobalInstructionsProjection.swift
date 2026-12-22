@@ -136,7 +136,7 @@ package enum CodexGlobalInstructionsProjection {
         var metadata = stat()
         let code = url.withUnsafeFileSystemRepresentation { path in
             guard let path else { return EINVAL }
-            return stat(path, &metadata) == 0 ? 0 : errno
+            return statPath(path, &metadata) == 0 ? 0 : errno
         }
         guard code == 0 else {
             if code == ENOENT || code == ENOTDIR { return nil }
