@@ -55,7 +55,9 @@ final class CodexGlobalInstructionsProjectionTests: XCTestCase {
         let original = try FileHandle(forReadingFrom: manifestURL)
         defer { try? original.close() }
         var initial = stat()
-        XCTAssertEqual(fstat(original.fileDescriptor, &initial), 0)
+        #if !os(Windows)
+            XCTAssertEqual(fstat(original.fileDescriptor, &initial), 0)
+        #endif
 
         // Keep the old inode live so even an atomic rewrite with identical bytes is observable.
         for removeDestination in [false, true] {
@@ -63,7 +65,9 @@ final class CodexGlobalInstructionsProjectionTests: XCTestCase {
             try project()
             var current = stat()
             XCTAssertEqual(lstat(manifestURL.path, &current), 0)
-            XCTAssertEqual(current.st_ino, initial.st_ino)
+            #if !os(Windows)
+                XCTAssertEqual(current.st_ino, initial.st_ino)
+            #endif
             XCTAssertEqual(try Data(contentsOf: managed("AGENTS.md")), data)
         }
     }

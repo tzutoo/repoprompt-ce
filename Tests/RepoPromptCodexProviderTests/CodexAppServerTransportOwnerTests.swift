@@ -10,6 +10,7 @@ import RepoPromptPlatform
 #endif
 import RepoPromptCodexProvider
 import RepoPromptDomainRuntime
+import RepoPromptProcess
 import RepoPromptShared
 import XCTest
 
@@ -133,113 +134,115 @@ final class CodexAppServerTransportOwnerTests: XCTestCase {
         XCTAssertEqual(events.withLock { $0.count(where: { $0 == "new.clear" }) }, 1)
     }
 
-    func testPhysicalLaunchKeepsCapturedRuntimeAndTwoConfigurationEvaluationPoints() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let executable = root.appendingPathComponent("fixture.py")
-        let observations = root.appendingPathComponent("observed.json")
-        let fresh = root.appendingPathComponent("fresh.txt")
-        try "before".write(to: fresh, atomically: true, encoding: .utf8)
-        let script = """
-        #!/usr/bin/python3
-        import json, os, sys
-        for line in sys.stdin:
-            msg = json.loads(line)
-            if msg.get('method') == 'initialize':
-                with open(os.environ['OBSERVATIONS'], 'w') as f:
-                    json.dump({'args':sys.argv[1:], 'home':os.environ.get('CODEX_HOME'), 'carrier':os.environ.get('FIXTURE_CARRIER'), 'request':msg}, f)
-            if 'id' in msg:
-                print(json.dumps({'id':msg['id'], 'result':{}}), flush=True)
-        """
-        try script.write(to: executable, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
-        let entered = AsyncStream<Void>.makeStream()
-        let released = AsyncStream<Void>.makeStream()
-        let host = FixtureCodexLaunchHost(root: root, executable: executable)
-        let registered = root.appendingPathComponent("registered")
-        let cleared = root.appendingPathComponent("cleared")
-        let runID = UUID()
-        let retainedOutputs = OSAllocatedUnfairLock(initialState: [FileHandle]())
-        let client = CodexAppServerClient(
-            launchHost: host,
-            livenessProbe: { process in
-                retainedOutputs.withLock { $0 = [process.stdout, process.stderr] }
-                return CodexAppServerClient.debugDefaultProcessAppearsAlive(process)
-            },
-            processSpawnPreparation: {
-                entered.continuation.yield(())
-                for await _ in released.stream {
-                    break
-                }
-            },
-            expectedAgentPIDRegistrar: .init(
-                register: { pid, name, run in
-                    try? "\(pid):\(name):\(run)".write(to: registered, atomically: true, encoding: .utf8)
+    #if !os(Windows)
+        func testPhysicalLaunchKeepsCapturedRuntimeAndTwoConfigurationEvaluationPoints() async throws {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let executable = root.appendingPathComponent("fixture.py")
+            let observations = root.appendingPathComponent("observed.json")
+            let fresh = root.appendingPathComponent("fresh.txt")
+            try "before".write(to: fresh, atomically: true, encoding: .utf8)
+            let script = """
+            #!/usr/bin/python3
+            import json, os, sys
+            for line in sys.stdin:
+                msg = json.loads(line)
+                if msg.get('method') == 'initialize':
+                    with open(os.environ['OBSERVATIONS'], 'w') as f:
+                        json.dump({'args':sys.argv[1:], 'home':os.environ.get('CODEX_HOME'), 'carrier':os.environ.get('FIXTURE_CARRIER'), 'request':msg}, f)
+                if 'id' in msg:
+                    print(json.dumps({'id':msg['id'], 'result':{}}), flush=True)
+            """
+            try script.write(to: executable, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+            let entered = AsyncStream<Void>.makeStream()
+            let released = AsyncStream<Void>.makeStream()
+            let host = FixtureCodexLaunchHost(root: root, executable: executable)
+            let registered = root.appendingPathComponent("registered")
+            let cleared = root.appendingPathComponent("cleared")
+            let runID = UUID()
+            let retainedOutputs = OSAllocatedUnfairLock(initialState: [FileHandle]())
+            let client = CodexAppServerClient(
+                launchHost: host,
+                livenessProbe: { process in
+                    retainedOutputs.withLock { $0 = [process.stdout, process.stderr] }
+                    return CodexAppServerClient.debugDefaultProcessAppearsAlive(process)
                 },
-                clear: { pid, name, run in
-                    try? "\(pid):\(name):\(run)".write(to: cleared, atomically: true, encoding: .utf8)
-                }
+                processSpawnPreparation: {
+                    entered.continuation.yield(())
+                    for await _ in released.stream {
+                        break
+                    }
+                },
+                expectedAgentPIDRegistrar: .init(
+                    register: { pid, name, run in
+                        try? "\(pid):\(name):\(run)".write(to: registered, atomically: true, encoding: .utf8)
+                    },
+                    clear: { pid, name, run in
+                        try? "\(pid):\(name):\(run)".write(to: cleared, atomically: true, encoding: .utf8)
+                    }
+                )
             )
-        )
-        await client.setExpectedAgentPIDRegistration(.init(clientName: "fixture", runID: runID))
-        // A cached runtime must still prepare its state on every call.
-        _ = try await client.prepareRuntimeForLaunch()
-        _ = try await client.prepareRuntimeForLaunch()
-        let prepareCount = try String(contentsOf: root.appendingPathComponent("prepares"), encoding: .utf8)
-        XCTAssertEqual(prepareCount, "xx")
-        try await FixtureCodexLaunchContext.$carrier.withValue("launch-carrier") {
-            let start = Task {
-                try await ProviderProcessLaunchPolicy.$allowsLaunchForTesting.withValue(true) {
-                    try await client.startIfNeeded()
+            await client.setExpectedAgentPIDRegistration(.init(clientName: "fixture", runID: runID))
+            // A cached runtime must still prepare its state on every call.
+            _ = try await client.prepareRuntimeForLaunch()
+            _ = try await client.prepareRuntimeForLaunch()
+            let prepareCount = try String(contentsOf: root.appendingPathComponent("prepares"), encoding: .utf8)
+            XCTAssertEqual(prepareCount, "xx")
+            try await FixtureCodexLaunchContext.$carrier.withValue("launch-carrier") {
+                let start = Task {
+                    try await ProviderProcessLaunchPolicy.$allowsLaunchForTesting.withValue(true) {
+                        try await client.startIfNeeded()
+                    }
                 }
-            }
-            var entry = entered.stream.makeAsyncIterator()
-            _ = await entry.next()
-            try "after".write(to: fresh, atomically: true, encoding: .utf8)
-            await client.updateProcessFeaturePolicy(.resolved(goalsEnabled: false, memoriesEnabled: false, computerUseEnabled: true))
-            released.continuation.yield(())
-            do {
-                try await start.value
-            } catch {
+                var entry = entered.stream.makeAsyncIterator()
+                _ = await entry.next()
+                try "after".write(to: fresh, atomically: true, encoding: .utf8)
+                await client.updateProcessFeaturePolicy(.resolved(goalsEnabled: false, memoriesEnabled: false, computerUseEnabled: true))
+                released.continuation.yield(())
+                do {
+                    try await start.value
+                } catch {
+                    await client.stop()
+                    throw error
+                }
+                _ = await client.healthyTransportGeneration()
+                let handles = retainedOutputs.withLock { $0 }
+                XCTAssertEqual(handles.count, 2)
+                let endpoints = handles.map { handle in
+                    var info = stat()
+                    XCTAssertEqual(fstat(handle.fileDescriptor, &info), 0)
+                    return (fd: handle.fileDescriptor, inode: info.st_ino)
+                }
                 await client.stop()
-                throw error
-            }
-            _ = await client.healthyTransportGeneration()
-            let handles = retainedOutputs.withLock { $0 }
-            XCTAssertEqual(handles.count, 2)
-            let endpoints = handles.map { handle in
-                var info = stat()
-                XCTAssertEqual(fstat(handle.fileDescriptor, &info), 0)
-                return (fd: handle.fileDescriptor, inode: info.st_ino)
-            }
-            await client.stop()
-            let deadline = ContinuousClock.now + .seconds(2)
-            for endpoint in endpoints {
-                var info = stat()
-                while fstat(endpoint.fd, &info) == 0, info.st_ino == endpoint.inode, ContinuousClock.now < deadline {
-                    await Task.yield()
+                let deadline = ContinuousClock.now + .seconds(2)
+                for endpoint in endpoints {
+                    var info = stat()
+                    while fstat(endpoint.fd, &info) == 0, info.st_ino == endpoint.inode, ContinuousClock.now < deadline {
+                        await Task.yield()
+                    }
+                    XCTAssertFalse(fstat(endpoint.fd, &info) == 0 && info.st_ino == endpoint.inode)
                 }
-                XCTAssertFalse(fstat(endpoint.fd, &info) == 0 && info.st_ino == endpoint.inode)
+                withExtendedLifetime(handles) {}
             }
-            withExtendedLifetime(handles) {}
+            let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: observations)) as? [String: Any])
+            XCTAssertEqual(object["args"] as? [String], ["base-computer-use=false", "fresh=after", "app-server"])
+            XCTAssertEqual(object["home"] as? String, root.appendingPathComponent("owned").path)
+            XCTAssertEqual(object["carrier"] as? String, "launch-carrier")
+            let request = try XCTUnwrap(object["request"] as? [String: Any])
+            let params = try XCTUnwrap(request["params"] as? [String: Any])
+            let info = try XCTUnwrap(params["clientInfo"] as? [String: Any])
+            XCTAssertEqual(info["version"] as? String, "fixture-app-version")
+            let registration = try String(contentsOf: registered, encoding: .utf8)
+            XCTAssertTrue(registration.hasSuffix(":fixture:\(runID)"))
+            XCTAssertEqual(registration, try String(contentsOf: cleared, encoding: .utf8))
+            let resolved = try String(contentsOf: root.appendingPathComponent("resolutions"), encoding: .utf8)
+            XCTAssertEqual(resolved, "x", "cached launch must not resolve a second runtime")
+            entered.continuation.finish()
+            released.continuation.finish()
         }
-        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: observations)) as? [String: Any])
-        XCTAssertEqual(object["args"] as? [String], ["base-computer-use=false", "fresh=after", "app-server"])
-        XCTAssertEqual(object["home"] as? String, root.appendingPathComponent("owned").path)
-        XCTAssertEqual(object["carrier"] as? String, "launch-carrier")
-        let request = try XCTUnwrap(object["request"] as? [String: Any])
-        let params = try XCTUnwrap(request["params"] as? [String: Any])
-        let info = try XCTUnwrap(params["clientInfo"] as? [String: Any])
-        XCTAssertEqual(info["version"] as? String, "fixture-app-version")
-        let registration = try String(contentsOf: registered, encoding: .utf8)
-        XCTAssertTrue(registration.hasSuffix(":fixture:\(runID)"))
-        XCTAssertEqual(registration, try String(contentsOf: cleared, encoding: .utf8))
-        let resolved = try String(contentsOf: root.appendingPathComponent("resolutions"), encoding: .utf8)
-        XCTAssertEqual(resolved, "x", "cached launch must not resolve a second runtime")
-        entered.continuation.finish()
-        released.continuation.finish()
-    }
+    #endif
 
     func testRuntimeResolutionReadsCurrentConfigurationAfterEnvironmentAwaits() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

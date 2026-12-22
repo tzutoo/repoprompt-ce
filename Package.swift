@@ -328,7 +328,7 @@ var packageTargets: [Target] = [
     ),
     .testTarget(
         name: "RepoPromptCodexProviderTests",
-        dependencies: ["RepoPromptCodexProvider", "RepoPromptAIContracts", "RepoPromptPlatform", "RepoPromptShared", "RepoPromptDomainRuntime", "RepoPromptProcess", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))],
+        dependencies: ["RepoPromptC", "RepoPromptCodexProvider", "RepoPromptAIContracts", "RepoPromptPlatform", "RepoPromptShared", "RepoPromptDomainRuntime", "RepoPromptProcess", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))],
         path: "Tests/RepoPromptCodexProviderTests"
     ),
     .target(

@@ -245,6 +245,7 @@
     "RepoPromptCodexProviderTests": {
       "source_root": "Tests/RepoPromptCodexProviderTests",
       "allowed_dependencies": [
+        "RepoPromptC",
         "RepoPromptCodexProvider",
         "RepoPromptAIContracts",
         "RepoPromptPlatform",
