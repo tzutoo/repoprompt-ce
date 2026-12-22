@@ -22,7 +22,7 @@ package struct WorkspaceCodemapPathFingerprintClient {
             throw POSIXError(.EINVAL)
         }
 
-        let rootDescriptor = open(
+        let rootDescriptor = PlatformPOSIX.open(
             repositoryRoot.path,
             O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW
         )

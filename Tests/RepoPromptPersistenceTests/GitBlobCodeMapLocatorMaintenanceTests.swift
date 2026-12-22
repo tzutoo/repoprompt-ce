@@ -163,11 +163,15 @@ import XCTest
             try FileManager.default.createDirectory(
                 at: base, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
             )
-            let resolved = try XCTUnwrap(base.path.withCString { pointer -> String? in
-                guard let path = realpath(pointer, nil) else { return nil }
-                defer { free(path) }
-                return String(cString: path)
-            })
+            #if os(Windows)
+                let resolved = base.resolvingSymlinksInPath().path
+            #else
+                let resolved = try XCTUnwrap(base.path.withCString { pointer -> String? in
+                    guard let resolved = realpath(pointer, nil) else { return nil }
+                    defer { free(resolved) }
+                    return String(cString: resolved)
+                })
+            #endif
             let root = URL(fileURLWithPath: resolved, isDirectory: true)
             addTeardownBlock { try? FileManager.default.removeItem(at: root) }
             let pipeline = try SyntaxManager().pipelineIdentity(for: .swift, decoderPolicy: .workspaceAutomaticV1)

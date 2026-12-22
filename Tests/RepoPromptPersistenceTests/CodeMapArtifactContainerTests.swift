@@ -233,7 +233,7 @@ final class CodeMapArtifactContainerTests: XCTestCase {
             try? fileManager.removeItem(at: symlinkParent)
         }
         let rootLink = symlinkParent.appendingPathComponent("root-link")
-        XCTAssertEqual(symlink(realRoot.path, rootLink.path), 0)
+        try fileManager.createSymbolicLink(atPath: rootLink.path, withDestinationPath: realRoot.path)
         XCTAssertThrowsError(try CodeMapArtifactFileStore(rootURL: rootLink))
 
         let componentRoot = try makeSecureRoot()
@@ -242,9 +242,9 @@ final class CodeMapArtifactContainerTests: XCTestCase {
             try? fileManager.removeItem(at: componentRoot)
             try? fileManager.removeItem(at: componentTarget)
         }
-        XCTAssertEqual(
-            symlink(componentTarget.path, componentRoot.appendingPathComponent("CodeMapArtifacts").path),
-            0
+        try fileManager.createSymbolicLink(
+            atPath: componentRoot.appendingPathComponent("CodeMapArtifacts").path,
+            withDestinationPath: componentTarget.path
         )
         XCTAssertThrowsError(try CodeMapArtifactFileStore(rootURL: componentRoot))
 
@@ -262,7 +262,7 @@ final class CodeMapArtifactContainerTests: XCTestCase {
         let externalFile = external.appendingPathComponent("external")
         try Data("external".utf8).write(to: externalFile)
         XCTAssertEqual(chmod(externalFile.path, 0o600), 0)
-        XCTAssertEqual(symlink(externalFile.path, artifactURL.path), 0)
+        try fileManager.createSymbolicLink(atPath: artifactURL.path, withDestinationPath: externalFile.path)
         XCTAssertThrowsError(try store.read(key: key))
         try fileManager.removeItem(at: artifactURL)
 
@@ -274,9 +274,11 @@ final class CodeMapArtifactContainerTests: XCTestCase {
         XCTAssertThrowsError(try store.read(key: key))
         try fileManager.removeItem(at: artifactURL)
 
-        XCTAssertEqual(mkfifo(artifactURL.path, 0o600), 0)
-        XCTAssertThrowsError(try store.read(key: key))
-        try fileManager.removeItem(at: artifactURL)
+        #if !os(Windows)
+            XCTAssertEqual(mkfifo(artifactURL.path, 0o600), 0)
+            XCTAssertThrowsError(try store.read(key: key))
+            try fileManager.removeItem(at: artifactURL)
+        #endif
 
         XCTAssertEqual(try store.write(key: key, outcome: .readyNoSymbols), .inserted)
         XCTAssertEqual(chmod(artifactURL.path, 0o644), 0)
@@ -299,13 +301,13 @@ final class CodeMapArtifactContainerTests: XCTestCase {
         let versionURL = root.appendingPathComponent("CodeMapArtifacts/v1")
         let lockURL = versionURL.appendingPathComponent("maintenance.lock")
         try fileManager.removeItem(at: lockURL)
-        XCTAssertEqual(symlink(external.appendingPathComponent("lock").path, lockURL.path), 0)
+        try fileManager.createSymbolicLink(atPath: lockURL.path, withDestinationPath: external.appendingPathComponent("lock").path)
         XCTAssertThrowsError(try CodeMapArtifactFileStore(rootURL: root))
         try fileManager.removeItem(at: lockURL)
         _ = try CodeMapArtifactFileStore(rootURL: root)
 
         let shardURL = store.artifactURL(for: key).deletingLastPathComponent()
-        XCTAssertEqual(symlink(external.path, shardURL.path), 0)
+        try fileManager.createSymbolicLink(atPath: shardURL.path, withDestinationPath: external.path)
         XCTAssertThrowsError(try store.write(key: key, outcome: .readyNoSymbols))
         XCTAssertTrue(fileManager.fileExists(atPath: external.path))
     }
@@ -342,7 +344,7 @@ final class CodeMapArtifactContainerTests: XCTestCase {
 
         let symlinkName = ".tmp.\(inactivePID).00000000-0000-0000-0000-000000000003"
         let symlinkURL = shardURL.appendingPathComponent(symlinkName)
-        XCTAssertEqual(symlink(activeURL.path, symlinkURL.path), 0)
+        try fileManager.createSymbolicLink(atPath: symlinkURL.path, withDestinationPath: activeURL.path)
 
         XCTAssertEqual(try store.read(key: key), .miss)
         XCTAssertEqual(try store.recoverValidatedTemporaryFiles(), 2)
@@ -498,18 +500,26 @@ final class CodeMapArtifactContainerTests: XCTestCase {
             withIntermediateDirectories: false,
             attributes: [.posixPermissions: 0o700]
         )
-        let resolvedPath = try XCTUnwrap(base.path.withCString { pointer -> String? in
-            guard let resolved = realpath(pointer, nil) else { return nil }
-            defer { free(resolved) }
-            return String(cString: resolved)
-        })
+        #if os(Windows)
+            let resolvedPath = base.resolvingSymlinksInPath().path
+        #else
+            let resolvedPath = try XCTUnwrap(base.path.withCString { pointer -> String? in
+                guard let resolved = realpath(pointer, nil) else { return nil }
+                defer { free(resolved) }
+                return String(cString: resolved)
+            })
+        #endif
         let resolved = URL(fileURLWithPath: resolvedPath, isDirectory: true)
         XCTAssertEqual(chmod(resolved.path, 0o700), 0)
         return resolved
     }
 
     private func permissions(at url: URL) -> Int {
-        var status = stat()
+        #if os(Windows)
+            var status = RepoPromptPersistence.stat()
+        #else
+            var status = stat()
+        #endif
         XCTAssertEqual(lstat(url.path, &status), 0)
         return Int(status.st_mode & mode_t(0o777))
     }
@@ -884,11 +894,15 @@ private extension NSLock {
             try FileManager.default.createDirectory(
                 at: base, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
             )
-            let resolvedPath = try XCTUnwrap(base.path.withCString { pointer -> String? in
-                guard let resolved = realpath(pointer, nil) else { return nil }
-                defer { free(resolved) }
-                return String(cString: resolved)
-            })
+            #if os(Windows)
+                let resolvedPath = base.resolvingSymlinksInPath().path
+            #else
+                let resolvedPath = try XCTUnwrap(base.path.withCString { pointer -> String? in
+                    guard let resolved = realpath(pointer, nil) else { return nil }
+                    defer { free(resolved) }
+                    return String(cString: resolved)
+                })
+            #endif
             let root = URL(fileURLWithPath: resolvedPath, isDirectory: true)
             addTeardownBlock { try? FileManager.default.removeItem(at: root) }
             let pipeline = try SyntaxManager().pipelineIdentity(for: .swift, decoderPolicy: .workspaceAutomaticV1)

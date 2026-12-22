@@ -260,7 +260,11 @@ final class SessionCatalogStoreTests: XCTestCase {
         } }
         XCTAssertEqual(String(data: ready.fileHandleForReading.availableData, encoding: .utf8), "spilled\n")
         // SIGKILL is deliberately confined to this test-owned child and temporary SQLite file.
-        XCTAssertEqual(kill(child.processIdentifier, SIGKILL), 0)
+        #if os(Windows)
+            child.terminate()
+        #else
+            XCTAssertEqual(kill(child.processIdentifier, SIGKILL), 0)
+        #endif
         child.waitUntilExit()
         XCTAssertFalse(try XCTUnwrap(store.rows(kind: .scope).first).terminal, "The interrupted revoke was never committed")
         XCTAssertTrue(try store.rows(kind: .worktree).isEmpty, "Cache-spilled uncommitted rows must roll back")
