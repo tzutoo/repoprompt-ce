@@ -7,6 +7,7 @@
     import Darwin
 #endif
 import Foundation
+import RepoPromptC
 
 #if canImport(OSLog)
     #if canImport(OSLog)
@@ -516,9 +517,9 @@ package actor GitService {
     package nonisolated static func hasGitControlEntry(inOrAbove path: URL) -> Bool {
         var directory = path.resolvingSymlinksInPath().standardizedFileURL
         for _ in 0 ..< 512 {
-            var value = stat()
+            var value = rpce_stat_t()
             let controlPath = directory.appendingPathComponent(".git").path
-            if lstat(controlPath, &value) == 0 || errno == EACCES || errno == EPERM {
+            if rpce_lstat_path(controlPath, &value) == 0 || errno == EACCES || errno == EPERM {
                 return true
             }
             let parent = directory.deletingLastPathComponent()

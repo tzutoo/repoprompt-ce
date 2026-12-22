@@ -1144,8 +1144,10 @@ static void rpce_fill_stat_posix(const struct stat *st, rpce_stat_t *out) {
     out->st_nlink = (uint32_t)st->st_nlink;
 #if defined(__APPLE__)
     out->st_gen = (uint32_t)st->st_gen;
+    out->st_flags = (uint32_t)st->st_flags;
 #else
     out->st_gen = 0;
+    out->st_flags = 0;
 #endif
 }
 

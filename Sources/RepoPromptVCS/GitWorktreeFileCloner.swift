@@ -91,7 +91,7 @@ package enum GitWorktreeFileCloner {
         clone: CloneSyscall = systemClone,
         sourceSize: ((Int64) -> Void)? = nil
     ) -> Outcome {
-        let source = openat(sourceDirectory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let source = rpce_open_at(sourceDirectory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0)
         guard source >= 0 else {
             let code = errno
             switch code {
@@ -100,12 +100,12 @@ package enum GitWorktreeFileCloner {
             default: return .failed(operation: "open-source", errno: code)
             }
         }
-        defer { close(source) }
-        var status = stat()
-        guard fstat(source, &status) == 0 else {
+        defer { rpce_close_fd(source) }
+        var status = rpce_stat_t()
+        guard rpce_fstat_fd(source, &status) == 0 else {
             return .failed(operation: "stat-source", errno: errno)
         }
-        guard status.st_mode & S_IFMT == S_IFREG else { return .sourceTypeMismatch }
+        guard status.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG) else { return .sourceTypeMismatch }
         sourceSize?(Int64(status.st_size))
 
         let cloneResult = clone(source, destinationDirectory, name, cloneNoOwnerCopyFlag)
@@ -142,12 +142,18 @@ package enum GitWorktreeFileCloner {
         name: String,
         destinationDirectory: Int32
     ) -> Outcome {
-        var status = stat()
-        guard fstatat(sourceDirectory, name, &status, AT_SYMLINK_NOFOLLOW) == 0 else {
+        #if os(Windows)
+            // No readlinkat/symlinkat in the shim: dirfd-relative link
+            // creation needs fd->path translation the C layer lacks.
+            // Fail closed as unsupported instead of following anything.
+            return .failed(operation: "create-link", errno: ENOTSUP)
+        #endif
+        var status = rpce_stat_t()
+        guard rpce_fstatat_fd(sourceDirectory, name, 0, &status) == 0 else {
             let code = errno
             return code == ENOENT ? .sourceMissing : .failed(operation: "stat-source-link", errno: code)
         }
-        guard status.st_mode & S_IFMT == S_IFLNK else { return .sourceTypeMismatch }
+        guard status.st_mode & UInt32(S_IFMT) == UInt32(S_IFLNK) else { return .sourceTypeMismatch }
 
         let capacity = max(Int(status.st_size), 0) + 1
         var buffer = [CChar](repeating: 0, count: capacity + 1)
@@ -167,11 +173,11 @@ package enum GitWorktreeFileCloner {
     }
 
     private static func copyRegularFile(source: Int32, destinationDirectory: Int32, name: String) -> Outcome {
-        let destination = openat(
+        let destination = rpce_open_at(
             destinationDirectory,
             name,
             O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-            mode_t(0o600)
+            0o600
         )
         guard destination >= 0 else {
             let code = errno
@@ -180,17 +186,17 @@ package enum GitWorktreeFileCloner {
         #if canImport(Darwin)
             let result = fcopyfile(source, destination, nil, copyfile_flags_t(COPYFILE_ALL))
             let copyErrno = errno
-            close(destination)
+            rpce_close_fd(destination)
             guard result == 0 else {
-                unlinkat(destinationDirectory, name, 0)
+                rpce_unlink_at(destinationDirectory, name, 0)
                 return .failed(operation: "copy", errno: copyErrno)
             }
             return .copied
         #else
-            guard lseek(source, 0, SEEK_SET) >= 0 else {
+            guard rpce_lseek_fd(source, 0, SEEK_SET) >= 0 else {
                 let err = errno
-                close(destination)
-                unlinkat(destinationDirectory, name, 0)
+                rpce_close_fd(destination)
+                rpce_unlink_at(destinationDirectory, name, 0)
                 return .failed(operation: "copy-seek", errno: err)
             }
             var buffer = [UInt8](repeating: 0, count: 64 * 1024)
@@ -222,9 +228,9 @@ package enum GitWorktreeFileCloner {
                 }
                 if !succeeded { break }
             }
-            close(destination)
+            rpce_close_fd(destination)
             guard succeeded else {
-                unlinkat(destinationDirectory, name, 0)
+                rpce_unlink_at(destinationDirectory, name, 0)
                 return .failed(operation: "copy", errno: copyErrno)
             }
             return .copied
@@ -236,14 +242,14 @@ package enum GitWorktreeFileCloner {
         name: String,
         executable: Bool
     ) -> Outcome? {
-        let descriptor = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let descriptor = rpce_open_at(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0)
         guard descriptor >= 0 else { return .failed(operation: "open-destination", errno: errno) }
-        defer { close(descriptor) }
-        var status = stat()
-        guard fstat(descriptor, &status) == 0 else {
+        defer { rpce_close_fd(descriptor) }
+        var status = rpce_stat_t()
+        guard rpce_fstat_fd(descriptor, &status) == 0 else {
             return .failed(operation: "stat-destination", errno: errno)
         }
-        guard status.st_mode & S_IFMT == S_IFREG else {
+        guard status.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG) else {
             #if canImport(Darwin)
                 return .failed(operation: "destination-type", errno: EFTYPE)
             #else
@@ -258,8 +264,8 @@ package enum GitWorktreeFileCloner {
         if let failure = removeExtendedAttributes(descriptor) {
             return failure
         }
-        let mode: mode_t = executable ? 0o755 : 0o644
-        if status.st_mode & 0o7777 != mode, fchmod(descriptor, mode) != 0 {
+        let mode: UInt32 = executable ? 0o755 : 0o644
+        if status.st_mode & 0o7777 != mode, rpce_fchmod_fd(descriptor, mode) != 0 {
             return .failed(operation: "chmod", errno: errno)
         }
         return nil
@@ -309,17 +315,17 @@ package enum GitWorktreeFileCloner {
             expectedRootIdentity: (dev_t, ino_t)? = nil
         ) throws {
             let rootFlags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | (noFollowRoot ? O_NOFOLLOW : 0)
-            let descriptor = open(rootPath, rootFlags)
+            let descriptor = rpce_open_at(AT_FDCWD, rootPath, rootFlags, 0)
             guard descriptor >= 0 else {
                 throw GitWorktreeFileClonerError(operation: "open-root", code: errno)
             }
             if let expectedRootIdentity {
-                var status = stat()
-                guard fstat(descriptor, &status) == 0,
-                      status.st_dev == expectedRootIdentity.0,
-                      status.st_ino == expectedRootIdentity.1
+                var status = rpce_stat_t()
+                guard rpce_fstat_fd(descriptor, &status) == 0,
+                      status.st_dev == UInt64(truncatingIfNeeded: expectedRootIdentity.0),
+                      status.st_ino == UInt64(truncatingIfNeeded: expectedRootIdentity.1)
                 else {
-                    close(descriptor)
+                    rpce_close_fd(descriptor)
                     throw GitWorktreeFileClonerError(operation: "verify-root-identity", code: ESTALE)
                 }
             }
@@ -329,14 +335,14 @@ package enum GitWorktreeFileCloner {
 
         /// Retain a descriptor-pinned admitted root instead of reopening its pathname.
         package init(rootDescriptor: Int32, createMissing: Bool) throws {
-            let descriptor = dup(rootDescriptor)
+            let descriptor = rpce_dup_cloexec(rootDescriptor)
             guard descriptor >= 0 else {
                 throw GitWorktreeFileClonerError(operation: "duplicate-root", code: errno)
             }
-            var status = stat()
-            guard fstat(descriptor, &status) == 0, status.st_mode & S_IFMT == S_IFDIR else {
+            var status = rpce_stat_t()
+            guard rpce_fstat_fd(descriptor, &status) == 0, status.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR) else {
                 let code = errno
-                close(descriptor)
+                rpce_close_fd(descriptor)
                 throw GitWorktreeFileClonerError(operation: "verify-root-descriptor", code: code)
             }
             descriptors = [descriptor]
@@ -345,7 +351,7 @@ package enum GitWorktreeFileCloner {
 
         deinit {
             for descriptor in descriptors {
-                close(descriptor)
+                rpce_close_fd(descriptor)
             }
         }
 
@@ -358,17 +364,17 @@ package enum GitWorktreeFileCloner {
                 common += 1
             }
             while components.count > common {
-                close(descriptors.removeLast())
+                rpce_close_fd(descriptors.removeLast())
                 components.removeLast()
             }
             for component in parentComponents.dropFirst(common) {
                 let parent = descriptors[descriptors.count - 1]
-                var child = openat(parent, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                var child = rpce_open_at(parent, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0)
                 if child < 0, errno == ENOENT, createMissing {
                     if mkdirat(parent, component, 0o777) != 0, errno != EEXIST {
                         throw GitWorktreeFileClonerError(operation: "create-directory", code: errno)
                     }
-                    child = openat(parent, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                    child = rpce_open_at(parent, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0)
                 }
                 guard child >= 0 else {
                     throw GitWorktreeFileClonerError(operation: "open-directory", code: errno)

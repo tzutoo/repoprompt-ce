@@ -86,6 +86,8 @@ typedef struct {
     uint64_t st_dev;
     uint32_t st_nlink;
     uint32_t st_gen;
+    /* BSD file flags (Darwin st_flags); 0 on every other platform. */
+    uint32_t st_flags;
 } rpce_stat_t;
 
 int rpce_stat_path(const char *path, rpce_stat_t *out);

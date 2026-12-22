@@ -4,6 +4,7 @@
     import Glibc
 #endif
 import Foundation
+import RepoPromptC
 import RepoPromptFileSystem
 import RepoPromptPlatform
 
@@ -155,7 +156,7 @@ package final class GitRawOutputSpool: @unchecked Sendable {
             throw terminalError
         }
         guard !isClosed, descriptor >= 0 else { throw GitRawOutputSpoolError.closed }
-        guard fsync(descriptor) == 0 else {
+        guard rpce_fsync_fd(descriptor) == 0 else {
             try failLocked(.io(operation: "spool-fsync", code: errno))
         }
         let identity = try Self.descriptorIdentity(descriptor)
@@ -203,12 +204,12 @@ package final class GitRawOutputSpool: @unchecked Sendable {
     }
 
     fileprivate static func validateSecureRegularFile(_ descriptor: Int32) throws {
-        var value = stat()
-        guard fstat(descriptor, &value) == 0 else {
+        var value = rpce_stat_t()
+        guard rpce_fstat_fd(descriptor, &value) == 0 else {
             throw GitRawOutputSpoolError.io(operation: "spool-fstat", code: errno)
         }
-        guard value.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
-              value.st_uid == getuid(),
+        guard value.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG),
+              value.st_uid == rpce_current_uid(),
               value.st_mode & 0o077 == 0
         else {
             throw GitRawOutputSpoolError.corrupt("insecure spool file")
@@ -219,24 +220,17 @@ package final class GitRawOutputSpool: @unchecked Sendable {
         _ descriptor: Int32
     ) throws -> GitRawOutputSpoolDescriptorIdentity {
         try validateSecureRegularFile(descriptor)
-        var value = stat()
-        guard fstat(descriptor, &value) == 0 else {
+        var value = rpce_stat_t()
+        guard rpce_fstat_fd(descriptor, &value) == 0 else {
             throw GitRawOutputSpoolError.io(operation: "spool-identity", code: errno)
         }
         guard value.st_size >= 0 else {
             throw GitRawOutputSpoolError.corrupt("negative spool size")
         }
-        #if canImport(Darwin)
-            let modSec = Int64(value.st_mtimespec.tv_sec)
-            let modNsec = Int64(value.st_mtimespec.tv_nsec)
-            let ctimeSec = Int64(value.st_ctimespec.tv_sec)
-            let ctimeNsec = Int64(value.st_ctimespec.tv_nsec)
-        #else
-            let modSec = Int64(value.st_mtim.tv_sec)
-            let modNsec = Int64(value.st_mtim.tv_nsec)
-            let ctimeSec = Int64(value.st_ctim.tv_sec)
-            let ctimeNsec = Int64(value.st_ctim.tv_nsec)
-        #endif
+        let modSec = value.st_mtim.tv_sec
+        let modNsec = value.st_mtim.tv_nsec
+        let ctimeSec = value.st_ctim.tv_sec
+        let ctimeNsec = value.st_ctim.tv_nsec
         return GitRawOutputSpoolDescriptorIdentity(
             device: safeDeviceID(value.st_dev),
             inode: UInt64(value.st_ino),
@@ -266,13 +260,13 @@ package final class GitRawOutputSpool: @unchecked Sendable {
     }
 
     private static func createSecureDirectory(_ url: URL) throws {
-        guard mkdir(url.path, S_IRWXU) == 0 else {
+        guard rpce_mkdir_at(AT_FDCWD, url.path, UInt32(S_IRWXU)) == 0 else {
             throw GitRawOutputSpoolError.io(operation: "spool-mkdir", code: errno)
         }
-        var value = stat()
-        guard lstat(url.path, &value) == 0,
-              value.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR),
-              value.st_uid == getuid(),
+        var value = rpce_stat_t()
+        guard rpce_lstat_path(url.path, &value) == 0,
+              value.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR),
+              value.st_uid == rpce_current_uid(),
               value.st_mode & 0o077 == 0
         else {
             throw GitRawOutputSpoolError.corrupt("insecure spool directory")
@@ -384,8 +378,8 @@ package final class GitRawOutputSpoolLease: @unchecked Sendable {
         guard current == identity else {
             throw GitRawOutputSpoolError.corrupt("spool descriptor identity changed")
         }
-        var pathValue = stat()
-        guard lstat(fileURL.path, &pathValue) == 0,
+        var pathValue = rpce_stat_t()
+        guard rpce_lstat_path(fileURL.path, &pathValue) == 0,
               safeDeviceID(pathValue.st_dev) == identity.device,
               UInt64(pathValue.st_ino) == identity.inode,
               pathValue.st_size >= 0,
