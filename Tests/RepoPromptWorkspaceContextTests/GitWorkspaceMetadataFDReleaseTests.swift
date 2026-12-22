@@ -16,10 +16,8 @@ import RepoPromptVCS
 @testable import RepoPromptWorkspaceContextTestSupport
 import XCTest
 
-#if canImport(Darwin)
+#if DEBUG && canImport(Darwin)
     private let rlimitNoFile: Int32 = RLIMIT_NOFILE
-#else
-    private let rlimitNoFile: Int32 = .init(RLIMIT_NOFILE.rawValue)
 #endif
 
 #if DEBUG && canImport(Darwin)

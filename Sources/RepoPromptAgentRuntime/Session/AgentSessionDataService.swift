@@ -6,7 +6,7 @@ import RepoPromptSettingsCore
 import RepoPromptShared
 #if canImport(Darwin)
     import Darwin
-#else
+#elseif canImport(Glibc)
     import Glibc
 #endif
 
