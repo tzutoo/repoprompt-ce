@@ -16,7 +16,18 @@ import Foundation
     import os
 #endif
 @testable import RepoPromptFileSystem
+import RepoPromptPlatform
 import XCTest
+
+/// MSVC errno ELOOP; the rpce shim emits it for symlink loops on Windows,
+/// where the ucrt macro and the FileSystem compat constant would collide.
+private let loopErrno: Int32 = {
+    #if os(Windows)
+        return 40
+    #else
+        return ELOOP
+    #endif
+}()
 
 /// Incremental scans and authoritative full-tree recovery may remove tracked paths only on
 /// definitive evidence. Ambiguous `readdir` and `stat` failures must fail closed without leaking
@@ -300,7 +311,7 @@ final class DirectoryScanFailClosedTests: XCTestCase {
         )
         // ELOOP: non-ENOENT/ENOTDIR stat error must fail closed even when process bypasses DAC permissions
         XCTAssertThrowsError(try FileSystemService.directoryPresence(atPath: loopA.path)) { error in
-            XCTAssertEqual(error as? DirectoryListingError, .statFailed(loopA.path, posixCode: ELOOP))
+            XCTAssertEqual(error as? DirectoryListingError, .statFailed(loopA.path, posixCode: loopErrno))
         }
 
         // Authoritative directory identity probe:
@@ -310,7 +321,7 @@ final class DirectoryScanFailClosedTests: XCTestCase {
         // Symlink loop on a symlink entry is treated as a cycle skip; on a non-symlink it fails closed.
         XCTAssertNil(try FileSystemService.directoryIDIfPresent(followingSymlinksAtPath: loopA.path, isSymbolicLink: true))
         XCTAssertThrowsError(try FileSystemService.directoryIDIfPresent(followingSymlinksAtPath: loopA.path, isSymbolicLink: false)) { error in
-            XCTAssertEqual(error as? DirectoryListingError, .statFailed(loopA.path, posixCode: ELOOP))
+            XCTAssertEqual(error as? DirectoryListingError, .statFailed(loopA.path, posixCode: loopErrno))
         }
     }
 
@@ -419,7 +430,7 @@ final class DirectoryScanFailClosedTests: XCTestCase {
             _ = try await service.scanFoldersInParallel(["gone", "loop-a"])
             XCTFail("ELOOP precheck must fail the whole batch without mutating earlier missing folders")
         } catch {
-            XCTAssertEqual(error as? DirectoryListingError, .statFailed(absolutePath("loop-a"), posixCode: ELOOP))
+            XCTAssertEqual(error as? DirectoryListingError, .statFailed(absolutePath("loop-a"), posixCode: loopErrno))
         }
         await assertStateUnchanged(service, baseline)
     }
@@ -848,7 +859,7 @@ final class DirectoryScanFailClosedTests: XCTestCase {
     private func lockPermissions(_ relativeFolder: String, mode: mode_t, probing probe: String) throws {
         let folder = absolutePath(relativeFolder)
         lockedPaths.append(folder)
-        XCTAssertEqual(chmod(folder, mode), 0)
+        XCTAssertEqual(PlatformPOSIX.chmod(folder, mode), 0)
         var status = stat()
         let result = stat(absolutePath(probe), &status)
         let code = errno
