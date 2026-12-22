@@ -9,15 +9,17 @@ import RepoPromptC
     // private to this layer (the C shim translates exactly these bits);
     // standard access/create bits come from the overlay's <fcntl.h>.
 
-    typealias mode_t = UInt32
-    typealias uid_t = UInt32
-    typealias gid_t = UInt32
-    typealias pid_t = Int32
-    typealias dev_t = UInt64
-    typealias ino_t = UInt64
-    typealias off_t = Int64
-    typealias nlink_t = UInt32
-    typealias stat = rpce_stat_t
+    // Package (not internal) because Persistence's package API exposes
+    // identities built from these types.
+    package typealias mode_t = UInt32
+    package typealias uid_t = UInt32
+    package typealias gid_t = UInt32
+    package typealias pid_t = Int32
+    package typealias dev_t = UInt64
+    package typealias ino_t = UInt64
+    package typealias off_t = Int64
+    package typealias nlink_t = UInt32
+    package typealias stat = rpce_stat_t
 
     let O_NOFOLLOW: Int32 = 0x0010_0000
     let O_DIRECTORY: Int32 = 0x0020_0000
@@ -35,6 +37,23 @@ import RepoPromptC
 
     let MAXNAMLEN: Int32 = 255
 
+    let S_IFLNK: mode_t = 0o120000
+    let S_IRUSR: mode_t = 0o0400
+    let S_IWUSR: mode_t = 0o0200
+    let S_IXUSR: mode_t = 0o0100
+    let S_IRWXU: mode_t = 0o0700
+    let S_IRGRP: mode_t = 0o0040
+    let S_IWGRP: mode_t = 0o0020
+    let S_IXGRP: mode_t = 0o0010
+    let S_IROTH: mode_t = 0o0004
+    let S_IWOTH: mode_t = 0o0002
+    let S_IXOTH: mode_t = 0o0001
+
+    let ESTALE: Int32 = 116
+    let EDQUOT: Int32 = 122
+
+    let F_DUPFD_CLOEXEC: Int32 = 1030
+
     func openat(_ dirfd: Int32, _ path: String, _ flags: Int32) -> Int32 {
         rpce_open_at(dirfd, path, flags, 0)
     }
@@ -49,6 +68,24 @@ import RepoPromptC
 
     func fstat(_ fd: Int32, _ buf: UnsafeMutablePointer<stat>) -> Int32 {
         rpce_fstat_fd(fd, buf)
+    }
+
+    func lstat(_ path: String, _ buf: UnsafeMutablePointer<stat>) -> Int32 {
+        rpce_lstat_path(path, buf)
+    }
+
+    func pread(_ fd: Int32, _ buf: UnsafeMutableRawPointer?, _ count: Int, _ offset: off_t) -> Int {
+        Int(rpce_pread_fd(fd, buf, count, Int64(offset)))
+    }
+
+    /// Only F_DUPFD_CLOEXEC is used in this module; the minimum-fd argument
+    /// is ignored (rpce_dup_cloexec returns the lowest available descriptor).
+    func fcntl(_ fd: Int32, _ command: Int32, _ argument: Int32) -> Int32 {
+        guard command == F_DUPFD_CLOEXEC else {
+            errno = 95 // ENOTSUP
+            return -1
+        }
+        return rpce_dup_cloexec(fd)
     }
 
     func flock(_ fd: Int32, _ operation: Int32) -> Int32 {
@@ -160,6 +197,10 @@ import RepoPromptC
             raw.storeBytes(of: CChar(0), toByteOffset: position, as: CChar.self)
         }
         return buffer
+    }
+
+    func rewinddir(_ stream: UnsafeMutablePointer<DIR>) {
+        stream.pointee.index = 0
     }
 
     func closedir(_ stream: UnsafeMutablePointer<DIR>) -> Int32 {
