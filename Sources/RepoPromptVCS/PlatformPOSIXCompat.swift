@@ -26,4 +26,9 @@ import Foundation
 
     let ELOOP: Int32 = 40
     let ENOTSUP: Int32 = 95
+    let ESTALE: Int32 = 116
+
+    let LOCK_EX: Int32 = 2
+    let LOCK_NB: Int32 = 4
+    let LOCK_UN: Int32 = 8
 #endif

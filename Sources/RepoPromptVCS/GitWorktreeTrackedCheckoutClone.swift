@@ -4,6 +4,7 @@
     import Glibc
 #endif
 import Foundation
+import RepoPromptC
 import RepoPromptDomainRuntime
 
 /// Carries the immutable path-fence guard into detached materialization work. The guard is a
@@ -171,9 +172,12 @@ package enum GitWorktreeTrackedCheckoutClone {
     }
 
     package static func directoryIdentity(_ url: URL) -> DirectoryIdentity? {
-        var status = stat()
-        guard lstat(url.path, &status) == 0, status.st_mode & S_IFMT == S_IFDIR else { return nil }
-        return DirectoryIdentity(device: status.st_dev, inode: status.st_ino)
+        var status = rpce_stat_t()
+        guard rpce_lstat_path(url.path, &status) == 0, status.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR) else { return nil }
+        return DirectoryIdentity(
+            device: dev_t(truncatingIfNeeded: status.st_dev),
+            inode: ino_t(truncatingIfNeeded: status.st_ino)
+        )
     }
 
     /// Environment-based config overrides keep read-only Git commands classified as reads
@@ -238,8 +242,8 @@ package enum GitWorktreeTrackedCheckoutClone {
     private static func nearestExistingAncestor(of url: URL) -> URL? {
         var candidate = url.standardizedFileURL
         while true {
-            var status = stat()
-            if lstat(candidate.path, &status) == 0 {
+            var status = rpce_stat_t()
+            if rpce_lstat_path(candidate.path, &status) == 0 {
                 return candidate
             }
             let parent = candidate.deletingLastPathComponent()

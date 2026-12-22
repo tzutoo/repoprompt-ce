@@ -147,29 +147,30 @@ package enum GitWorktreeFileCloner {
             // creation needs fd->path translation the C layer lacks.
             // Fail closed as unsupported instead of following anything.
             return .failed(operation: "create-link", errno: ENOTSUP)
-        #endif
-        var status = rpce_stat_t()
-        guard rpce_fstatat_fd(sourceDirectory, name, 0, &status) == 0 else {
-            let code = errno
-            return code == ENOENT ? .sourceMissing : .failed(operation: "stat-source-link", errno: code)
-        }
-        guard status.st_mode & UInt32(S_IFMT) == UInt32(S_IFLNK) else { return .sourceTypeMismatch }
+        #else
+            var status = rpce_stat_t()
+            guard rpce_fstatat_fd(sourceDirectory, name, 0, &status) == 0 else {
+                let code = errno
+                return code == ENOENT ? .sourceMissing : .failed(operation: "stat-source-link", errno: code)
+            }
+            guard status.st_mode & UInt32(S_IFMT) == UInt32(S_IFLNK) else { return .sourceTypeMismatch }
 
-        let capacity = max(Int(status.st_size), 0) + 1
-        var buffer = [CChar](repeating: 0, count: capacity + 1)
-        let length = readlinkat(sourceDirectory, name, &buffer, capacity)
-        guard length >= 0 else {
-            let code = errno
-            return code == EINVAL ? .sourceTypeMismatch : .failed(operation: "read-link", errno: code)
-        }
-        // A longer target than `lstat` reported means the link changed underneath us.
-        guard length < capacity else { return .failed(operation: "read-link", errno: EAGAIN) }
-        buffer[length] = 0
-        guard symlinkat(buffer, destinationDirectory, name) == 0 else {
-            let code = errno
-            return code == EEXIST ? .destinationExists : .failed(operation: "create-link", errno: code)
-        }
-        return .symbolicLinkCreated
+            let capacity = max(Int(status.st_size), 0) + 1
+            var buffer = [CChar](repeating: 0, count: capacity + 1)
+            let length = readlinkat(sourceDirectory, name, &buffer, capacity)
+            guard length >= 0 else {
+                let code = errno
+                return code == EINVAL ? .sourceTypeMismatch : .failed(operation: "read-link", errno: code)
+            }
+            // A longer target than `lstat` reported means the link changed underneath us.
+            guard length < capacity else { return .failed(operation: "read-link", errno: EAGAIN) }
+            buffer[length] = 0
+            guard symlinkat(buffer, destinationDirectory, name) == 0 else {
+                let code = errno
+                return code == EEXIST ? .destinationExists : .failed(operation: "create-link", errno: code)
+            }
+            return .symbolicLinkCreated
+        #endif
     }
 
     private static func copyRegularFile(source: Int32, destinationDirectory: Int32, name: String) -> Outcome {
@@ -371,7 +372,7 @@ package enum GitWorktreeFileCloner {
                 let parent = descriptors[descriptors.count - 1]
                 var child = rpce_open_at(parent, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0)
                 if child < 0, errno == ENOENT, createMissing {
-                    if mkdirat(parent, component, 0o777) != 0, errno != EEXIST {
+                    if rpce_mkdir_at(parent, component, 0o777) != 0, errno != EEXIST {
                         throw GitWorktreeFileClonerError(operation: "create-directory", code: errno)
                     }
                     child = rpce_open_at(parent, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0)

@@ -21,6 +21,23 @@ package enum GitProcessRepositoryBinding {
     case exactWorktree(GitRepositoryLayout)
 }
 
+/// Cancellation handle returned by `GitProcessPipeDrain.monitor`. Wraps
+/// the platform dispatch source behind a cancel-only surface so Windows
+/// can substitute a timer source driven by `FileHandle.readabilityHandler`
+/// (there is no fd-based DispatchSourceRead there, and a timer source
+/// does not conform to DispatchSourceRead).
+package final class GitProcessPipeMonitorHandle: @unchecked Sendable {
+    private let cancelAction: @Sendable () -> Void
+
+    init(_ cancelAction: @escaping @Sendable () -> Void) {
+        self.cancelAction = cancelAction
+    }
+
+    package func cancel() {
+        cancelAction()
+    }
+}
+
 /// The source owns the original handle. The drain serializes reads and final
 /// closure on a duplicate so it can finish even while the source is cancelling.
 package final class GitProcessPipeDrain: @unchecked Sendable {
@@ -72,7 +89,7 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
 
     /// Cancel on EOF or after reaping. The cancel handler is the only place that
     /// closes the original descriptor, once dispatch has stopped monitoring it.
-    static func monitor(_ handle: FileHandle, read: @escaping @Sendable () -> Bool) -> DispatchSourceRead {
+    static func monitor(_ handle: FileHandle, read: @escaping @Sendable () -> Bool) -> GitProcessPipeMonitorHandle {
         #if os(Windows)
             // DispatchSourceRead has no fd-based variant on Windows. Drive
             // the same readability closure from FileHandle's handler and
@@ -89,7 +106,7 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
                 if read() { source.cancel() }
             }
             source.resume()
-            return source
+            return GitProcessPipeMonitorHandle { source.cancel() }
         #else
             let source = DispatchSource.makeReadSource(fileDescriptor: handle.fileDescriptor, queue: .global(qos: .userInitiated))
             #if canImport(Darwin)
@@ -119,7 +136,7 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
                 }
             #endif
             source.resume()
-            return source
+            return GitProcessPipeMonitorHandle { source.cancel() }
         #endif
     }
 

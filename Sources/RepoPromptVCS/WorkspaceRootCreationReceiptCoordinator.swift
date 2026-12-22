@@ -5,6 +5,7 @@
     import Darwin
 #endif
 import Foundation
+import RepoPromptC
 import RepoPromptFileSystem
 import RepoPromptPlatform
 
@@ -787,9 +788,9 @@ package final class WorkspaceRootCreationReceiptCoordinator: @unchecked Sendable
     }
 
     private static func stableDirectoryIdentity(at url: URL) -> StableWatchRootIdentity? {
-        var value = stat()
-        guard lstat(url.path, &value) == 0,
-              value.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR)
+        var value = rpce_stat_t()
+        guard rpce_lstat_path(url.path, &value) == 0,
+              value.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR)
         else { return nil }
         return StableWatchRootIdentity(device: safeDeviceID(value.st_dev), inode: UInt64(value.st_ino))
     }
@@ -803,8 +804,8 @@ package final class WorkspaceRootCreationReceiptCoordinator: @unchecked Sendable
     }
 
     private static func pathExists(_ path: String) -> Bool {
-        var value = stat()
-        return lstat(path, &value) == 0
+        var value = rpce_stat_t()
+        return rpce_lstat_path(path, &value) == 0
     }
 
     private static func nearestExistingAncestor(of url: URL) -> URL? {
