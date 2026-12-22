@@ -88,23 +88,25 @@ final class MCPCLIConnectionFailureClassificationTests: XCTestCase {
 
     // MARK: - Bootstrap handshake classification (follow-up to #1598)
 
-    func testSilentBootstrapUsesDedicatedAbsoluteDeadline() async throws {
-        let directory = try makePrivateDirectory()
-        let socketURL = directory.appendingPathComponent("s.sock")
-        let listener = try Self.bindSocket(at: socketURL, listen: true)
-        defer { close(listener) }
-        let session = InteractiveMCPClientSession(sessionToken: "test", clientName: AgentsMapDirectSend.clientName)
-        let start = ContinuousClock.now
-        do {
-            let fd = try await session.test_performBootstrapHandshake(
-                socketURL: socketURL, deadline: start.advanced(by: .milliseconds(50))
-            )
-            close(fd)
-            XCTFail("A silent bootstrap peer must not be accepted")
-        } catch InteractiveSessionError.bootstrapResponseTimeout {
-            XCTAssertLessThan(start.duration(to: .now), .seconds(2))
+    #if !os(Windows)
+        func testSilentBootstrapUsesDedicatedAbsoluteDeadline() async throws {
+            let directory = try makePrivateDirectory()
+            let socketURL = directory.appendingPathComponent("s.sock")
+            let listener = try Self.bindSocket(at: socketURL, listen: true)
+            defer { close(listener) }
+            let session = InteractiveMCPClientSession(sessionToken: "test", clientName: AgentsMapDirectSend.clientName)
+            let start = ContinuousClock.now
+            do {
+                let fd = try await session.test_performBootstrapHandshake(
+                    socketURL: socketURL, deadline: start.advanced(by: .milliseconds(50))
+                )
+                close(fd)
+                XCTFail("A silent bootstrap peer must not be accepted")
+            } catch InteractiveSessionError.bootstrapResponseTimeout {
+                XCTAssertLessThan(start.duration(to: .now), .seconds(2))
+            }
         }
-    }
+    #endif
 
     func testLegacyBootstrapResponseDoesNotAdvertiseAgentsMap() throws {
         let old = try JSONDecoder().decode(
