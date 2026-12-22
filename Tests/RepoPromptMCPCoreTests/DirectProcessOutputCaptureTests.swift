@@ -528,7 +528,9 @@ private final class DirectProcessTestProbe: @unchecked Sendable {
 
     func recordGroupAtRootExit() {
         lock.withLock {
-            if let processID { groupAlive = killpg(processID, 0) == 0 }
+            #if !os(Windows)
+                if let processID { groupAlive = killpg(processID, 0) == 0 }
+            #endif
         }
     }
 
@@ -536,7 +538,9 @@ private final class DirectProcessTestProbe: @unchecked Sendable {
         lock.withLock {
             // Used only by a failed fixture watchdog while its owned invocation
             // is outstanding. Successful tests never send a second cleanup signal.
-            if !completed, let processID { _ = killpg(processID, SIGKILL) }
+            #if !os(Windows)
+                if !completed, let processID { _ = killpg(processID, SIGKILL) }
+            #endif
         }
     }
 }
