@@ -6,6 +6,15 @@
 import Foundation
 @testable import RepoPromptDomainRuntime
 import XCTest
+import RepoPromptPlatform
+
+#if os(Windows)
+/// rpce synthesizes uid 0 on Windows, so permission-negative assertions
+/// are vacuous there; report root so those tests skip.
+private func isRunningAsRootForTests() -> Bool { true }
+#else
+private func isRunningAsRootForTests() -> Bool { geteuid() == 0 }
+#endif
 
 /// #335 follow-up: durable bytes that need a recovery copy are never replaced (working journal or
 /// canonical document) until a verified backup exists. Every test asserts the journal, saved, and
@@ -91,7 +100,7 @@ final class DomainRecoveryBackupTests: XCTestCase {
     }
 
     func testUnreadableSavedOriginalIsNeverRenamedOver() async throws {
-        try XCTSkipIf(geteuid() == 0, "Root ignores mode-000 files")
+        try XCTSkipIf(isRunningAsRootForTests(), "Root ignores mode-000 files")
         let fixture = try Fixture()
         defer { fixture.remove() }
         fixture.probe.setFailing(false)
@@ -103,11 +112,11 @@ final class DomainRecoveryBackupTests: XCTestCase {
         XCTAssertEqual(edited.disposition, .applied)
 
         // EACCES on the canonical file must not be mistaken for "nothing to protect".
-        XCTAssertEqual(chmod(original.fileURL.path, 0), 0)
-        defer { chmod(original.fileURL.path, 0o600) }
+        XCTAssertEqual(PlatformPOSIX.chmod(original.fileURL.path, 0), 0)
+        defer { PlatformPOSIX.chmod(original.fileURL.path, 0o600) }
         let save = await authority.execute(fixture.command(.saveWorkspaceDocument(workspaceID: fixture.workspaceID)))
         XCTAssertEqual(save.errorCode, .recoveryBackupRequired)
-        XCTAssertEqual(chmod(original.fileURL.path, 0o600), 0)
+        XCTAssertEqual(PlatformPOSIX.chmod(original.fileURL.path, 0o600), 0)
         XCTAssertEqual(try Data(contentsOf: original.fileURL), original.documentBytes)
         XCTAssertNil(fixture.verifiedBackup(of: original))
     }

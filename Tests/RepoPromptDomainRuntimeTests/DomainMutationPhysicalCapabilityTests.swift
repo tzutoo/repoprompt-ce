@@ -147,6 +147,7 @@ final class DomainMutationPhysicalCapabilityTests: XCTestCase {
         XCTAssertFalse(names.contains { $0.hasPrefix(".rpce-mutation-") })
     }
 
+    #if !os(Windows)
     func testDescriptorCapabilityDeniesFIFOWithoutBlocking() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -174,6 +175,7 @@ final class DomainMutationPhysicalCapabilityTests: XCTestCase {
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: target.path))
     }
+    #endif
 }
 
 private struct Fixture {

@@ -6,6 +6,15 @@
 import Foundation
 @testable import RepoPromptDomainRuntime
 import XCTest
+import RepoPromptPlatform
+
+#if os(Windows)
+/// rpce synthesizes uid 0 on Windows, so permission-negative assertions
+/// are vacuous there; report root so those tests skip.
+private func isRunningAsRootForTests() -> Bool { true }
+#else
+private func isRunningAsRootForTests() -> Bool { geteuid() == 0 }
+#endif
 
 final class DomainWorkspaceAdmissionDiagnosticsTests: XCTestCase {
     func testIntentionalWorkingEditIsRejectedThenNormalSaveClearsExactRevision() async throws {
@@ -694,12 +703,12 @@ private struct Fixture {
         _ save: DomainWorkspaceCommandEnvelope,
         at fileURL: URL
     ) async throws {
-        try XCTSkipIf(geteuid() == 0, "Root ignores read-only directory modes")
+        try XCTSkipIf(isRunningAsRootForTests(), "Root ignores read-only directory modes")
         // Keep the canonical bytes readable for conflict checks. Only the document
         // directory is read-only, so the pending journal can land before the document write fails.
         let directory = fileURL.deletingLastPathComponent().path
-        XCTAssertEqual(chmod(directory, 0o500), 0)
-        defer { XCTAssertEqual(chmod(directory, 0o700), 0) }
+        XCTAssertEqual(PlatformPOSIX.chmod(directory, 0o500), 0)
+        defer { XCTAssertEqual(PlatformPOSIX.chmod(directory, 0o700), 0) }
         let failed = await authority.execute(save)
         XCTAssertEqual(failed.errorCode, .persistenceFailure, failed.diagnostic ?? "")
         let runtime = DomainPersistenceCoordinator.runtimeDirectoryName(profileIdentifier: "admission-diagnostics")

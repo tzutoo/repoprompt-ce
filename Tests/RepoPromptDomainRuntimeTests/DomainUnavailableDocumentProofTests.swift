@@ -6,6 +6,15 @@
 import Foundation
 @testable import RepoPromptDomainRuntime
 import XCTest
+import RepoPromptPlatform
+
+#if os(Windows)
+/// rpce synthesizes uid 0 on Windows, so permission-negative assertions
+/// are vacuous there; report root so those tests skip.
+private func isRunningAsRootForTests() -> Bool { true }
+#else
+private func isRunningAsRootForTests() -> Bool { geteuid() == 0 }
+#endif
 
 final class DomainUnavailableDocumentProofTests: XCTestCase {
     func testProofIsReadOnlyAndGatedCreationRetainsUnavailableCatalogEntries() async throws {
@@ -159,10 +168,10 @@ final class DomainUnavailableDocumentProofTests: XCTestCase {
         let fm = FileManager.default
         try fm.removeItem(at: fixture.journal(document))
         let directory = fixture.journal(document).deletingLastPathComponent()
-        if geteuid() != 0 {
-            XCTAssertEqual(chmod(directory.path, 0o100), 0)
+        if !isRunningAsRootForTests() {
+            XCTAssertEqual(PlatformPOSIX.chmod(directory.path, 0o100), 0)
             let searchOnly = await reader.unavailableWorkspacesAreProvenAbsent([document.workspaceID])
-            XCTAssertEqual(chmod(directory.path, 0o700), 0)
+            XCTAssertEqual(PlatformPOSIX.chmod(directory.path, 0o700), 0)
             XCTAssertFalse(searchOnly)
         }
         let accessible = await reader.unavailableWorkspacesAreProvenAbsent([document.workspaceID])
@@ -192,7 +201,7 @@ final class DomainUnavailableDocumentProofTests: XCTestCase {
         let malformed = await store.unavailableWorkspacesAreProvenAbsent([document.workspaceID])
         XCTAssertFalse(malformed)
         try document.documentBytes.write(to: document.fileURL)
-        XCTAssertEqual(chmod(document.fileURL.path, 0), 0)
+        XCTAssertEqual(PlatformPOSIX.chmod(document.fileURL.path, 0), 0)
         let unreadable = await store.unavailableWorkspacesAreProvenAbsent([document.workspaceID])
         XCTAssertFalse(unreadable)
     }
@@ -216,9 +225,9 @@ final class DomainUnavailableDocumentProofTests: XCTestCase {
         XCTAssertFalse(linkedAncestor)
         try fm.removeItem(at: ancestor)
         try fm.createDirectory(at: ancestor, withIntermediateDirectories: false)
-        try XCTSkipIf(geteuid() == 0, "Root can traverse mode 000 directories")
-        XCTAssertEqual(chmod(ancestor.path, 0), 0)
-        defer { _ = chmod(ancestor.path, 0o700) }
+        try XCTSkipIf(isRunningAsRootForTests(), "Root can traverse mode 000 directories")
+        XCTAssertEqual(PlatformPOSIX.chmod(ancestor.path, 0), 0)
+        defer { _ = PlatformPOSIX.chmod(ancestor.path, 0o700) }
         let denied = await store.unavailableWorkspacesAreProvenAbsent([document.workspaceID])
         XCTAssertFalse(denied)
     }
@@ -405,12 +414,12 @@ final class DomainUnavailableDocumentProofTests: XCTestCase {
         try fm.removeItem(at: journalDir)
 
         // Search-only (0o100: hits access(R_OK | X_OK)) and mode-000 (EACCES) runtimeRoot must fail closed.
-        try XCTSkipIf(geteuid() == 0, "Root can traverse mode 000/100 directories")
-        defer { _ = chmod(fixture.runtime.path, 0o700) }
-        XCTAssertEqual(chmod(fixture.runtime.path, 0o100), 0)
+        try XCTSkipIf(isRunningAsRootForTests(), "Root can traverse mode 000/100 directories")
+        defer { _ = PlatformPOSIX.chmod(fixture.runtime.path, 0o700) }
+        XCTAssertEqual(PlatformPOSIX.chmod(fixture.runtime.path, 0o100), 0)
         let searchOnlyRuntimeRoot = await store.unavailableWorkspacesAreProvenAbsent([document.workspaceID])
         XCTAssertFalse(searchOnlyRuntimeRoot)
-        XCTAssertEqual(chmod(fixture.runtime.path, 0), 0)
+        XCTAssertEqual(PlatformPOSIX.chmod(fixture.runtime.path, 0), 0)
         let deniedRuntimeRoot = await store.unavailableWorkspacesAreProvenAbsent([document.workspaceID])
         XCTAssertFalse(deniedRuntimeRoot)
     }

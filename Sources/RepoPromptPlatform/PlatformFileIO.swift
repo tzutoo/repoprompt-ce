@@ -311,6 +311,37 @@ public enum PlatformUTType: String, Sendable, Equatable {
             #endif
         }
 
+        #if os(Windows)
+            public static let lockExclusive: Int32 = 2
+            public static let lockNonBlocking: Int32 = 4
+            public static let lockUnlock: Int32 = 8
+        #else
+            public static var lockExclusive: Int32 { LOCK_EX }
+            public static var lockNonBlocking: Int32 { LOCK_NB }
+            public static var lockUnlock: Int32 { LOCK_UN }
+        #endif
+
+        @discardableResult
+        public static func chmod(_ path: String, _ mode: mode_t) -> Int32 {
+            #if os(Windows)
+                // Windows has no mode bits; rpce_fchmod_fd accepts and ignores
+                // them. Open first so a missing path still fails like POSIX chmod.
+                let fd = rpce_open_at(atFDCWD, path, 0, 0)
+                guard fd >= 0 else { return -1 }
+                defer { _ = rpce_close_fd(fd) }
+                return rpce_fchmod_fd(fd, UInt32(mode))
+            #elseif canImport(Darwin)
+                return Darwin.chmod(path, mode)
+            #else
+                return Glibc.chmod(path, mode)
+            #endif
+        }
+
+        @discardableResult
+        public static func flock(_ fd: Int32, _ operation: Int32) -> Int32 {
+            rpce_flock_fd(fd, operation)
+        }
+
         public static func read(_ fd: Int32, _ buf: UnsafeMutableRawPointer?, _ count: Int) -> Int {
             #if os(Windows)
                 guard let buf else {
