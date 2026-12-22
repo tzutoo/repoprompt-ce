@@ -9,6 +9,7 @@ import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
 import RepoPromptPlatform
+import RepoPromptProcess
 
 package final class CodexNativeSessionController {
     struct InboundStreamTaskRecord {

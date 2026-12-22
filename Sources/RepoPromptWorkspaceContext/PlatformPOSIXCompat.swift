@@ -84,6 +84,10 @@ import RepoPromptC
         Int(rpce_read_fd(fd, buf, count))
     }
 
+    func lseek(_ fd: Int32, _ offset: off_t, _ whence: Int32) -> off_t {
+        off_t(rpce_lseek_fd(fd, Int64(offset), whence))
+    }
+
     func getuid() -> uid_t {
         uid_t(truncatingIfNeeded: rpce_current_uid())
     }

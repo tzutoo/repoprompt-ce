@@ -9,6 +9,7 @@ import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
+import RepoPromptProcess
 
 actor CodexInboundStreamTaskStartGate {
     private var continuation: CheckedContinuation<Void, Never>?
