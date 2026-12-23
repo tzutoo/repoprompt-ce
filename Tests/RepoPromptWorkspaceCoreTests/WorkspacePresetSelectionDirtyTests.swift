@@ -3,21 +3,23 @@ import Foundation
 import XCTest
 
 final class WorkspacePresetSelectionDirtyTests: XCTestCase {
-    func testPersistedWhitespaceFilenameMatchesItselfAndDiffersFromUnpaddedDecoy() {
-        for name in ["file ", "file\n", "file\t", " "] {
-            let exact = (absolute: "/repo/" + name, relative: name)
-            let decoyName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            let decoy = (absolute: "/repo/" + decoyName, relative: decoyName)
-            for presetPath in [exact.absolute, exact.relative] {
-                XCTAssertFalse(WorkspacePresetSelectionComparison.isDirty(
-                    presetPaths: [presetPath], selectionPaths: [exact]
-                ))
-                XCTAssertTrue(WorkspacePresetSelectionComparison.isDirty(
-                    presetPaths: [presetPath], selectionPaths: [decoy]
-                ))
+    #if !os(Windows) // POSIX path-spelling grammar; Windows native paths need drive roots
+        func testPersistedWhitespaceFilenameMatchesItselfAndDiffersFromUnpaddedDecoy() {
+            for name in ["file ", "file\n", "file\t", " "] {
+                let exact = (absolute: "/repo/" + name, relative: name)
+                let decoyName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let decoy = (absolute: "/repo/" + decoyName, relative: decoyName)
+                for presetPath in [exact.absolute, exact.relative] {
+                    XCTAssertFalse(WorkspacePresetSelectionComparison.isDirty(
+                        presetPaths: [presetPath], selectionPaths: [exact]
+                    ))
+                    XCTAssertTrue(WorkspacePresetSelectionComparison.isDirty(
+                        presetPaths: [presetPath], selectionPaths: [decoy]
+                    ))
+                }
             }
         }
-    }
+    #endif
 
     #if !os(Windows) // POSIX path-spelling grammar; Windows native paths need drive roots
         func testCanonicallyEquivalentUnicodeByteSpellingsRemainDistinctAtActualConsumer() {
