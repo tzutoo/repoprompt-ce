@@ -75,16 +75,20 @@ jobs:
           # (GNU timeout from Git for Windows, exit 124) with one
           # retry to absorb intermittent bundle-startup hangs. The
           # first invocation's full-graph build is incremental for
-          # every later target.
+          # every later target. Bare `timeout` resolves to the Windows
+          # TIMEOUT.exe (no command execution), so call Git's GNU
+          # timeout by full path.
+          $gnuTimeout = "C:\Program Files\Git\usr\bin\timeout.exe"
+          if (-not (Test-Path $gnuTimeout)) { $gnuTimeout = "timeout" }
           $targets = @("Platform","RegexCore","CodeMapCore","WorkspaceCore","ProviderQuota","AIContracts","AgentProviderContracts","Foundation","Instrumentation","Shared","Process","SettingsCore","DomainRuntime","Persistence","FileSystem","VCS","WorkspaceContext","SecureStorage","AgentRuntime","MCPServer","MCPCore","DaemonCore")
           foreach ($t in $targets) {
             Write-Host "=== RepoPrompt${t}Tests ==="
             $filter = "^RepoPrompt${t}Tests"
-            timeout 1800 swift test -j 1 --filter $filter
+            & $gnuTimeout 1800 swift test -j 1 --filter $filter
             $code = $LASTEXITCODE
             if ($code -eq 124) {
               Write-Host "RepoPrompt${t}Tests timed out after 1800s; retrying once"
-              timeout 1800 swift test -j 1 --filter $filter
+              & $gnuTimeout 1800 swift test -j 1 --filter $filter
               $code = $LASTEXITCODE
             }
             if ($code -ne 0) { exit $code }
