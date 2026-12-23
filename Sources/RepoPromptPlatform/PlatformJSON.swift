@@ -16,7 +16,15 @@ public enum PlatformJSON {
             }
             return number.boolValue
         #else
-            return value as? Bool
+            // Windows corelibs JSONSerialization boxes every scalar as
+            // NSNumber, and NSNumber casts to Bool by value (0 -> false),
+            // so `value as? Bool` cannot disambiguate. Booleans carry the
+            // C char objCType ("c"); JSON numbers are Int64/Double.
+            guard let number = value as? NSNumber else {
+                return value as? Bool
+            }
+            guard String(cString: number.objCType) == "c" else { return nil }
+            return number.boolValue
         #endif
     }
 
