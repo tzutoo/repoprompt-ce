@@ -66,20 +66,28 @@ jobs:
           # silently (orphaned swift-frontend, no output until the job
           # timeout) at both the default job count and -j 2 (run
           # 51160474868 stalled again at -j 2). Serial frontends trade a
-          # slower build for no stall. Building once up front matters:
-          # per-target `swift test` invocations rebuild the discovered-
-          # tests runner for the whole package, and at -j 1 the first
-          # invocation alone consumed a full 240m budget (run
-          # 51243019301 cancelled at 3099/3102 steps). Do NOT add
-          # --skip-build: run 51282558508 hung forever in SwiftPM's
-          # '[0/1] Planning build' phase on the first target.
-          swift build --build-tests -j 1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # slower build for no stall. Two hangs constrain this loop:
+          # `swift test --skip-build` after a warm build hung in
+          # SwiftPM's '[0/1] Planning build' phase (run 51282558508),
+          # and one plain per-target run hung inside the test bundle
+          # at startup (run 51373645693, orphaned .xctest). So: no
+          # warm build, no --skip-build, and a 30m per-target timeout
+          # (GNU timeout from Git for Windows, exit 124) with one
+          # retry to absorb intermittent bundle-startup hangs. The
+          # first invocation's full-graph build is incremental for
+          # every later target.
           $targets = @("Platform","RegexCore","CodeMapCore","WorkspaceCore","ProviderQuota","AIContracts","AgentProviderContracts","Foundation","Instrumentation","Shared","Process","SettingsCore","DomainRuntime","Persistence","FileSystem","VCS","WorkspaceContext","SecureStorage","AgentRuntime","MCPServer","MCPCore","DaemonCore")
           foreach ($t in $targets) {
             Write-Host "=== RepoPrompt${t}Tests ==="
-            swift test -j 1 --filter "^RepoPrompt${t}Tests"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $filter = "^RepoPrompt${t}Tests"
+            timeout 1800 swift test -j 1 --filter $filter
+            $code = $LASTEXITCODE
+            if ($code -eq 124) {
+              Write-Host "RepoPrompt${t}Tests timed out after 1800s; retrying once"
+              timeout 1800 swift test -j 1 --filter $filter
+              $code = $LASTEXITCODE
+            }
+            if ($code -ne 0) { exit $code }
           }
       - name: Build repoprompt-mcp.exe and run live daemon smoke
         shell: pwsh
