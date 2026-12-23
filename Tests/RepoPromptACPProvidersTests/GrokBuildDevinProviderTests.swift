@@ -794,8 +794,10 @@ extension GrokBuildDevinProviderTests {
             let countAfterCancel = collector.types.count
             try await Task.sleep(for: .milliseconds(200))
             XCTAssertEqual(collector.types.count, countAfterCancel)
-            let pid = try XCTUnwrap(pid_t(String(contentsOf: root.appendingPathComponent("pid"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
-            try await waitUntil { kill(pid, 0) != 0 }
+            #if !os(Windows)
+                let pid = try XCTUnwrap(pid_t(String(contentsOf: root.appendingPathComponent("pid"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+                try await waitUntil { kill(pid, 0) != 0 }
+            #endif
             let workDir = try XCTUnwrap(host.lastWorkDirectory)
             XCTAssertFalse(FileManager.default.fileExists(atPath: workDir))
         }
@@ -868,8 +870,10 @@ extension GrokBuildDevinProviderTests {
             XCTAssertEqual(error.localizedDescription, "Devin timed out after 1s.")
         }
         await provider.dispose()
-        let pid = try XCTUnwrap(pid_t(String(contentsOf: root.appendingPathComponent("pid"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
-        try await waitUntil { kill(pid, 0) != 0 }
+        #if !os(Windows)
+            let pid = try XCTUnwrap(pid_t(String(contentsOf: root.appendingPathComponent("pid"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+            try await waitUntil { kill(pid, 0) != 0 }
+        #endif
     }
 
     private func makeACPDevinProvider(
