@@ -70,13 +70,15 @@ jobs:
           # per-target `swift test` invocations rebuild the discovered-
           # tests runner for the whole package, and at -j 1 the first
           # invocation alone consumed a full 240m budget (run
-          # 51243019301 cancelled at 3099/3102 steps).
+          # 51243019301 cancelled at 3099/3102 steps). Do NOT add
+          # --skip-build: run 51282558508 hung forever in SwiftPM's
+          # '[0/1] Planning build' phase on the first target.
           swift build --build-tests -j 1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $targets = @("Platform","RegexCore","CodeMapCore","WorkspaceCore","ProviderQuota","AIContracts","AgentProviderContracts","Foundation","Instrumentation","Shared","Process","SettingsCore","DomainRuntime","Persistence","FileSystem","VCS","WorkspaceContext","SecureStorage","AgentRuntime","MCPServer","MCPCore","DaemonCore")
           foreach ($t in $targets) {
             Write-Host "=== RepoPrompt${t}Tests ==="
-            swift test --skip-build --filter "^RepoPrompt${t}Tests"
+            swift test -j 1 --filter "^RepoPrompt${t}Tests"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Build repoprompt-mcp.exe and run live daemon smoke
