@@ -60,14 +60,14 @@ jobs:
           # One invocation per target: swift test enumerates every matching
           # test identifier onto the bundle command line, and the combined
           # list exceeds the Windows command-line limit.
-          # -j 2 caps llbuild parallelism: two consecutive full-graph builds
-          # deadlocked silently at ~1900/2000 steps with the default job
-          # count (orphaned swift-frontend, no output until the 240m job
-          # timeout). Fewer concurrent frontends trade a slower build for
-          # no stall; if a stall still occurs it will be just as visible.
+          # -j 1 caps llbuild parallelism: full-graph builds deadlocked
+          # silently (orphaned swift-frontend, no output until the 240m job
+          # timeout) at both the default job count and -j 2 (run
+          # 51160474868 stalled again at -j 2). Serial frontends trade a
+          # slower build for no stall; progress stays visible per target.
           $targets = @("Platform","RegexCore","CodeMapCore","WorkspaceCore","ProviderQuota","AIContracts","AgentProviderContracts","Foundation","Instrumentation","Shared","Process","SettingsCore","DomainRuntime","Persistence","FileSystem","VCS","WorkspaceContext","SecureStorage","AgentRuntime","MCPServer","MCPCore","DaemonCore")
           foreach ($t in $targets) {
-            swift test -j 2 --filter "^RepoPrompt${t}Tests"
+            swift test -j 1 --filter "^RepoPrompt${t}Tests"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Build repoprompt-mcp.exe and run live daemon smoke
