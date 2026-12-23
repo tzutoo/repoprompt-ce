@@ -26,9 +26,10 @@ jobs:
     # Advisory until external forks (repoprompt-remote, swift-sdk, SwiftOpenAI, SwiftAnthropic)
     # publish Linux/Windows tags in Package.resolved; flip to false to promote to required gate.
     continue-on-error: true
-    # Cap worst-case burn: a slow-failing full-graph build on the 4-core
-    # runner approaches two hours before llbuild gives up.
-    timeout-minutes: 240
+    # Cap worst-case burn: the serial (-j 1) full-graph test build alone
+    # took ~237m on a slow runner in run 51243019301 (cancelled at 3099/
+    # 3102 steps). 360 is the GitHub-hosted maximum.
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
       - name: Stub macOS-only Iroh binary artifact
@@ -57,17 +58,25 @@ jobs:
       - name: Build and test cross-platform non-UI targets
         shell: pwsh
         run: |
-          # One invocation per target: swift test enumerates every matching
-          # test identifier onto the bundle command line, and the combined
-          # list exceeds the Windows command-line limit.
+          # Build the whole test graph once, then run one invocation per
+          # target: swift test enumerates every matching test identifier
+          # onto the bundle command line, and the combined list exceeds
+          # the Windows command-line limit.
           # -j 1 caps llbuild parallelism: full-graph builds deadlocked
-          # silently (orphaned swift-frontend, no output until the 240m job
+          # silently (orphaned swift-frontend, no output until the job
           # timeout) at both the default job count and -j 2 (run
           # 51160474868 stalled again at -j 2). Serial frontends trade a
-          # slower build for no stall; progress stays visible per target.
+          # slower build for no stall. Building once up front matters:
+          # per-target `swift test` invocations rebuild the discovered-
+          # tests runner for the whole package, and at -j 1 the first
+          # invocation alone consumed a full 240m budget (run
+          # 51243019301 cancelled at 3099/3102 steps).
+          swift build --build-tests -j 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $targets = @("Platform","RegexCore","CodeMapCore","WorkspaceCore","ProviderQuota","AIContracts","AgentProviderContracts","Foundation","Instrumentation","Shared","Process","SettingsCore","DomainRuntime","Persistence","FileSystem","VCS","WorkspaceContext","SecureStorage","AgentRuntime","MCPServer","MCPCore","DaemonCore")
           foreach ($t in $targets) {
-            swift test -j 1 --filter "^RepoPrompt${t}Tests"
+            Write-Host "=== RepoPrompt${t}Tests ==="
+            swift test --skip-build --filter "^RepoPrompt${t}Tests"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Build repoprompt-mcp.exe and run live daemon smoke
