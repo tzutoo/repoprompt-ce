@@ -3089,20 +3089,25 @@ package enum DomainPersistenceLock {
     /// Creates `directory` and any missing ancestors. Iterative because
     /// corelibs Foundation's createDirectory(withIntermediateDirectories:)
     /// may return without creating the intermediates on Windows
-    /// (observed as temp_open_failed_2 from atomicWrite, run 51509193956).
-    private static func ensureDirectoryExists(_ directory: URL) throws {
+    /// (observed as temp_open_failed_2 from atomicWrite, runs
+    /// 51509193956/51521846195). Ancestors are derived from the path
+    /// string: URL component math (deletingLastPathComponent) does not
+    /// reliably ascend backslash paths under corelibs.
+    static func ensureDirectoryExists(_ directory: URL) throws {
         let fileManager = FileManager.default
-        if fileManager.fileExists(atPath: directory.path) { return }
-        var chain: [URL] = []
-        var cursor: URL? = directory
-        while let url = cursor, !fileManager.fileExists(atPath: url.path) {
-            chain.append(url)
-            let parent = url.deletingLastPathComponent()
-            if parent == url { break }
-            cursor = parent
+        var current = directory.path
+        if fileManager.fileExists(atPath: current) { return }
+        var chain: [String] = []
+        while !fileManager.fileExists(atPath: current) {
+            if current.range(of: "^[A-Za-z]:$", options: .regularExpression) != nil { break }
+            chain.append(current)
+            guard let cut = current.lastIndex(where: { $0 == "/" || $0 == "\\" }) else { break }
+            let parent = String(current[..<cut])
+            if parent.isEmpty { break }
+            current = parent
         }
-        for url in chain.reversed() {
-            try fileManager.createDirectory(at: url, withIntermediateDirectories: false)
+        for path in chain.reversed() {
+            try fileManager.createDirectory(atPath: path, withIntermediateDirectories: false)
         }
     }
 
