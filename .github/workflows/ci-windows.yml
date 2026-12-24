@@ -80,34 +80,62 @@ jobs:
           # leaving an orphaned test bundle that poisons the retry
           # (run 51499430174: first attempt and both halves hung).
           # Start-Process + taskkill /T reaps driver and bundle alike.
-          function Invoke-TargetTests($filter) {
+          function Invoke-TargetTestsOnce($filter) {
             $p = Start-Process -FilePath "swift" -ArgumentList @("test", "-j", "1", "--filter", $filter) -NoNewWindow -PassThru
             if (-not $p.WaitForExit(1800000)) {
               taskkill /PID $p.Id /T /F 2>$null | Out-Null
               return 124
             }
+            $p.Refresh()
             return $p.ExitCode
+          }
+          function Invoke-TargetTests($filter) {
+            $code = Invoke-TargetTestsOnce $filter
+            if ($code -eq 124) {
+              Write-Host "Filter $filter timed out after 1800s; retrying once"
+              $code = Invoke-TargetTestsOnce $filter
+            }
+            return $code
+          }
+          # Large targets enumerate every matching test identifier onto
+          # the bundle command line and exceed the Windows 32K limit
+          # (Win32 error 206, surfaced as NSCocoa 258) before any test
+          # runs. Two suite-alphabetical halves are not enough: suite
+          # initials are skewed (run 51567468855: the DomainRuntime A-M
+          # half alone held ~617 of 749 tests and still failed with 206).
+          # Split a failing chunk recursively by suite-initial ranges;
+          # a single initial that still fails splits once by second
+          # character. Depth is capped at the second character so a
+          # single oversized suite fails visibly instead of recursing
+          # into test-name matching (which could match nothing).
+          # Failed 206 attempts abort in seconds, so probing costs little,
+          # and a real test failure reappears inside its smallest chunk.
+          function Invoke-FilterChunk($base, $chars, $depth = 0) {
+            if ($chars.Length -eq 1) {
+              $pattern = "${base}${chars}"
+            } else {
+              $pattern = "${base}[$chars]"
+            }
+            $code = Invoke-TargetTests $pattern
+            if ($code -eq 0) { return 0 }
+            Write-Host "Filter $pattern failed (exit $code); splitting chunk"
+            if ($chars.Length -gt 1) {
+              $mid = [int][Math]::Floor($chars.Length / 2)
+              $code1 = Invoke-FilterChunk $base $chars.Substring(0, $mid) $depth
+              $code2 = Invoke-FilterChunk $base $chars.Substring($mid) $depth
+              if ($code1 -eq 0 -and $code2 -eq 0) { return 0 } else { return 1 }
+            }
+            if ($depth -ge 1) { return 1 }
+            $next = Invoke-FilterChunk "${base}${chars}" "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" ($depth + 1)
+            return $next
           }
           $targets = @("Platform","RegexCore","CodeMapCore","WorkspaceCore","ProviderQuota","AIContracts","AgentProviderContracts","Foundation","Instrumentation","Shared","Process","SettingsCore","DomainRuntime","Persistence","FileSystem","VCS","WorkspaceContext","SecureStorage","AgentRuntime","MCPServer","MCPCore","DaemonCore")
           foreach ($t in $targets) {
             Write-Host "=== RepoPrompt${t}Tests ==="
-            $filter = "^RepoPrompt${t}Tests"
-            $code = Invoke-TargetTests $filter
-            if ($code -eq 124) {
-              Write-Host "RepoPrompt${t}Tests timed out after 1800s; retrying once"
-              $code = Invoke-TargetTests $filter
-            }
-            if ($code -ne 0) {
-              # Large targets (e.g. Persistence) enumerate every test
-              # identifier onto the bundle command line and can exceed
-              # the Windows 32K limit (Win32 error 206). Retry as two
-              # suite-alphabetical halves.
-              Write-Host "RepoPrompt${t}Tests failed; retrying as two halves"
-              $code1 = Invoke-TargetTests "^RepoPrompt${t}Tests\.[A-M]"
-              $code2 = Invoke-TargetTests "^RepoPrompt${t}Tests\.[N-Z]"
-              if ($code1 -eq 0 -and $code2 -eq 0) { $code = 0 } else { $code = 1 }
-            }
-            if ($code -ne 0) { exit $code }
+            $code = Invoke-FilterChunk "^RepoPrompt${t}Tests\." "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+            # Suite types are letter-initial, so the chunked ranges above
+            # cover every suite in these targets.
+            if ($code -ne 0) { exit 1 }
           }
       - name: Build repoprompt-mcp.exe and run live daemon smoke
         shell: pwsh
