@@ -49,11 +49,14 @@ package enum MCPDomainHeadlessFileReader {
     ) async throws -> String {
         try Task.checkCancellation()
         let path = try physicalPath(url)
+        Self.debugMark("physicalPath ok")
         let deadline = admissionDeadline ?? MCPDomainHeadlessReadSlots.deadline()
         do {
             let lease = try await workers.acquire(.appWide, admissionDeadline: deadline)
+            Self.debugMark("workers acquire ok")
             defer { lease.release() }
             let hostLease = try await HostResourceBudget.shared.acquire(.io, deadline: deadline)
+            Self.debugMark("budget acquire ok")
             defer { hostLease.release() }
             let cancellation = Cancellation()
             return try await withTaskCancellationHandler {
@@ -66,6 +69,7 @@ package enum MCPDomainHeadlessFileReader {
                                 checkCancellation: cancellation.check, didWait: didWaitForSlot,
                                 warning: onAdmissionWarning
                             )
+                            Self.debugMark("slots acquire ok")
                             defer { if let slot { _ = rpce_close_fd(slot) } }
                             for attempt in 0 ... 1 {
                                 do {
@@ -91,6 +95,15 @@ package enum MCPDomainHeadlessFileReader {
         }
     }
 
+    // Temporary Windows stage marks for the bundle-crash investigation
+    // (run 51594677186): the test bundle dies silently inside this read
+    // path on Windows; marks show the last completed stage in CI logs.
+    private static func debugMark(_ stage: String) {
+        #if os(Windows)
+            FileHandle.standardError.write(Data("[headless-read] \(stage)\n".utf8))
+        #endif
+    }
+
     private final class Cancellation: @unchecked Sendable {
         private let lock = NSLock()
         private var cancelled = false
@@ -110,6 +123,7 @@ package enum MCPDomainHeadlessFileReader {
     ) throws -> String {
         precondition(chunkSize > 0)
         let fd = try openWithoutSymlinks(path)
+        Self.debugMark("openWithoutSymlinks ok")
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
         var before = rpce_stat_t()
@@ -124,6 +138,7 @@ package enum MCPDomainHeadlessFileReader {
         while !finished {
             try cancellation.check()
             let chunk = try handle.read(upToCount: min(chunkSize, maximumBytes - bytesRead + 1)) ?? Data()
+            Self.debugMark("handle read ok")
             bytesRead += chunk.count
             guard bytesRead <= maximumBytes else { throw ReadError.tooLarge }
             didReadChunk(bytesRead)
