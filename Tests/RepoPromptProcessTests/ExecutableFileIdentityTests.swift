@@ -8,37 +8,39 @@ import Foundation
 import XCTest
 
 final class ExecutableFileIdentityTests: XCTestCase {
-    func testPermitsHomebrewAdminGroupWritableDirectoryForCanonicalInstallAncestors() {
-        let effectiveUID: uid_t = 501
-        let cases: [(canonicalPath: String, directoryPath: String, ownerUID: uid_t)] = [
-            ("/opt/homebrew/Cellar/opencode/1.0/bin/opencode", "/opt/homebrew", 0),
-            ("/opt/homebrew/Cellar/opencode/1.0/bin/opencode", "/opt/homebrew/Cellar", effectiveUID),
-            ("/opt/homebrew/Cellar/opencode/1.0/bin/opencode", "/opt/homebrew/Cellar/opencode/1.0/bin", 0),
-            ("/usr/local/Cellar/opencode/1.0/bin/opencode", "/usr/local", 0),
-            ("/usr/local/Cellar/opencode/1.0/bin/opencode", "/usr/local/Cellar", effectiveUID),
-            ("/usr/local/Cellar/opencode/1.0/bin/opencode", "/usr/local/Cellar/opencode/1.0/bin", 0),
-            ("/opt/homebrew/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/opt/homebrew", 0),
-            ("/opt/homebrew/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/opt/homebrew/Caskroom", effectiveUID),
-            ("/opt/homebrew/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/opt/homebrew/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers", 0),
-            ("/usr/local/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/usr/local", 0),
-            ("/usr/local/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/usr/local/Caskroom", effectiveUID),
-            ("/usr/local/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/usr/local/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers", 0)
-        ]
+    #if !os(Windows) // POSIX shell/permission fixture; no /bin/sh on Windows
+        func testPermitsHomebrewAdminGroupWritableDirectoryForCanonicalInstallAncestors() {
+            let effectiveUID: uid_t = 501
+            let cases: [(canonicalPath: String, directoryPath: String, ownerUID: uid_t)] = [
+                ("/opt/homebrew/Cellar/opencode/1.0/bin/opencode", "/opt/homebrew", 0),
+                ("/opt/homebrew/Cellar/opencode/1.0/bin/opencode", "/opt/homebrew/Cellar", effectiveUID),
+                ("/opt/homebrew/Cellar/opencode/1.0/bin/opencode", "/opt/homebrew/Cellar/opencode/1.0/bin", 0),
+                ("/usr/local/Cellar/opencode/1.0/bin/opencode", "/usr/local", 0),
+                ("/usr/local/Cellar/opencode/1.0/bin/opencode", "/usr/local/Cellar", effectiveUID),
+                ("/usr/local/Cellar/opencode/1.0/bin/opencode", "/usr/local/Cellar/opencode/1.0/bin", 0),
+                ("/opt/homebrew/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/opt/homebrew", 0),
+                ("/opt/homebrew/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/opt/homebrew/Caskroom", effectiveUID),
+                ("/opt/homebrew/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/opt/homebrew/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers", 0),
+                ("/usr/local/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/usr/local", 0),
+                ("/usr/local/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/usr/local/Caskroom", effectiveUID),
+                ("/usr/local/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/usr/local/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers", 0)
+            ]
 
-        for testCase in cases {
-            XCTAssertTrue(
-                ExecutableFileIdentity.permitsAdminGroupWritableDirectory(
-                    canonicalPath: testCase.canonicalPath,
-                    directoryPath: testCase.directoryPath,
-                    mode: 0o775,
-                    ownerUID: testCase.ownerUID,
-                    groupGID: 80,
-                    effectiveUID: effectiveUID
-                ),
-                "Expected Homebrew directory to be permitted: \(testCase.directoryPath)"
-            )
+            for testCase in cases {
+                XCTAssertTrue(
+                    ExecutableFileIdentity.permitsAdminGroupWritableDirectory(
+                        canonicalPath: testCase.canonicalPath,
+                        directoryPath: testCase.directoryPath,
+                        mode: 0o775,
+                        ownerUID: testCase.ownerUID,
+                        groupGID: 80,
+                        effectiveUID: effectiveUID
+                    ),
+                    "Expected Homebrew directory to be permitted: \(testCase.directoryPath)"
+                )
+            }
         }
-    }
+    #endif
 
     func testPermitsHomebrewAdminGroupWritableDirectoryRejectsTrustBoundaryViolations() {
         let canonicalPath = "/opt/homebrew/Cellar/opencode/1.0/bin/opencode"
@@ -78,18 +80,20 @@ final class ExecutableFileIdentityTests: XCTestCase {
         }
     }
 
-    func testPermitsRootOwnedAdminGroupWritableApplicationsAncestor() {
-        XCTAssertTrue(
-            ExecutableFileIdentity.permitsAdminGroupWritableDirectory(
-                canonicalPath: "/Applications/Antigravity.app/Contents/Resources/app/bin/antigravity",
-                directoryPath: "/Applications",
-                mode: 0o775,
-                ownerUID: 0,
-                groupGID: 80,
-                effectiveUID: 501
+    #if !os(Windows) // POSIX shell/permission fixture; no /bin/sh on Windows
+        func testPermitsRootOwnedAdminGroupWritableApplicationsAncestor() {
+            XCTAssertTrue(
+                ExecutableFileIdentity.permitsAdminGroupWritableDirectory(
+                    canonicalPath: "/Applications/Antigravity.app/Contents/Resources/app/bin/antigravity",
+                    directoryPath: "/Applications",
+                    mode: 0o775,
+                    ownerUID: 0,
+                    groupGID: 80,
+                    effectiveUID: 501
+                )
             )
-        )
-    }
+        }
+    #endif
 
     func testApplicationsExceptionRejectsTrustBoundaryViolations() {
         let canonicalPath = "/Applications/Antigravity.app/Contents/MacOS/Antigravity"

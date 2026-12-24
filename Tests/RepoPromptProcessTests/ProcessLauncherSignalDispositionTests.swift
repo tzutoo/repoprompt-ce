@@ -305,69 +305,71 @@ final class ProcessLauncherSignalDispositionTests: XCTestCase {
 
 /// Exercises the real launch boundary with a harmless shell fixture, never a provider CLI.
 final class ProviderProcessLaunchPolicyTests: XCTestCase {
-    func testNonXCTestProcessIgnoresUserArgumentsAndInheritedTestEnvironment() throws {
-        let root = try makeTestDirectory()
-        let source = root.appendingPathComponent("main.swift")
-        let executable = root.appendingPathComponent("ProviderLaunchPolicyProbe")
-        let repository = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let policy = repository.appendingPathComponent("Sources/RepoPromptShared/ProviderProcessLaunchPolicy.swift")
-        try """
-        import Foundation
-        guard NSClassFromString("XCTestCase") == nil else {
-            print("unexpected-XCTest-host")
-            exit(3)
-        }
-        print("non-XCTest-host")
-        do {
-            try ProviderProcessLaunchPolicy.check()
-            print("provider-launch-allowed")
-        } catch {
-            print("provider-launch-refused")
-            exit(2)
-        }
-        """.write(to: source, atomically: true, encoding: .utf8)
+    #if !os(Windows) // POSIX shell/permission fixture; no /bin/sh on Windows
+        func testNonXCTestProcessIgnoresUserArgumentsAndInheritedTestEnvironment() throws {
+            let root = try makeTestDirectory()
+            let source = root.appendingPathComponent("main.swift")
+            let executable = root.appendingPathComponent("ProviderLaunchPolicyProbe")
+            let repository = URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            let policy = repository.appendingPathComponent("Sources/RepoPromptShared/ProviderProcessLaunchPolicy.swift")
+            try """
+            import Foundation
+            guard NSClassFromString("XCTestCase") == nil else {
+                print("unexpected-XCTest-host")
+                exit(3)
+            }
+            print("non-XCTest-host")
+            do {
+                try ProviderProcessLaunchPolicy.check()
+                print("provider-launch-allowed")
+            } catch {
+                print("provider-launch-refused")
+                exit(2)
+            }
+            """.write(to: source, atomically: true, encoding: .utf8)
 
-        // Compile the real policy, not a copied classifier, into a non-XCTest tool fixture.
-        // This runs inside the coordinated test job and never starts a provider CLI.
-        #if canImport(Darwin)
-            let swiftCompiler = URL(fileURLWithPath: "/usr/bin/xcrun")
-            var swiftCompilerArguments = ["swiftc"]
-        #else
-            let swiftCompiler = URL(fileURLWithPath: "/usr/bin/swiftc")
-            var swiftCompilerArguments: [String] = []
-        #endif
-        swiftCompilerArguments += ["-package-name", "RepoPrompt", policy.path, source.path, "-o", executable.path]
-        let compiled = try runProbe(
-            executable: swiftCompiler,
-            arguments: swiftCompilerArguments,
-            environment: ProcessInfo.processInfo.environment,
-            root: root
-        )
-        XCTAssertEqual(compiled.status, 0, compiled.output)
-        guard compiled.status == 0 else { return }
-
-        let cases: [(name: String, arguments: [String], environment: [String: String])] = [
-            ("user paths and text", ["--cwd", "/proj/Foo.xctest", "text .xctest/Contents/MacOS/example"], [:]),
-            ("inherited configuration", [], ["XCTestConfigurationFilePath": "/tmp/example.xctestconfiguration"]),
-            ("inherited session", [], ["XCTestSessionIdentifier": UUID().uuidString]),
-            ("combined production inputs", ["/proj/Foo.xctest", "text .xctest/example"], [
-                "XCTestConfigurationFilePath": "/tmp/example.xctestconfiguration",
-                "XCTestSessionIdentifier": UUID().uuidString,
-                "XCTestBundlePath": "/tmp/example.xctest"
-            ])
-        ]
-        for fixture in cases {
-            // Do not inherit DYLD injection or the test runner's other environment.
-            var environment = ["PATH": "/usr/bin:/bin", "HOME": root.path]
-            environment.merge(fixture.environment) { _, value in value }
-            let result = try runProbe(
-                executable: executable, arguments: fixture.arguments, environment: environment, root: root
+            // Compile the real policy, not a copied classifier, into a non-XCTest tool fixture.
+            // This runs inside the coordinated test job and never starts a provider CLI.
+            #if canImport(Darwin)
+                let swiftCompiler = URL(fileURLWithPath: "/usr/bin/xcrun")
+                var swiftCompilerArguments = ["swiftc"]
+            #else
+                let swiftCompiler = URL(fileURLWithPath: "/usr/bin/swiftc")
+                var swiftCompilerArguments: [String] = []
+            #endif
+            swiftCompilerArguments += ["-package-name", "RepoPrompt", policy.path, source.path, "-o", executable.path]
+            let compiled = try runProbe(
+                executable: swiftCompiler,
+                arguments: swiftCompilerArguments,
+                environment: ProcessInfo.processInfo.environment,
+                root: root
             )
-            XCTAssertEqual(result.status, 0, "\(fixture.name): \(result.output)")
-            XCTAssertEqual(result.output, "non-XCTest-host\nprovider-launch-allowed\n", fixture.name)
+            XCTAssertEqual(compiled.status, 0, compiled.output)
+            guard compiled.status == 0 else { return }
+
+            let cases: [(name: String, arguments: [String], environment: [String: String])] = [
+                ("user paths and text", ["--cwd", "/proj/Foo.xctest", "text .xctest/Contents/MacOS/example"], [:]),
+                ("inherited configuration", [], ["XCTestConfigurationFilePath": "/tmp/example.xctestconfiguration"]),
+                ("inherited session", [], ["XCTestSessionIdentifier": UUID().uuidString]),
+                ("combined production inputs", ["/proj/Foo.xctest", "text .xctest/example"], [
+                    "XCTestConfigurationFilePath": "/tmp/example.xctestconfiguration",
+                    "XCTestSessionIdentifier": UUID().uuidString,
+                    "XCTestBundlePath": "/tmp/example.xctest"
+                ])
+            ]
+            for fixture in cases {
+                // Do not inherit DYLD injection or the test runner's other environment.
+                var environment = ["PATH": "/usr/bin:/bin", "HOME": root.path]
+                environment.merge(fixture.environment) { _, value in value }
+                let result = try runProbe(
+                    executable: executable, arguments: fixture.arguments, environment: environment, root: root
+                )
+                XCTAssertEqual(result.status, 0, "\(fixture.name): \(result.output)")
+                XCTAssertEqual(result.output, "non-XCTest-host\nprovider-launch-allowed\n", fixture.name)
+            }
         }
-    }
+    #endif
 
     private func runProbe(
         executable: URL, arguments: [String], environment: [String: String], root: URL
@@ -434,15 +436,17 @@ final class ProviderProcessLaunchPolicyTests: XCTestCase {
         }
     }
 
-    func testFixtureProcessOptInDoesNotEscapeItsTaskScope() async throws {
-        let runner = CLIProcessRunner(config: .init(command: "/bin/sh", shellLookupMode: .disabled))
-        let result = try await ProviderProcessLaunchPolicy.$allowsLaunchForTesting.withValue(true) {
-            try await runner.run(args: ["-c", "printf fixture-ok"], stdin: nil, outputMode: .none, timeout: 2)
+    #if !os(Windows) // POSIX shell/permission fixture; no /bin/sh on Windows
+        func testFixtureProcessOptInDoesNotEscapeItsTaskScope() async throws {
+            let runner = CLIProcessRunner(config: .init(command: "/bin/sh", shellLookupMode: .disabled))
+            let result = try await ProviderProcessLaunchPolicy.$allowsLaunchForTesting.withValue(true) {
+                try await runner.run(args: ["-c", "printf fixture-ok"], stdin: nil, outputMode: .none, timeout: 2)
+            }
+            XCTAssertEqual(result.status, 0)
+            XCTAssertEqual(String(data: result.stdout, encoding: .utf8), "fixture-ok")
+            XCTAssertThrowsError(try ProviderProcessLaunchPolicy.check()) { error in
+                XCTAssertTrue(error is ProviderProcessLaunchPolicy.Refusal)
+            }
         }
-        XCTAssertEqual(result.status, 0)
-        XCTAssertEqual(String(data: result.stdout, encoding: .utf8), "fixture-ok")
-        XCTAssertThrowsError(try ProviderProcessLaunchPolicy.check()) { error in
-            XCTAssertTrue(error is ProviderProcessLaunchPolicy.Refusal)
-        }
-    }
+    #endif
 }
