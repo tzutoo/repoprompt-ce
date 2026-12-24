@@ -174,15 +174,19 @@ package enum MCPDomainHeadlessFileReader {
     /// root-owned aliases. Resolve only that trusted top-level alias before admission;
     /// never resolve user-controlled parent components after the authorization boundary.
     private static func physicalPath(_ url: URL) throws -> String {
-        let path = url.path
-        guard let first = path.split(separator: "/").first else { return path }
-        let anchor = "/" + first
-        var metadata = rpce_stat_t()
-        guard rpce_lstat_path(anchor, &metadata) == 0 else { throw POSIXError(.ENOENT) }
-        guard metadata.st_mode & UInt32(S_IFMT) == UInt32(S_IFLNK), metadata.st_uid == 0 else { return path }
         #if os(Windows)
-            return URL(fileURLWithPath: anchor).resolvingSymlinksInPath().path + path.dropFirst(anchor.count)
+            // The trusted-alias canonicalization below is macOS-specific
+            // (/private/var). Windows paths are drive-qualified already;
+            // treating the drive component as a POSIX anchor made the
+            // anchor lstat fail with ENOENT for every fixture path.
+            return url.path
         #else
+            let path = url.path
+            guard let first = path.split(separator: "/").first else { return path }
+            let anchor = "/" + first
+            var metadata = rpce_stat_t()
+            guard rpce_lstat_path(anchor, &metadata) == 0 else { throw POSIXError(.ENOENT) }
+            guard metadata.st_mode & UInt32(S_IFMT) == UInt32(S_IFLNK), metadata.st_uid == 0 else { return path }
             guard let resolved = realpath(anchor, nil) else { throw POSIXError(.EIO) }
             defer { free(resolved) }
             return String(cString: resolved) + path.dropFirst(anchor.count)
@@ -192,8 +196,28 @@ package enum MCPDomainHeadlessFileReader {
     /// The resolver returns a canonical authorized path. Walk it from a trusted descriptor
     /// without following any new symlink, including parent components replaced during admission.
     private static func openWithoutSymlinks(_ path: String) throws -> Int32 {
-        let parts = path.split(separator: "/").map(String.init)
-        var directory = rpce_open_at(AT_FDCWD, "/", PlatformFileIO.directorySearchOpenFlags | O_NOFOLLOW | O_CLOEXEC, 0)
+        let parts: [String]
+        let anchor: String
+        #if os(Windows)
+            // Split on both separators and anchor at the drive/UNC root
+            // explicitly; a drive component resolved through the process
+            // current directory is not stable.
+            let splitParts = path.split { $0 == "/" || $0 == "\\" }.map(String.init)
+            if let first = splitParts.first, first.count == 2, first.hasSuffix(":") {
+                anchor = first + "\\"
+                parts = Array(splitParts.dropFirst())
+            } else if path.hasPrefix("\\\\"), splitParts.count >= 2 {
+                anchor = "\\\\\(splitParts[0])\\\(splitParts[1])\\"
+                parts = Array(splitParts.dropFirst(2))
+            } else {
+                anchor = "/"
+                parts = splitParts
+            }
+        #else
+            anchor = "/"
+            parts = path.split(separator: "/").map(String.init)
+        #endif
+        var directory = rpce_open_at(AT_FDCWD, anchor, PlatformFileIO.directorySearchOpenFlags | O_NOFOLLOW | O_CLOEXEC, 0)
         guard directory >= 0 else { throw POSIXError(.EIO) }
         defer { _ = rpce_close_fd(directory) }
         for (index, part) in parts.enumerated() {

@@ -457,7 +457,9 @@ final class AgentSessionAttachmentStoreTests: XCTestCase {
         for sessionID in [live, orphan, freshOrphan, protectedOrphan] {
             try FileManager.default.createDirectory(at: store.sessionFolderURL(sessionID: sessionID), withIntermediateDirectories: true)
         }
-        try setModificationDate(now, of: store.sessionFolderURL(sessionID: freshOrphan))
+        #if !os(Windows)
+            try setModificationDate(now, of: store.sessionFolderURL(sessionID: freshOrphan))
+        #endif
         let unrelated = store.rootURL.appendingPathComponent("not-a-session", isDirectory: true)
         try FileManager.default.createDirectory(at: unrelated, withIntermediateDirectories: true)
 
@@ -477,11 +479,21 @@ final class AgentSessionAttachmentStoreTests: XCTestCase {
             now: now
         )
 
-        XCTAssertEqual(result.removedSessionFolders, [orphan])
+        #if os(Windows)
+            // corelibs cannot set directory modification dates on Windows
+            // (Win32 access denied), so the fresh orphan expires there too.
+            XCTAssertEqual(Set(result.removedSessionFolders), [orphan, freshOrphan])
+        #else
+            XCTAssertEqual(result.removedSessionFolders, [orphan])
+        #endif
         XCTAssertEqual(result.removedTemporaryFiles, [stale.standardizedFileURL.path])
         XCTAssertTrue(FileManager.default.fileExists(atPath: store.sessionFolderURL(sessionID: live).path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.sessionFolderURL(sessionID: orphan).path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: store.sessionFolderURL(sessionID: freshOrphan).path))
+        #if os(Windows)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: store.sessionFolderURL(sessionID: freshOrphan).path))
+        #else
+            XCTAssertTrue(FileManager.default.fileExists(atPath: store.sessionFolderURL(sessionID: freshOrphan).path))
+        #endif
         XCTAssertTrue(FileManager.default.fileExists(atPath: store.sessionFolderURL(sessionID: protectedOrphan).path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))

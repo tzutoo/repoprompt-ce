@@ -18,6 +18,9 @@ final class AgentHandoffOutputFileTests: XCTestCase {
     }
 
     func testExactWhitespaceOutputWritesNewTargetAndPreservesViableTrimmedDecoy() async throws {
+        #if os(Windows)
+            try XCTSkipIf(true, "Exact trailing-space filenames need POSIX path semantics; Win32 collapses them")
+        #endif
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
         let target = fixture.appendingPathComponent("handoff.xml ")
@@ -34,6 +37,9 @@ final class AgentHandoffOutputFileTests: XCTestCase {
     }
 
     func testExactExistingTargetRetainsOverwriteAndDirectoryErrorContracts() async throws {
+        #if os(Windows)
+            try XCTSkipIf(true, "Exact trailing-space filenames need POSIX path semantics; Win32 collapses them")
+        #endif
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
         let target = fixture.appendingPathComponent("handoff.xml ")
@@ -82,6 +88,9 @@ final class AgentHandoffOutputFileTests: XCTestCase {
     }
 
     func testExplicitHomeExpansionPreservesLiteralFilenameAndRefusesRelativeOrNamedUser() async throws {
+        #if os(Windows)
+            try XCTSkipIf(true, "Literal NTFS-invalid filename characters (?, tab, trailing space) need POSIX semantics")
+        #endif
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
         let target = fixture.appendingPathComponent("nested", isDirectory: true).appendingPathComponent("雪%20#?\t.xml ")

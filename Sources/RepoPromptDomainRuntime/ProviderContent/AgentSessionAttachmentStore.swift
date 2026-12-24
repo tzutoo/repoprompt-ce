@@ -1,5 +1,6 @@
 import Foundation
 import RepoPromptC
+import RepoPromptPlatform
 #if canImport(Darwin)
     import Darwin
 #elseif canImport(Glibc)
@@ -422,7 +423,7 @@ package struct AgentSessionAttachmentStore {
         for file: AgentFileAttachment,
         temporaryRoot: URL = AgentAttachmentStore.managedStorageRootURL(for: FileManager.default.temporaryDirectory)
     ) -> String? {
-        guard case let .localFile(path) = file.source, path.hasPrefix("/") else { return nil }
+        guard case let .localFile(path) = file.source, PlatformPath.isAbsoluteNativePath(path) else { return nil }
         let url = URL(fileURLWithPath: path)
         let name = url.lastPathComponent
         guard !name.isEmpty, !name.hasPrefix("."), url.deletingLastPathComponent().path == temporaryRoot.path,
