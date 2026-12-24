@@ -3111,10 +3111,26 @@ package enum DomainPersistenceLock {
         }
     }
 
+    /// Splits a destination into its directory and a temp sibling name.
+    /// String-based on both separators: corelibs URL component math
+    /// (lastPathComponent/deletingLastPathComponent) does not reliably
+    /// split backslash paths on Windows, which produced temp paths
+    /// under a phantom subdirectory (temp_open_failed_2, run 51529519269).
+    static func temporarySibling(of destination: URL) -> (directory: URL, temporary: URL) {
+        let path = destination.path
+        guard let cut = path.lastIndex(where: { $0 == "/" || $0 == "\\" }) else {
+            let directory = destination.deletingLastPathComponent()
+            return (directory, directory.appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).tmp"))
+        }
+        let directoryPath = String(path[..<cut])
+        let fileName = String(path[path.index(after: cut)...])
+        let directory = URL(fileURLWithPath: directoryPath)
+        return (directory, directory.appendingPathComponent(".\(fileName).\(UUID().uuidString).tmp"))
+    }
+
     static func atomicWrite(_ data: Data, to destination: URL) throws {
-        let directory = destination.deletingLastPathComponent()
+        let (directory, temporary) = temporarySibling(of: destination)
         try ensureDirectoryExists(directory)
-        let temporary = directory.appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).tmp")
         let descriptor = rpce_open_at(AT_FDCWD, temporary.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, UInt32(S_IRUSR | S_IWUSR))
         guard descriptor >= 0 else {
             throw DomainPersistenceError.writeFailed("temp_open_failed_\(errno)")

@@ -288,7 +288,7 @@ package enum DomainRecoveryBackup {
 
     private static func publishDurably(_ data: Data, to destination: URL, in directory: URL) throws {
         try DomainPersistenceLock.ensureDirectoryExists(directory)
-        let temporary = directory.appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).tmp")
+        let temporary = DomainPersistenceLock.temporarySibling(of: destination).temporary
         let descriptor = rpce_open_at(AT_FDCWD, temporary.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, UInt32(S_IRUSR | S_IWUSR))
         guard descriptor >= 0 else {
             throw DomainRecoveryBackupError.writeFailed("temp_open_failed_\(errno)")
