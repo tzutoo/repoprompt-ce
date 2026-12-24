@@ -3086,9 +3086,29 @@ package enum DomainPersistenceLock {
         return try body()
     }
 
+    /// Creates `directory` and any missing ancestors. Iterative because
+    /// corelibs Foundation's createDirectory(withIntermediateDirectories:)
+    /// may return without creating the intermediates on Windows
+    /// (observed as temp_open_failed_2 from atomicWrite, run 51509193956).
+    private static func ensureDirectoryExists(_ directory: URL) throws {
+        let fileManager = FileManager.default
+        if fileManager.fileExists(atPath: directory.path) { return }
+        var chain: [URL] = []
+        var cursor: URL? = directory
+        while let url = cursor, !fileManager.fileExists(atPath: url.path) {
+            chain.append(url)
+            let parent = url.deletingLastPathComponent()
+            if parent == url { break }
+            cursor = parent
+        }
+        for url in chain.reversed() {
+            try fileManager.createDirectory(at: url, withIntermediateDirectories: false)
+        }
+    }
+
     static func atomicWrite(_ data: Data, to destination: URL) throws {
         let directory = destination.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try ensureDirectoryExists(directory)
         let temporary = directory.appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).tmp")
         let descriptor = rpce_open_at(AT_FDCWD, temporary.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, UInt32(S_IRUSR | S_IWUSR))
         guard descriptor >= 0 else {
