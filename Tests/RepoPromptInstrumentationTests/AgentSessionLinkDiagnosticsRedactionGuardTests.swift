@@ -162,7 +162,11 @@ final class AgentSessionLinkDiagnosticsRedactionGuardTests: XCTestCase {
     /// the scan. Trailing comments are deliberately left in place: keeping the scan conservative is
     /// preferable to mis-parsing a `//` inside a string literal.
     private static func strippingComments(_ source: String) -> String {
+        // Normalize CRLF first: splitting on .newlines treats "\r\n" as
+        // two breaks, which would corrupt multi-line pattern matching
+        // on Windows checkouts (core.autocrlf).
         source
+            .replacingOccurrences(of: "\r\n", with: "\n")
             .components(separatedBy: .newlines)
             .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
             .joined(separator: "\n")
