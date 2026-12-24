@@ -218,7 +218,9 @@ package enum MCPDomainHeadlessFileReader {
             parts = path.split(separator: "/").map(String.init)
         #endif
         var directory = rpce_open_at(AT_FDCWD, anchor, PlatformFileIO.directorySearchOpenFlags | O_NOFOLLOW | O_CLOEXEC, 0)
-        guard directory >= 0 else { throw POSIXError(.EIO) }
+        guard directory >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO, userInfo: [NSFilePathErrorKey: path, "component": anchor])
+        }
         defer { _ = rpce_close_fd(directory) }
         for (index, part) in parts.enumerated() {
             let isLeaf = index == parts.count - 1

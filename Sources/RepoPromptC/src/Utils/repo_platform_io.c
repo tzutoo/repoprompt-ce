@@ -25,7 +25,10 @@ static int rpce_io_utf8_to_wide(const char *utf8, wchar_t *out, int out_cap) {
 }
 
 int rpce_directory_search_flags(void) {
-    return 0;
+    // RPCE_O_DIRECTORY (defined below): rpce_open_at maps it to
+    // FILE_FLAG_BACKUP_SEMANTICS, without which CreateFileW refuses
+    // to open a directory handle on Windows.
+    return 0x00200000;
 }
 
 int rpce_rename_exclusive(int from_dir_fd, const char *from_name, int to_dir_fd, const char *to_name) {

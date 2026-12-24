@@ -42,6 +42,9 @@ final class MCPDomainHeadlessFileReaderTests: XCTestCase {
     }
 
     func testReadableFileUnderExecuteOnlyParent() async throws {
+        #if os(Windows)
+            try XCTSkipIf(true, "Execute-only parent traversal needs POSIX permission semantics; synthesized modes have no execute bit")
+        #endif
         let fixture = try Fixture()
         defer { fixture.remove() }
         let parent = fixture.root.appendingPathComponent("execute-only")

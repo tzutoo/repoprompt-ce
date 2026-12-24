@@ -14,7 +14,7 @@ typedef struct rpce_file_handle {
     intptr_t raw;
 } rpce_file_handle_t;
 
-// Directory search open flags (O_SEARCH on Darwin, O_PATH|O_DIRECTORY on Linux, 0 on Windows).
+// Directory search open flags (O_SEARCH on Darwin, O_PATH|O_DIRECTORY on Linux, RPCE_O_DIRECTORY bit on Windows).
 int rpce_directory_search_flags(void);
 
 // Exclusive rename (fails with EEXIST if destination exists). Returns 0 on success, -1 with errno set on failure.

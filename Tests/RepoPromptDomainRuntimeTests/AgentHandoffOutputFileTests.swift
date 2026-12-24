@@ -118,6 +118,9 @@ final class AgentHandoffOutputFileTests: XCTestCase {
     }
 
     func testNativeDotAndSymlinkTraversalWritesPhysicalTargetInsteadOfLexicalDecoy() async throws {
+        #if os(Windows)
+            try XCTSkipIf(true, "Foundation URLs collapse dot components lexically on Windows, so symlink-parent traversal differs from POSIX")
+        #endif
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
         let left = fixture.appendingPathComponent("left", isDirectory: true)
