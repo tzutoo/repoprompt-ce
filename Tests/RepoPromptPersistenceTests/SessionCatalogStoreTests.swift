@@ -172,6 +172,9 @@ final class SessionCatalogStoreTests: XCTestCase {
     }
 
     func testOverseerBusyFailureIsRetryableAndHasNoFalseReceipt() throws {
+        #if os(Windows)
+            try XCTSkipIf(true, "Fixture spawns /usr/bin/python3 to hold the SQLite lock")
+        #endif
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("OverseerBusy-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("private/state.sqlite")
@@ -234,6 +237,9 @@ final class SessionCatalogStoreTests: XCTestCase {
     }
 
     func testOverseerRollbackJournalRecoversAfterAnotherProcessDiesMidTransaction() throws {
+        #if os(Windows)
+            try XCTSkipIf(true, "Fixture spawns /usr/bin/python3 to hold the SQLite lock")
+        #endif
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("OverseerCrash-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("private/state.sqlite")

@@ -554,8 +554,8 @@ package actor CodeMapRootManifestStore {
         }
     ) throws {
         guard rootURL.isFileURL,
-              rootURL.path.hasPrefix("/"),
-              rootURL.path != "/",
+              let (_, rootComponents) = rpceTraversalAnchor(forPOSIXPath: rootURL.path),
+              !rootComponents.isEmpty,
               !rootURL.path.contains("//"),
               !rootURL.path.contains("\0")
         else {
@@ -2694,9 +2694,10 @@ package actor CodeMapRootManifestStore {
     }
 
     private static func openRootParent(_ rootURL: URL) throws -> ManifestDirectoryDescriptor {
-        let components = rootURL.path.split(separator: "/").map(String.init)
-        guard !components.isEmpty else { throw CodeMapRootManifestStoreError.invalidRoot }
-        var descriptor = open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard let (anchorPath, components) = rpceTraversalAnchor(forPOSIXPath: rootURL.path),
+              !components.isEmpty
+        else { throw CodeMapRootManifestStoreError.invalidRoot }
+        var descriptor = openat(AT_FDCWD, anchorPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else { throw ioError("root-anchor-open") }
         for component in components.dropLast() {
             guard isSafeComponent(component) else {
@@ -2733,9 +2734,10 @@ package actor CodeMapRootManifestStore {
     }
 
     private static func openVerifiedRoot(_ rootURL: URL) throws -> ManifestDirectoryDescriptor {
-        let components = rootURL.path.split(separator: "/").map(String.init)
-        guard !components.isEmpty else { throw CodeMapRootManifestStoreError.invalidRoot }
-        var descriptor = open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard let (anchorPath, components) = rpceTraversalAnchor(forPOSIXPath: rootURL.path),
+              !components.isEmpty
+        else { throw CodeMapRootManifestStoreError.invalidRoot }
+        var descriptor = openat(AT_FDCWD, anchorPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else { throw ioError("root-anchor-open") }
         for component in components {
             guard isSafeComponent(component) else {

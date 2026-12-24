@@ -214,3 +214,20 @@ import RepoPromptC
         return 0
     }
 #endif
+
+/// Splits an absolute URL.path-spelled path for fd-relative traversal:
+/// returns the anchor to open first ("/" on POSIX, the drive root such
+/// as "C:\\" on Windows) plus the remaining components. Returns nil
+/// when the path is not absolute in that spelling (relative paths,
+/// drive-relative "C:foo", or UNC roots, which the stores reject).
+func rpceTraversalAnchor(forPOSIXPath path: String) -> (anchor: String, components: [String])? {
+    let parts = path.split(separator: "/").map(String.init)
+    guard !parts.isEmpty else { return nil }
+    #if os(Windows)
+        guard let drive = parts.first, drive.count == 2, drive.hasSuffix(":") else { return nil }
+        return (drive + "\\", Array(parts.dropFirst()))
+    #else
+        guard path.hasPrefix("/") else { return nil }
+        return ("/", parts)
+    #endif
+}

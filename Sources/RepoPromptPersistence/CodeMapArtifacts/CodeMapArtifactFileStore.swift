@@ -119,10 +119,10 @@ package struct CodeMapArtifactFileStore {
         removalHooks: CodeMapSecureFileRemovalHooks? = nil
     ) throws {
         guard rootURL.isFileURL,
-              rootURL.path.hasPrefix("/"),
-              rootURL.path != "/",
+              let (_, rootComponents) = rpceTraversalAnchor(forPOSIXPath: rootURL.path),
+              !rootComponents.isEmpty,
               !rootURL.path.contains("//"),
-              rootURL.path.split(separator: "/").allSatisfy({ Self.isSafeComponent(String($0)) })
+              rootComponents.allSatisfy({ Self.isSafeComponent($0) })
         else {
             throw CodeMapArtifactFileStoreError.invalidRoot
         }
@@ -967,9 +967,10 @@ package struct CodeMapArtifactFileStore {
     }
 
     private static func openVerifiedRoot(at url: URL) throws -> DirectoryDescriptor {
-        let components = url.path.split(separator: "/").map(String.init)
-        guard !components.isEmpty else { throw CodeMapArtifactFileStoreError.invalidRoot }
-        let rootDescriptor = PlatformPOSIX.open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard let (anchorPath, components) = rpceTraversalAnchor(forPOSIXPath: url.path),
+              !components.isEmpty
+        else { throw CodeMapArtifactFileStoreError.invalidRoot }
+        let rootDescriptor = PlatformPOSIX.open(anchorPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard rootDescriptor >= 0 else { throw ioError("root-open") }
         var current = try descriptorForAlreadyOpenDirectory(rootDescriptor)
         for (index, component) in components.enumerated() {

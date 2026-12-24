@@ -26,6 +26,15 @@ final class SessionCatalogDatabase {
             let created = path.withCString { rpce_catalog_create_private($0) }
             guard created == 0 else { throw SessionCatalogError.filesystem(created) }
         }
+        // The Windows SQLite VFS ignores SQLITE_OPEN_NOFOLLOW, so reject
+        // a final-component symlink explicitly; POSIX keeps the atomic
+        // NOFOLLOW open below as the authority.
+        var finalInfo = rpce_stat_t()
+        if rpce_lstat_path(path, &finalInfo) == 0,
+           finalInfo.st_mode & UInt32(S_IFMT) == UInt32(S_IFLNK)
+        {
+            throw SessionCatalogError.database(SQLITE_CANTOPEN)
+        }
         var pointer: OpaquePointer?
         let access = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
         let result = sqlite3_open_v2(path, &pointer, access | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW, nil)

@@ -176,9 +176,9 @@ package actor AgentSessionLinkActivityRecorder {
         )
         // Serialize recovery with other app instances using this directory. The advisory lock
         // requires no sidecar file and does not participate in continuity's locking.
-        let directoryFD = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let directoryFD = openat(AT_FDCWD, directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard directoryFD >= 0 else { throw SessionCatalogError.filesystem(errno) }
-        defer { close(directoryFD) }
+        defer { _ = rpce_close_fd(directoryFD) }
         var info = stat()
         guard fstat(directoryFD, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else {
             throw SessionCatalogError.invalidRecord

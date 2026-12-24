@@ -191,10 +191,10 @@ package actor GitBlobCodeMapLocatorStore {
         hooks: GitBlobCodeMapLocatorStoreHooks = .none
     ) throws {
         guard rootURL.isFileURL,
-              rootURL.path.hasPrefix("/"),
-              rootURL.path != "/",
+              let (_, rootComponents) = rpceTraversalAnchor(forPOSIXPath: rootURL.path),
+              !rootComponents.isEmpty,
               !rootURL.path.contains("//"),
-              rootURL.path.split(separator: "/").allSatisfy({ Self.isSafeComponent(String($0)) })
+              rootComponents.allSatisfy({ Self.isSafeComponent($0) })
         else {
             throw GitBlobCodeMapLocatorStoreError.invalidRoot
         }
@@ -944,9 +944,10 @@ package actor GitBlobCodeMapLocatorStore {
     }
 
     private static func openVerifiedRoot(at url: URL) throws -> GitBlobLocatorDirectoryDescriptor {
-        let components = url.path.split(separator: "/").map(String.init)
-        guard !components.isEmpty else { throw GitBlobCodeMapLocatorStoreError.invalidRoot }
-        let descriptor = PlatformPOSIX.open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard let (anchorPath, components) = rpceTraversalAnchor(forPOSIXPath: url.path),
+              !components.isEmpty
+        else { throw GitBlobCodeMapLocatorStoreError.invalidRoot }
+        let descriptor = PlatformPOSIX.open(anchorPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else { throw ioError("root-open") }
         var current = try descriptorForAlreadyOpenDirectory(descriptor)
         for (index, component) in components.enumerated() {

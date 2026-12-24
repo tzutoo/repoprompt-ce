@@ -1749,7 +1749,10 @@ package struct CodeMapArtifactCatalog {
     // MARK: - Descriptor filesystem
 
     private static func openLayout(rootURL: URL) throws -> CatalogLayout {
-        guard rootURL.isFileURL, rootURL.path.hasPrefix("/"), rootURL.path != "/" else {
+        guard rootURL.isFileURL,
+              let (_, rootComponents) = rpceTraversalAnchor(forPOSIXPath: rootURL.path),
+              !rootComponents.isEmpty
+        else {
             throw CodeMapArtifactCatalogError.invalidLayout
         }
         let root = try openVerifiedDirectoryPath(rootURL)
@@ -1834,9 +1837,10 @@ package struct CodeMapArtifactCatalog {
     }
 
     private static func openVerifiedDirectoryPath(_ url: URL) throws -> CatalogDirectory {
-        let components = url.path.split(separator: "/").map(String.init)
-        guard !components.isEmpty else { throw CodeMapArtifactCatalogError.invalidLayout }
-        let rootFD = PlatformPOSIX.open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard let (anchorPath, components) = rpceTraversalAnchor(forPOSIXPath: url.path),
+              !components.isEmpty
+        else { throw CodeMapArtifactCatalogError.invalidLayout }
+        let rootFD = PlatformPOSIX.open(anchorPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard rootFD >= 0 else { throw ioError("root-open") }
         var current = try CatalogDirectory(rawValue: rootFD, identity: directoryIdentity(rootFD))
         for (index, component) in components.enumerated() {
