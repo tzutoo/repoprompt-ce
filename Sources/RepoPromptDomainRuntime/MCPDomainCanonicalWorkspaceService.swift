@@ -292,7 +292,7 @@ package struct MCPDomainCanonicalWorkspaceService {
         return SearchFilter(
             extensions: extensions,
             paths: paths.map { path in
-                guard path.hasPrefix("/") else { return .relative(path) }
+                guard PlatformPath.isAbsoluteNativePath(path) else { return .relative(path) }
                 // Keep unresolved/unauthorized filters as nonmatches, not an empty filter list.
                 // The adapter owns canonicalization and the bound-workspace path fence.
                 let resolved = try? adapter.resolvePath(path, roots, false)

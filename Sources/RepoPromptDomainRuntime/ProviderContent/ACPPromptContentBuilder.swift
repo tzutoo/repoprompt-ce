@@ -92,7 +92,7 @@ package enum ACPPromptContentBuilder {
     /// This platform bridge validates native text without trimming, URL decoding,
     /// home expansion or lexical dot/symlink resolution.
     private static func localImageFileURL(exactPath: String) throws -> URL {
-        let platformPath: String = if exactPath.hasPrefix("/") {
+        let platformPath: String = if PlatformPath.isAbsoluteNativePath(exactPath) {
             try WorkspaceAbsolutePath.nativeText(exactPath).utf8ForPlatform()
         } else {
             try WorkspaceRelativePath.nativeText(exactPath).utf8ForPlatform()

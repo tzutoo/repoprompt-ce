@@ -5,6 +5,7 @@
 #endif
 import Foundation
 import RepoPromptC
+import RepoPromptPlatform
 
 package struct DomainMutationPathIdentity: Codable, Hashable {
     package let originalPath: String
@@ -217,7 +218,7 @@ package enum DomainMutationPathFence {
 
     package static func canonicalPath(_ path: String) -> String? {
         let expanded = (path as NSString).expandingTildeInPath
-        guard expanded.hasPrefix("/") else { return nil }
+        guard PlatformPath.isAbsoluteNativePath(expanded) else { return nil }
         guard let resolution = try? resolvePotentialPath(expanded) else { return nil }
         return resolution.path
     }
@@ -257,7 +258,7 @@ package enum DomainMutationPathFence {
         let rootIdentities = try authorizedRoots.sorted().map(identity)
         let entries = try requestedPaths.map { path in
             let absolutePath: String
-            if path.hasPrefix("/") {
+            if PlatformPath.isAbsoluteNativePath(path) {
                 absolutePath = path
             } else if rootIdentities.count == 1, let root = rootIdentities.first {
                 absolutePath = URL(fileURLWithPath: root.originalPath)
@@ -281,7 +282,7 @@ package enum DomainMutationPathFence {
     }
 
     private static func identity(_ path: String) throws -> DomainMutationPathIdentity {
-        guard path.hasPrefix("/") else {
+        guard PlatformPath.isAbsoluteNativePath(path) else {
             throw DomainMutationPathFenceError.relativePath(path)
         }
         let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
@@ -300,7 +301,7 @@ package enum DomainMutationPathFence {
     private static func resolvePotentialPath(
         _ path: String
     ) throws -> (path: String, anchor: DomainMutationPathIdentity) {
-        guard path.hasPrefix("/") else {
+        guard PlatformPath.isAbsoluteNativePath(path) else {
             throw DomainMutationPathFenceError.relativePath(path)
         }
         var cursor = URL(fileURLWithPath: path).standardizedFileURL

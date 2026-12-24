@@ -619,6 +619,15 @@ int rpce_fsync_fd(int fd) {
         errno = EBADF;
         return -1;
     }
+    // FlushFileBuffers refuses directory handles; there is no Windows
+    // equivalent for directory-entry durability, so treat it as a
+    // successful no-op like other cross-platform fsync-on-directory
+    // shims do. Callers fsync files for data durability.
+    BY_HANDLE_FILE_INFORMATION info;
+    if (GetFileInformationByHandle(handle, &info) &&
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        return 0;
+    }
     if (FlushFileBuffers(handle)) return 0;
     errno = rpce_io_map_error(GetLastError());
     return -1;

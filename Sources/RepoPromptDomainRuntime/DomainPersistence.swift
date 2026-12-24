@@ -1178,9 +1178,15 @@ package struct DomainPersistenceCoordinator {
 
     private var temporaryProofRoots: [String] {
         #if os(macOS)
-            ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]
+            return ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]
+        #elseif os(Windows)
+            // Proof roots are matched against URL.path spellings, which
+            // use forward slashes on Windows; normalize once here.
+            var temp = FileManager.default.temporaryDirectory.path.replacingOccurrences(of: "\\", with: "/")
+            while temp.hasSuffix("/") { temp.removeLast() }
+            return [temp]
         #else
-            ["/tmp"]
+            return ["/tmp"]
         #endif
     }
 
@@ -1197,7 +1203,7 @@ package struct DomainPersistenceCoordinator {
             guard ancestor == (root.hasPrefix("/private/") ? root : "/private" + root),
                   rpce_lstat_path(ancestor, &info) == 0, info.st_dev == device, info.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR) else { return nil }
         #else
-            guard ancestor == root,
+            guard ancestor.replacingOccurrences(of: "\\", with: "/") == root.replacingOccurrences(of: "\\", with: "/"),
                   rpce_lstat_path(ancestor, &info) == 0, info.st_dev == device, info.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR) else { return nil }
         #endif
         return ancestor
@@ -1211,7 +1217,7 @@ package struct DomainPersistenceCoordinator {
         verifiedRoots: inout [String: String]
     ) throws -> Bool {
         let path = url.path
-        guard url.isFileURL, url.baseURL == nil, path.hasPrefix("/"), !path.utf8.contains(0),
+        guard url.isFileURL, url.baseURL == nil, PlatformPath.isAbsoluteNativePath(path), !path.utf8.contains(0),
               url == URL(fileURLWithPath: path, isDirectory: false), path.hasSuffix("/workspace.json"),
               let root = temporaryProofRoots.first(where: { path.hasPrefix($0 + "/") })
         else { return false }
