@@ -496,45 +496,49 @@ final class GlobalSettingsOwnershipTests: XCTestCase {
         }
     }
 
-    func testProcessContentionReturnsBusyThenDetectsCommittedGeneration() throws {
-        try MainActor.assumeIsolated {
-            let root = try makeRoot()
-            defer { try? FileManager.default.removeItem(at: root) }
-            let url = root.appendingPathComponent("globalSettings.json")
-            let store = GlobalSettingsFileStore(fileURL: url)
-            try store.save(document("original"))
-            let payload = root.appendingPathComponent("payload.json")
-            try encoded(document("child-writer")).write(to: payload)
-            let child = try SettingsLockProcess(settingsURL: url, payloadURL: payload)
-            defer { child.stop() }
-            try child.waitUntilLocked()
-            XCTAssertThrowsError(try store.save(document("parent-edit"))) { error in
-                XCTAssertEqual(error as? GlobalSettingsFileStore.GlobalSettingsFileStoreError, .writerBusy)
+    #if !os(Windows) // fixture spawns /usr/bin/python3
+        func testProcessContentionReturnsBusyThenDetectsCommittedGeneration() throws {
+            try MainActor.assumeIsolated {
+                let root = try makeRoot()
+                defer { try? FileManager.default.removeItem(at: root) }
+                let url = root.appendingPathComponent("globalSettings.json")
+                let store = GlobalSettingsFileStore(fileURL: url)
+                try store.save(document("original"))
+                let payload = root.appendingPathComponent("payload.json")
+                try encoded(document("child-writer")).write(to: payload)
+                let child = try SettingsLockProcess(settingsURL: url, payloadURL: payload)
+                defer { child.stop() }
+                try child.waitUntilLocked()
+                XCTAssertThrowsError(try store.save(document("parent-edit"))) { error in
+                    XCTAssertEqual(error as? GlobalSettingsFileStore.GlobalSettingsFileStoreError, .writerBusy)
+                }
+                XCTAssertEqual(store.blockReason, .writerBusy)
+                try child.finish(command: "w")
+                assertChanged { try store.save(document("stale-parent-edit")) }
+                XCTAssertEqual(try store.load().globalDefaults.discoverAgentRaw, "child-writer")
             }
-            XCTAssertEqual(store.blockReason, .writerBusy)
-            try child.finish(command: "w")
-            assertChanged { try store.save(document("stale-parent-edit")) }
-            XCTAssertEqual(try store.load().globalDefaults.discoverAgentRaw, "child-writer")
         }
-    }
+    #endif
 
-    func testProcessCrashReleasesLockWithoutRemovingSidecar() throws {
-        try MainActor.assumeIsolated {
-            let root = try makeRoot()
-            defer { try? FileManager.default.removeItem(at: root) }
-            let url = root.appendingPathComponent("globalSettings.json")
-            let store = GlobalSettingsFileStore(fileURL: url)
-            try store.save(document("original"))
-            let child = try SettingsLockProcess(settingsURL: url, payloadURL: url)
-            defer { child.stop() }
-            try child.waitUntilLocked()
-            XCTAssertThrowsError(try store.save(document("blocked")))
-            try child.finish(command: "x")
-            XCTAssertTrue(FileManager.default.fileExists(atPath: GlobalSettingsTransactionLock.lockURL(for: url).path))
-            try store.save(document("after-crash"))
-            XCTAssertEqual(try store.load().globalDefaults.discoverAgentRaw, "after-crash")
+    #if !os(Windows) // fixture spawns /usr/bin/python3
+        func testProcessCrashReleasesLockWithoutRemovingSidecar() throws {
+            try MainActor.assumeIsolated {
+                let root = try makeRoot()
+                defer { try? FileManager.default.removeItem(at: root) }
+                let url = root.appendingPathComponent("globalSettings.json")
+                let store = GlobalSettingsFileStore(fileURL: url)
+                try store.save(document("original"))
+                let child = try SettingsLockProcess(settingsURL: url, payloadURL: url)
+                defer { child.stop() }
+                try child.waitUntilLocked()
+                XCTAssertThrowsError(try store.save(document("blocked")))
+                try child.finish(command: "x")
+                XCTAssertTrue(FileManager.default.fileExists(atPath: GlobalSettingsTransactionLock.lockURL(for: url).path))
+                try store.save(document("after-crash"))
+                XCTAssertEqual(try store.load().globalDefaults.discoverAgentRaw, "after-crash")
+            }
         }
-    }
+    #endif
 
     @MainActor
     private func assertChanged(_ operation: () throws -> Void, file: StaticString = #filePath, line: UInt = #line) {
