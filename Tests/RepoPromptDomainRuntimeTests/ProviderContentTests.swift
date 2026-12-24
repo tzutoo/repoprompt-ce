@@ -164,6 +164,9 @@ final class ProviderContentTests: XCTestCase {
     #endif
 
     func testLocalImageRefusesInvalidOrMissingExactPathWithoutReadingDecoy() throws {
+        #if os(Windows)
+            try XCTSkipIf(true, "Trailing-space exact filenames collapse under Win32 normalization")
+        #endif
         let directory = try makeLocalImageFixture()
         defer { try? FileManager.default.removeItem(at: directory) }
         let decoy = directory.appendingPathComponent("missing.png")

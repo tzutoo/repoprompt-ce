@@ -119,6 +119,18 @@ package final class DomainMutationPhysicalCapability: @unchecked Sendable {
             guard result > 0 else { throw DomainMutationPhysicalCapabilityError.scopeUnavailable }
             buffer[result] = 0
             directory = URL(fileURLWithPath: String(cString: buffer))
+        #elseif os(Windows)
+            // The pinned descriptor's final path survives ancestor
+            // replacement (the directory moves, it is not modified),
+            // which is the guarantee /.vol and /proc/self/fd give
+            // on Darwin and Linux.
+            var buffer = [CChar](repeating: 0, count: 4096)
+            let result = buffer.withUnsafeMutableBufferPointer { buffer -> Int32 in
+                guard let base = buffer.baseAddress else { return -1 }
+                return rpce_fd_path(parent.fd, base, buffer.count)
+            }
+            guard result > 0 else { throw DomainMutationPhysicalCapabilityError.scopeUnavailable }
+            directory = URL(fileURLWithPath: String(cString: buffer))
         #else
             throw DomainMutationPhysicalCapabilityError.scopeUnavailable
         #endif

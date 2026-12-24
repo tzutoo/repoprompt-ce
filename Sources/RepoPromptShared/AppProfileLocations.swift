@@ -115,7 +115,7 @@ public struct AppProfileLocations: Sendable {
     /// Callers walking untrusted paths must still reject symlinks with `lstat`.
     public func validateNonReleasePath(_ url: URL) throws {
         guard identity.buildFlavor == .debug else { return }
-        guard url.isFileURL, url.path.hasPrefix("/") else { throw ProfileLocationError.invalidRoot(url.path) }
+        guard url.isFileURL, PlatformPath.isAbsoluteNativePath(PlatformPath.fileSystemPath(from: url)) else { throw ProfileLocationError.invalidRoot(url.path) }
         try validateProtectedPath(url, additionalReleaseRoots: protectedCustomRoots, rejectAncestors: true)
     }
 

@@ -114,6 +114,9 @@ final class DomainMutationPhysicalCapabilityTests: XCTestCase {
     }
 
     func testDescriptorCapabilityPreservesExecutableModeOnAtomicOverwrite() async throws {
+        #if os(Windows)
+            try XCTSkipIf(true, "Executable-mode preservation needs POSIX permission bits; synthesized Windows modes have none")
+        #endif
         let fixture = try Fixture()
         defer { fixture.remove() }
 

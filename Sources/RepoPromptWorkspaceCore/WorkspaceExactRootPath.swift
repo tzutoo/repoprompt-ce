@@ -18,9 +18,9 @@ package struct WorkspaceExactRootPath: Hashable {
         guard exactRoot.normalizedPaths.count == 1,
               let expectedPath = exactRoot.normalizedPaths.first
         else { return false }
-        let expectedComparisonPath = expectedPath.lowercased()
+        let expectedComparisonPath = comparisonForm(expectedPath.lowercased())
         return rawPaths.contains {
-            WorkspaceExactRootPath($0)?.comparisonPath == expectedComparisonPath
+            WorkspaceExactRootPath($0).map { comparisonForm($0.comparisonPath) } == expectedComparisonPath
         }
     }
 
@@ -28,8 +28,22 @@ package struct WorkspaceExactRootPath: Hashable {
     /// The input is intentionally not normalized here so invalid boundary values remain rejected.
     package static func contains(canonicalComparisonPath: String, in rawPaths: [String]) -> Bool {
         guard !canonicalComparisonPath.isEmpty else { return false }
+        let expected = comparisonForm(canonicalComparisonPath)
         return rawPaths.contains {
-            WorkspaceExactRootPath($0)?.comparisonPath == canonicalComparisonPath
+            WorkspaceExactRootPath($0).map { comparisonForm($0.comparisonPath) } == expected
         }
+    }
+
+    /// Windows callers spell canonical paths with URL.path (forward
+    /// slashes) while comparisonPath uses native separators; unify on
+    /// forward slashes there so the two spellings compare equal. On
+    /// POSIX a backslash is a valid filename character and must not
+    /// be folded.
+    private static func comparisonForm(_ path: String) -> String {
+        #if os(Windows)
+            path.replacingOccurrences(of: "\\", with: "/")
+        #else
+            path
+        #endif
     }
 }

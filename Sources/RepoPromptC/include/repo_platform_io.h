@@ -17,6 +17,10 @@ typedef struct rpce_file_handle {
 // Directory search open flags (O_SEARCH on Darwin, O_PATH|O_DIRECTORY on Linux, RPCE_O_DIRECTORY bit on Windows).
 int rpce_directory_search_flags(void);
 
+// Writes the filesystem path of an open fd into buffer (NUL-terminated).
+// Returns the byte length excluding the terminator, or -1 with errno set.
+int rpce_fd_path(int fd, char *buffer, size_t buffer_size);
+
 // Exclusive rename (fails with EEXIST if destination exists). Returns 0 on success, -1 with errno set on failure.
 int rpce_rename_exclusive(int from_dir_fd, const char *from_name, int to_dir_fd, const char *to_name);
 

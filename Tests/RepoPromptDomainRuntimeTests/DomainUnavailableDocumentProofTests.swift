@@ -432,6 +432,8 @@ final class DomainUnavailableDocumentProofTests: XCTestCase {
         let unique = UUID().uuidString
         #if os(macOS)
             var roots = ["/tmp", "/private/tmp"]
+        #elseif os(Windows)
+            var roots = [FileManager.default.temporaryDirectory.path.replacingOccurrences(of: "\\", with: "/")]
         #else
             var roots = ["/tmp"]
         #endif

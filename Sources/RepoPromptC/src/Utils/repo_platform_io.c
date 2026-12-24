@@ -31,25 +31,70 @@ int rpce_directory_search_flags(void) {
     return 0x00200000;
 }
 
+static wchar_t *rpce_join_dir_path(int dirfd, const char *utf8_name);
+static int rpce_io_map_error(DWORD error);
+
 int rpce_rename_exclusive(int from_dir_fd, const char *from_name, int to_dir_fd, const char *to_name) {
-    (void)from_dir_fd;
-    (void)to_dir_fd;
     if (!from_name || !to_name) {
         errno = EINVAL;
         return -1;
     }
-    wchar_t wfrom[4096], wto[4096];
-    if (rpce_io_utf8_to_wide(from_name, wfrom, 4096) <= 0 ||
-        rpce_io_utf8_to_wide(to_name, wto, 4096) <= 0) {
-        errno = EINVAL;
+    wchar_t *wfrom = rpce_join_dir_path(from_dir_fd, from_name);
+    if (!wfrom) return -1;
+    wchar_t *wto = rpce_join_dir_path(to_dir_fd, to_name);
+    if (!wto) {
+        free(wfrom);
         return -1;
     }
-    if (!MoveFileExW(wfrom, wto, MOVEFILE_WRITE_THROUGH)) {
-        DWORD err = GetLastError();
-        errno = (err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS) ? EEXIST : EIO;
+    BOOL ok = MoveFileExW(wfrom, wto, MOVEFILE_WRITE_THROUGH);
+    DWORD err = ok ? 0 : GetLastError();
+    free(wfrom);
+    free(wto);
+    if (!ok) {
+        errno = (err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS) ? EEXIST : rpce_io_map_error(err);
         return -1;
     }
     return 0;
+}
+
+int rpce_fd_path(int fd, char *buffer, size_t buffer_size) {
+    if (!buffer || buffer_size == 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    HANDLE handle = (HANDLE)_get_osfhandle(fd);
+    if (!handle || handle == INVALID_HANDLE_VALUE) {
+        errno = EBADF;
+        return -1;
+    }
+    wchar_t wide_path[4096];
+    DWORD length = GetFinalPathNameByHandleW(handle, wide_path, 4096, VOLUME_NAME_DOS);
+    if (length == 0 || length >= 4096) {
+        errno = rpce_io_map_error(GetLastError());
+        return -1;
+    }
+    const wchar_t *path = wide_path;
+    wchar_t result[4096];
+    if (path[0] == L'\\' && path[1] == L'\\' && path[2] == L'?' && path[3] == L'\\' &&
+        path[4] == L'U' && path[5] == L'N' && path[6] == L'C' && path[7] == L'\\') {
+        result[0] = L'\\';
+        result[1] = L'\\';
+        wcscpy(result + 2, path + 8);
+    } else if (path[0] == L'\\' && path[1] == L'\\' && path[2] == L'?' && path[3] == L'\\') {
+        wcscpy(result, path + 4);
+    } else {
+        wcscpy(result, path);
+    }
+    int needed = WideCharToMultiByte(CP_UTF8, 0, result, -1, NULL, 0, NULL, NULL);
+    if (needed <= 0 || (size_t)needed > buffer_size) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    if (WideCharToMultiByte(CP_UTF8, 0, result, -1, buffer, needed, NULL, NULL) != needed) {
+        errno = EINVAL;
+        return -1;
+    }
+    return needed - 1;
 }
 
 int rpce_rename_swap(int from_dir_fd, const char *from_name, int to_dir_fd, const char *to_name) {
@@ -629,7 +674,27 @@ int rpce_fsync_fd(int fd) {
         return 0;
     }
     if (FlushFileBuffers(handle)) return 0;
-    errno = rpce_io_map_error(GetLastError());
+    DWORD flush_error = GetLastError();
+    if (flush_error == ERROR_ACCESS_DENIED) {
+        // Read-only handles cannot flush, but POSIX fsync works on
+        // O_RDONLY descriptors. Flush through a temporary write
+        // handle to the same file instead.
+        wchar_t wide_path[4096];
+        DWORD length = GetFinalPathNameByHandleW(handle, wide_path, 4096, VOLUME_NAME_DOS);
+        if (length > 0 && length < 4096) {
+            HANDLE write_handle = CreateFileW(wide_path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                              NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (write_handle != INVALID_HANDLE_VALUE) {
+                BOOL flushed = FlushFileBuffers(write_handle);
+                DWORD write_error = GetLastError();
+                CloseHandle(write_handle);
+                if (flushed) return 0;
+                errno = rpce_io_map_error(write_error);
+                return -1;
+            }
+        }
+    }
+    errno = rpce_io_map_error(flush_error);
     return -1;
 }
 
@@ -1458,6 +1523,27 @@ int rpce_flock_fd(int fd, int operation) {
 
 int rpce_fsync_fd(int fd) {
     return fsync(fd);
+}
+
+int rpce_fd_path(int fd, char *buffer, size_t buffer_size) {
+    if (!buffer || buffer_size == 0) {
+        errno = EINVAL;
+        return -1;
+    }
+#if defined(__APPLE__)
+    if (fcntl(fd, F_GETPATH, buffer) == 0) return (int)strlen(buffer);
+#elif defined(__linux__)
+    char proc_path[64];
+    snprintf(proc_path, sizeof(proc_path), "/proc/self/fd/%d", fd);
+    ssize_t length = readlink(proc_path, buffer, buffer_size - 1);
+    if (length > 0) {
+        buffer[length] = '\0';
+        return (int)length;
+    }
+#else
+    errno = ENOTSUP;
+#endif
+    return -1;
 }
 
 int rpce_fchmod_fd(int fd, uint32_t mode) {
