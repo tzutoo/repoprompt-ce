@@ -49,14 +49,11 @@ package enum MCPDomainHeadlessFileReader {
     ) async throws -> String {
         try Task.checkCancellation()
         let path = try physicalPath(url)
-        Self.debugMark("physicalPath ok")
         let deadline = admissionDeadline ?? MCPDomainHeadlessReadSlots.deadline()
         do {
             let lease = try await workers.acquire(.appWide, admissionDeadline: deadline)
-            Self.debugMark("workers acquire ok")
             defer { lease.release() }
             let hostLease = try await HostResourceBudget.shared.acquire(.io, deadline: deadline)
-            Self.debugMark("budget acquire ok")
             defer { hostLease.release() }
             let cancellation = Cancellation()
             return try await withTaskCancellationHandler {
@@ -69,7 +66,6 @@ package enum MCPDomainHeadlessFileReader {
                                 checkCancellation: cancellation.check, didWait: didWaitForSlot,
                                 warning: onAdmissionWarning
                             )
-                            Self.debugMark("slots acquire ok")
                             defer { if let slot { _ = rpce_close_fd(slot) } }
                             for attempt in 0 ... 1 {
                                 do {
@@ -95,15 +91,6 @@ package enum MCPDomainHeadlessFileReader {
         }
     }
 
-    // Temporary Windows stage marks for the bundle-crash investigation
-    // (run 51594677186): the test bundle dies silently inside this read
-    // path on Windows; marks show the last completed stage in CI logs.
-    private static func debugMark(_ stage: String) {
-        #if os(Windows)
-            FileHandle.standardError.write(Data("[headless-read] \(stage)\n".utf8))
-        #endif
-    }
-
     private final class Cancellation: @unchecked Sendable {
         private let lock = NSLock()
         private var cancelled = false
@@ -123,13 +110,11 @@ package enum MCPDomainHeadlessFileReader {
     ) throws -> String {
         precondition(chunkSize > 0)
         let fd = try openWithoutSymlinks(path)
-        Self.debugMark("openWithoutSymlinks ok")
         defer { _ = rpce_close_fd(fd) }
         var before = rpce_stat_t()
         guard rpce_fstat_fd(fd, &before) == 0 else { throw ReadError.changedDuringRead }
         guard before.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG) else { throw ReadError.notRegularFile }
         guard before.st_size <= Int64(maximumBytes) else { throw ReadError.tooLarge }
-        Self.debugMark("fstat ok")
         var selection = Lines(startLine: startLine, limit: limit)
         var line = Data()
         var bytesRead = 0
@@ -149,7 +134,6 @@ package enum MCPDomainHeadlessFileReader {
             guard readCount >= 0 else {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO, userInfo: [NSFilePathErrorKey: path])
             }
-            Self.debugMark("pread ok")
             let chunk = Data(buffer.prefix(Int(readCount)))
             bytesRead += chunk.count
             guard bytesRead <= maximumBytes else { throw ReadError.tooLarge }
@@ -254,6 +238,18 @@ package enum MCPDomainHeadlessFileReader {
             let flags = O_NOFOLLOW | O_CLOEXEC | (isLeaf ? O_RDONLY | O_NONBLOCK : PlatformFileIO.directorySearchOpenFlags)
             let next = rpce_open_at(directory, part, flags, 0)
             guard next >= 0 else {
+                // Opening a directory leaf succeeds on POSIX (fstat then
+                // rejects it as non-regular) but fails with EACCES on
+                // Windows, where CreateFileW needs BACKUP_SEMANTICS for
+                // directories. Map that case to the same domain error.
+                if isLeaf {
+                    var info = rpce_stat_t()
+                    if rpce_fstatat_fd(directory, part, 0, &info) == 0,
+                       info.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR)
+                    {
+                        throw ReadError.notRegularFile
+                    }
+                }
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO, userInfo: [NSFilePathErrorKey: path, "component": part])
             }
             if isLeaf { return next }

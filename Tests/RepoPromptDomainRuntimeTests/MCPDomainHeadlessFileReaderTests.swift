@@ -429,6 +429,7 @@ final class MCPDomainHeadlessFileReaderTests: XCTestCase {
     }
 
     func testUnsafeSlotMetadataNeverFallsBack() async throws {
+        try XCTSkipIf(isRunningAsRootForTests(), "Synthesized Windows modes cannot represent an unsafe 0444 slot file")
         let fixture = try Fixture()
         defer { fixture.remove() }
         try Data("content".utf8).write(to: fixture.file)
