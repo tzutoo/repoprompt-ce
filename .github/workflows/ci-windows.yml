@@ -80,16 +80,28 @@ jobs:
           # timeout by full path.
           $gnuTimeout = "C:\Program Files\Git\usr\bin\timeout.exe"
           if (-not (Test-Path $gnuTimeout)) { $gnuTimeout = "timeout" }
+          function Invoke-TargetTests($filter) {
+            & $gnuTimeout 1800 swift test -j 1 --filter $filter
+            return $LASTEXITCODE
+          }
           $targets = @("Platform","RegexCore","CodeMapCore","WorkspaceCore","ProviderQuota","AIContracts","AgentProviderContracts","Foundation","Instrumentation","Shared","Process","SettingsCore","DomainRuntime","Persistence","FileSystem","VCS","WorkspaceContext","SecureStorage","AgentRuntime","MCPServer","MCPCore","DaemonCore")
           foreach ($t in $targets) {
             Write-Host "=== RepoPrompt${t}Tests ==="
             $filter = "^RepoPrompt${t}Tests"
-            & $gnuTimeout 1800 swift test -j 1 --filter $filter
-            $code = $LASTEXITCODE
+            $code = Invoke-TargetTests $filter
             if ($code -eq 124) {
               Write-Host "RepoPrompt${t}Tests timed out after 1800s; retrying once"
-              & $gnuTimeout 1800 swift test -j 1 --filter $filter
-              $code = $LASTEXITCODE
+              $code = Invoke-TargetTests $filter
+            }
+            if ($code -ne 0) {
+              # Large targets (e.g. Persistence) enumerate every test
+              # identifier onto the bundle command line and can exceed
+              # the Windows 32K limit (Win32 error 206). Retry as two
+              # suite-alphabetical halves.
+              Write-Host "RepoPrompt${t}Tests failed; retrying as two halves"
+              $code1 = Invoke-TargetTests "^RepoPrompt${t}Tests\.[A-M]"
+              $code2 = Invoke-TargetTests "^RepoPrompt${t}Tests\.[N-Z]"
+              if ($code1 -eq 0 -and $code2 -eq 0) { $code = 0 } else { $code = 1 }
             }
             if ($code -ne 0) { exit $code }
           }
