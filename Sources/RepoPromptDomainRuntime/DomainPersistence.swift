@@ -3133,7 +3133,7 @@ package enum DomainPersistenceLock {
         try ensureDirectoryExists(directory)
         let descriptor = rpce_open_at(AT_FDCWD, temporary.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, UInt32(S_IRUSR | S_IWUSR))
         guard descriptor >= 0 else {
-            throw DomainPersistenceError.writeFailed("temp_open_failed_\(errno)")
+            throw DomainPersistenceError.writeFailed("temp_open_failed_\(errno):\(temporary.path)")
         }
         var descriptorIsOpen = true
         do {

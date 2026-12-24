@@ -291,7 +291,7 @@ package enum DomainRecoveryBackup {
         let temporary = DomainPersistenceLock.temporarySibling(of: destination).temporary
         let descriptor = rpce_open_at(AT_FDCWD, temporary.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, UInt32(S_IRUSR | S_IWUSR))
         guard descriptor >= 0 else {
-            throw DomainRecoveryBackupError.writeFailed("temp_open_failed_\(errno)")
+            throw DomainRecoveryBackupError.writeFailed("temp_open_failed_\(errno):\(temporary.path)")
         }
         var descriptorIsOpen = true
         do {
