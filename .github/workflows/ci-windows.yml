@@ -103,13 +103,84 @@ jobs:
           # runs. Two suite-alphabetical halves are not enough: suite
           # initials are skewed (run 51567468855: the DomainRuntime A-M
           # half alone held ~617 of 749 tests and still failed with 206).
-          # Split a failing chunk recursively by suite-initial ranges;
-          # a single initial that still fails splits once by second
-          # character. Depth is capped at the second character so a
-          # single oversized suite fails visibly instead of recursing
-          # into test-name matching (which could match nothing).
-          # Failed 206 attempts abort in seconds, so probing costs little,
-          # and a real test failure reappears inside its smallest chunk.
+          # Primary retry for oversized targets: enumerate suites with
+          # --list-tests and group them so each invocation's identifier
+          # list stays well under the limit. Prefix splitting alone is
+          # not enough (run 51630633505: the .Do chunk alone -- every
+          # Domain* suite -- still exceeded 206 and the depth cap at
+          # the second character could not split it further).
+          function Invoke-ListTests($t) {
+            $out = [IO.Path]::GetTempFileName()
+            $err = [IO.Path]::GetTempFileName()
+            $p = Start-Process -FilePath "swift" -ArgumentList @("test", "-j", "1", "--list-tests") -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+            if (-not $p.WaitForExit(600000)) {
+              taskkill /PID $p.Id /T /F 2>$null | Out-Null
+              Remove-Item $out, $err -ErrorAction SilentlyContinue
+              return $null
+            }
+            $lines = @(Get-Content $out | Where-Object { $_ -like "RepoPrompt${t}Tests.*" })
+            Remove-Item $out, $err -ErrorAction SilentlyContinue
+            if ($lines.Count -eq 0) { return $null }
+            return $lines
+          }
+          function Invoke-SuiteGroup($t, $suites) {
+            $suites = @($suites)
+            $filter = "^RepoPrompt${t}Tests\.(" + (($suites | ForEach-Object { $_.Name }) -join "|") + ")/"
+            $code = Invoke-TargetTests $filter
+            if ($code -eq 0) { return 0 }
+            Write-Host "Suite group $filter failed (exit $code)"
+            if ($suites.Count -le 1) { return 1 }
+            $mid = [int][Math]::Floor($suites.Count / 2)
+            $c1 = Invoke-SuiteGroup $t @($suites[0..($mid - 1)])
+            $c2 = Invoke-SuiteGroup $t @($suites[$mid..($suites.Count - 1)])
+            if ($c1 -eq 0 -and $c2 -eq 0) { return 0 } else { return 1 }
+          }
+          function Invoke-TargetBySuites($t) {
+            $raw = Invoke-ListTests $t
+            if ($null -eq $raw) { return 2 }
+            $lines = @($raw | Where-Object { $null -ne $_ })
+            if ($lines.Count -eq 0) { return 2 }
+            $bySuite = @{}
+            $order = @()
+            foreach ($line in $lines) {
+              $id = $line.Trim()
+              $suite = (($id -replace "^RepoPrompt${t}Tests\.", "") -split "/")[0]
+              if (-not $suite -or $suite -match "\.") { return 2 }
+              if (-not $bySuite.ContainsKey($suite)) {
+                $bySuite[$suite] = [pscustomobject]@{ Name = $suite; Chars = 0 }
+                $order += $suite
+              }
+              $bySuite[$suite].Chars += $id.Length + 1
+            }
+            $groups = @()
+            $cur = @()
+            $curChars = 0
+            foreach ($name in $order) {
+              $s = $bySuite[$name]
+              if ($cur.Count -gt 0 -and ($curChars + $s.Chars) -gt 16000) {
+                $groups += , @($cur)
+                $cur = @()
+                $curChars = 0
+              }
+              $cur += $s
+              $curChars += $s.Chars
+            }
+            if ($cur.Count -gt 0) { $groups += , @($cur) }
+            Write-Host "RepoPrompt${t}Tests`: $($order.Count) suites in $($groups.Count) group(s)"
+            $all = 0
+            foreach ($g in $groups) {
+              if ((Invoke-SuiteGroup $t $g) -ne 0) { $all = 1 }
+            }
+            return $all
+          }
+          # Fallback when test listing is unavailable: split a failing
+          # chunk recursively by suite-initial ranges; a single initial
+          # that still fails splits once by second character. Depth is
+          # capped at the second character so a single oversized suite
+          # fails visibly instead of recursing into test-name matching
+          # (which could match nothing). Failed 206 attempts abort in
+          # seconds, so probing costs little, and a real test failure
+          # reappears inside its smallest chunk.
           function Invoke-FilterChunk($base, $chars, $depth = 0) {
             if ($chars.Length -eq 1) {
               $pattern = "${base}${chars}"
@@ -132,9 +203,15 @@ jobs:
           $targets = @("Platform","RegexCore","CodeMapCore","WorkspaceCore","ProviderQuota","AIContracts","AgentProviderContracts","Foundation","Instrumentation","Shared","Process","SettingsCore","DomainRuntime","Persistence","FileSystem","VCS","WorkspaceContext","SecureStorage","AgentRuntime","MCPServer","MCPCore","DaemonCore")
           foreach ($t in $targets) {
             Write-Host "=== RepoPrompt${t}Tests ==="
-            $code = Invoke-FilterChunk "^RepoPrompt${t}Tests\." "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-            # Suite types are letter-initial, so the chunked ranges above
-            # cover every suite in these targets.
+            $code = Invoke-TargetTests "^RepoPrompt${t}Tests"
+            if ($code -ne 0) {
+              Write-Host "RepoPrompt${t}Tests full run failed (exit $code); retrying by suite groups"
+              $code = Invoke-TargetBySuites $t
+              if ($code -eq 2) {
+                Write-Host "RepoPrompt${t}Tests suite listing unavailable; falling back to prefix chunks"
+                $code = Invoke-FilterChunk "^RepoPrompt${t}Tests\." "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+              }
+            }
             if ($code -ne 0) { exit 1 }
           }
       - name: Build repoprompt-mcp.exe and run live daemon smoke
