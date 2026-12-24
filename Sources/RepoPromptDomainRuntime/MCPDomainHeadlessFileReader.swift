@@ -124,12 +124,12 @@ package enum MCPDomainHeadlessFileReader {
         precondition(chunkSize > 0)
         let fd = try openWithoutSymlinks(path)
         Self.debugMark("openWithoutSymlinks ok")
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? handle.close() }
+        defer { _ = rpce_close_fd(fd) }
         var before = rpce_stat_t()
         guard rpce_fstat_fd(fd, &before) == 0 else { throw ReadError.changedDuringRead }
         guard before.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG) else { throw ReadError.notRegularFile }
         guard before.st_size <= Int64(maximumBytes) else { throw ReadError.tooLarge }
+        Self.debugMark("fstat ok")
         var selection = Lines(startLine: startLine, limit: limit)
         var line = Data()
         var bytesRead = 0
@@ -137,8 +137,20 @@ package enum MCPDomainHeadlessFileReader {
         var finished = false
         while !finished {
             try cancellation.check()
-            let chunk = try handle.read(upToCount: min(chunkSize, maximumBytes - bytesRead + 1)) ?? Data()
-            Self.debugMark("handle read ok")
+            // Read via the fd shim instead of FileHandle: on Windows the
+            // traversal leaf fd carries FILE_FLAG_OPEN_REPARSE_POINT
+            // (O_NOFOLLOW) and corelibs FileHandle.read kills the bundle
+            // on it, while rpce_pread_fd (used by slot admission) works.
+            let want = min(chunkSize, maximumBytes - bytesRead + 1)
+            var buffer = [UInt8](repeating: 0, count: want)
+            let readCount = buffer.withUnsafeMutableBufferPointer {
+                rpce_pread_fd(fd, $0.baseAddress, want, Int64(bytesRead))
+            }
+            guard readCount >= 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO, userInfo: [NSFilePathErrorKey: path])
+            }
+            Self.debugMark("pread ok")
+            let chunk = Data(buffer.prefix(Int(readCount)))
             bytesRead += chunk.count
             guard bytesRead <= maximumBytes else { throw ReadError.tooLarge }
             didReadChunk(bytesRead)
