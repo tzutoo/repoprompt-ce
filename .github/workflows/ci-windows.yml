@@ -75,14 +75,18 @@ jobs:
           # (GNU timeout from Git for Windows, exit 124) with one
           # retry to absorb intermittent bundle-startup hangs. The
           # first invocation's full-graph build is incremental for
-          # every later target. Bare `timeout` resolves to the Windows
-          # TIMEOUT.exe (no command execution), so call Git's GNU
-          # timeout by full path.
-          $gnuTimeout = "C:\Program Files\Git\usr\bin\timeout.exe"
-          if (-not (Test-Path $gnuTimeout)) { $gnuTimeout = "timeout" }
+          # every later target. Per-target timeout must kill the whole
+          # process tree: GNU timeout only signals the swift driver,
+          # leaving an orphaned test bundle that poisons the retry
+          # (run 51499430174: first attempt and both halves hung).
+          # Start-Process + taskkill /T reaps driver and bundle alike.
           function Invoke-TargetTests($filter) {
-            & $gnuTimeout 1800 swift test -j 1 --filter $filter
-            return $LASTEXITCODE
+            $p = Start-Process -FilePath "swift" -ArgumentList @("test", "-j", "1", "--filter", $filter) -NoNewWindow -PassThru
+            if (-not $p.WaitForExit(1800000)) {
+              taskkill /PID $p.Id /T /F 2>$null | Out-Null
+              return 124
+            }
+            return $p.ExitCode
           }
           $targets = @("Platform","RegexCore","CodeMapCore","WorkspaceCore","ProviderQuota","AIContracts","AgentProviderContracts","Foundation","Instrumentation","Shared","Process","SettingsCore","DomainRuntime","Persistence","FileSystem","VCS","WorkspaceContext","SecureStorage","AgentRuntime","MCPServer","MCPCore","DaemonCore")
           foreach ($t in $targets) {
