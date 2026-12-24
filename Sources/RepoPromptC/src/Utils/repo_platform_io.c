@@ -348,7 +348,7 @@ static int rpce_stat_handle(HANDLE handle, rpce_stat_t *out) {
 /* Resolves dirfd+name to a malloc'd wide path (dirfd < 0 = name as-is).
    Absolute names win outright, mirroring openat semantics closely enough
    for this layer's fences, which always pass relative names. */
-static wchar_t *rpce_join_dir_path(int dirfd, const char *utf8_name) {
+static wchar_t *rpce_join_dir_path_inner(int dirfd, const char *utf8_name) {
     if (!utf8_name) {
         errno = EINVAL;
         return NULL;
@@ -394,6 +394,37 @@ static wchar_t *rpce_join_dir_path(int dirfd, const char *utf8_name) {
     }
     wcscat(joined, wide_name);
     return joined;
+}
+
+/* Long paths (>= 240 wide chars) are returned in verbatim form
+   (\\?\ prefix, backslashes only) so CreateFileW and friends are
+   not limited by MAX_PATH (260). Verbatim paths skip Win32
+   normalization, so only absolute drive/UNC paths qualify.
+   Run 51547700771: OracleGroup temp paths reached ~299 chars
+   and failed with ERROR_PATH_NOT_FOUND (temp_open_failed_2). */
+static wchar_t *rpce_join_dir_path(int dirfd, const char *utf8_name) {
+    wchar_t *joined = rpce_join_dir_path_inner(dirfd, utf8_name);
+    if (!joined) return NULL;
+    size_t length = wcslen(joined);
+    if (length < 240) return joined;
+    if (length >= 4 && joined[0] == L'\\' && joined[1] == L'\\' && joined[2] == L'?' && joined[3] == L'\\') {
+        return joined;
+    }
+    int is_unc = joined[0] == L'\\' && joined[1] == L'\\';
+    int is_drive = joined[0] && joined[1] == L':' && (joined[2] == L'\\' || joined[2] == L'/');
+    if (!is_unc && !is_drive) return joined;
+    const wchar_t *prefix = is_unc ? L"\\\\?\\UNC\\" : L"\\\\?\\";
+    const wchar_t *body = is_unc ? joined + 2 : joined;
+    size_t prefix_length = wcslen(prefix);
+    wchar_t *verbatim = (wchar_t *)malloc((prefix_length + wcslen(body) + 1) * sizeof(wchar_t));
+    if (!verbatim) return joined;
+    wcscpy(verbatim, prefix);
+    wcscpy(verbatim + prefix_length, body);
+    for (size_t i = prefix_length; verbatim[i]; i++) {
+        if (verbatim[i] == L'/') verbatim[i] = L'\\';
+    }
+    free(joined);
+    return verbatim;
 }
 
 static int rpce_stat_wide(const wchar_t *wide_path, int follow, rpce_stat_t *out) {
