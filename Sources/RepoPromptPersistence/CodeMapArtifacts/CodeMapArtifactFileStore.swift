@@ -1083,6 +1083,7 @@ package struct CodeMapArtifactFileStore {
               try descriptorIdentity.isSecureRegularFile(in: parent.identity.device),
               descriptorIdentity.permissions == expectedMode
         else {
+            debugMark("identity mismatch name=\(name) desc=\(descriptorIdentity) path=\(pathIdentity) secure=\(try? descriptorIdentity.isSecureRegularFile(in: parent.identity.device))")
             throw CodeMapArtifactFileStoreError.insecureLeaf
         }
         return descriptorIdentity
