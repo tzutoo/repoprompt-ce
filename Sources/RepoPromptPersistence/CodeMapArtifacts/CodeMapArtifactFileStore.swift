@@ -596,28 +596,9 @@ package struct CodeMapArtifactFileStore {
         case corrupt(FileIdentity)
     }
 
-    /// Temporary Windows stage marks while read-back failures on
-    /// Windows CI are root-caused; remove with the fix.
-    private static func debugMark(_ stage: String) {
-        #if os(Windows)
-            FileHandle.standardError.write(Data("[codemap-store] \(stage)\n".utf8))
-        #endif
-    }
-
-    private static func debugFDPath(_ fd: Int32) -> String {
-        var buffer = [CChar](repeating: 0, count: 4096)
-        let result = buffer.withUnsafeMutableBufferPointer { buffer -> Int32 in
-            guard let base = buffer.baseAddress else { return -1 }
-            return rpce_fd_path(fd, base, buffer.count)
-        }
-        guard result > 0 else { return "<fdpath=\(result) errno=\(errno)>" }
-        return String(cString: buffer)
-    }
-
     private func readLeaf(parent: DirectoryDescriptor, key: CodeMapArtifactKey) throws -> LeafRead {
         let name = key.storageDigestHex
         let descriptor = openat(parent.rawValue, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
-        Self.debugMark("readLeaf parent=\(Self.debugFDPath(parent.rawValue)) name=\(name) open=\(descriptor) errno=\(errno)")
         if descriptor < 0, errno == ENOENT {
             return .missing
         }
@@ -630,22 +611,16 @@ package struct CodeMapArtifactFileStore {
             name: name,
             expectedMode: Self.fileMode
         )
-        Self.debugMark("readLeaf identity type=\(identity.type) perms=\(identity.permissions) size=\(identity.size) links=\(identity.linkCount)")
         guard identity.size >= 0,
               identity.size <= Int64(containerPolicy.maximumContainerByteCount),
               let byteCount = Int(exactly: identity.size)
         else {
-            Self.debugMark("readLeaf corrupt size")
             return .corrupt(identity)
         }
         do {
             _ = try preflightContainer(descriptor, fileByteCount: byteCount, key: key)
-        } catch {
-            Self.debugMark("readLeaf preflight failed: \(error)")
-            if error is CodeMapArtifactContainerError {
-                return .corrupt(identity)
-            }
-            throw error
+        } catch is CodeMapArtifactContainerError {
+            return .corrupt(identity)
         }
         guard try Self.fileIdentity(descriptor) == identity,
               try Self.pathIdentity(parent: parent, name: name) == identity
@@ -677,7 +652,6 @@ package struct CodeMapArtifactFileStore {
             }
             return .valid(data, decoded)
         } catch is CodeMapArtifactContainerError {
-            Self.debugMark("readLeaf decode corrupt")
             return .corrupt(identity)
         }
     }
@@ -738,7 +712,6 @@ package struct CodeMapArtifactFileStore {
             parent.rawValue,
             destination
         )
-        Self.debugMark("publish parent=\(Self.debugFDPath(parent.rawValue)) dest=\(destination) rename result=\(renameResult) errno=\(errno)")
         guard renameResult == 0 else {
             if errno == EEXIST {
                 return false
@@ -1083,7 +1056,6 @@ package struct CodeMapArtifactFileStore {
               try descriptorIdentity.isSecureRegularFile(in: parent.identity.device),
               descriptorIdentity.permissions == expectedMode
         else {
-            debugMark("identity mismatch name=\(name) desc=\(descriptorIdentity) path=\(pathIdentity) secure=\(try? descriptorIdentity.isSecureRegularFile(in: parent.identity.device))")
             throw CodeMapArtifactFileStoreError.insecureLeaf
         }
         return descriptorIdentity

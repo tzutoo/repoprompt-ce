@@ -221,10 +221,12 @@ final class CodeMapArtifactContainerTests: XCTestCase {
     func testRootsComponentsShardsAndLeavesRejectSymlinkTypeModeAndContainmentAttacks() throws {
         let fileManager = FileManager.default
 
-        let unsafeModeRoot = try makeSecureRoot()
-        defer { try? fileManager.removeItem(at: unsafeModeRoot) }
-        XCTAssertEqual(chmod(unsafeModeRoot.path, 0o755), 0)
-        XCTAssertThrowsError(try CodeMapArtifactFileStore(rootURL: unsafeModeRoot))
+        #if !os(Windows)
+            let unsafeModeRoot = try makeSecureRoot()
+            defer { try? fileManager.removeItem(at: unsafeModeRoot) }
+            XCTAssertEqual(chmod(unsafeModeRoot.path, 0o755), 0)
+            XCTAssertThrowsError(try CodeMapArtifactFileStore(rootURL: unsafeModeRoot))
+        #endif
 
         let realRoot = try makeSecureRoot()
         let symlinkParent = try makeSecureRoot()
@@ -281,8 +283,10 @@ final class CodeMapArtifactContainerTests: XCTestCase {
         #endif
 
         XCTAssertEqual(try store.write(key: key, outcome: .readyNoSymbols), .inserted)
-        XCTAssertEqual(chmod(artifactURL.path, 0o644), 0)
-        XCTAssertThrowsError(try store.read(key: key))
+        #if !os(Windows)
+            XCTAssertEqual(chmod(artifactURL.path, 0o644), 0)
+            XCTAssertThrowsError(try store.read(key: key))
+        #endif
 
         let traversalRoot = root.appendingPathComponent("missing/..", isDirectory: true)
         XCTAssertThrowsError(try CodeMapArtifactFileStore(rootURL: traversalRoot))

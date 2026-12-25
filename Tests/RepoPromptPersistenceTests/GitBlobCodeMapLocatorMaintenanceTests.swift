@@ -48,6 +48,9 @@ import XCTest
         }
 
         func testChangedBytesAndInsecureLeavesCannotReuseValidation() async throws {
+            #if os(Windows)
+                try XCTSkipIf(true, "Insecure-leaf detection needs POSIX permission modes; synthesized modes cannot represent 0644")
+            #endif
             let fixture = try await makeFixture(count: 1)
             let store = try GitBlobCodeMapLocatorStore(rootURL: fixture.root)
             let association = fixture.associations[0]

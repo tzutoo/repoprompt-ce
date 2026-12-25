@@ -568,8 +568,8 @@ package actor CodeMapRootManifestStore {
         self.accessEpochSeconds = accessEpochSeconds
         let lockAnchor = try Self.openRootParent(rootURL)
         let rootLockAnchor = try Self.openVerifiedRoot(rootURL)
-        try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
-        defer { Self.unlock(rootLockAnchor.rawValue) }
+        let lockToken = try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
+        defer { Self.unlock(lockToken) }
         guard Self.rootParentIsCurrent(lockAnchor, rootURL: rootURL) else {
             throw CodeMapRootManifestStoreError.insecureDirectory
         }
@@ -1183,8 +1183,8 @@ package actor CodeMapRootManifestStore {
         // This is the last suspension before synchronous persistence/reconciliation. Once
         // entered, its scan cannot be preempted; no subsequent publication is admitted on ON.
         guard await !globalCodeMapsDisabled(), !Task.isCancelled else { throw CancellationError() }
-        try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
-        defer { Self.unlock(rootLockAnchor.rawValue) }
+        let lockToken = try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
+        defer { Self.unlock(lockToken) }
         guard Self.rootParentIsCurrent(lockAnchor, rootURL: rootURL),
               Self.layoutIsCurrent(layout, rootURL: rootURL)
         else {
@@ -1551,8 +1551,8 @@ package actor CodeMapRootManifestStore {
     package func removeNamespace(_ namespace: CodeMapRootManifestNamespace) async throws -> Bool {
         let layout = try Self.openLayout(rootURL: rootURL, lockedRoot: rootLockAnchor, create: false)
         await hooks.beforeMaintenanceLock()
-        try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
-        defer { Self.unlock(rootLockAnchor.rawValue) }
+        let lockToken = try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
+        defer { Self.unlock(lockToken) }
         guard Self.rootParentIsCurrent(lockAnchor, rootURL: rootURL),
               Self.layoutIsCurrent(layout, rootURL: rootURL),
               let shard = try Self.openOwnedDirectory(
@@ -1621,8 +1621,8 @@ package actor CodeMapRootManifestStore {
     package func accounting(maximumEntries: Int? = nil) async throws -> CodeMapRootManifestAccounting {
         let layout = try Self.openLayout(rootURL: rootURL, lockedRoot: rootLockAnchor, create: false)
         await hooks.beforeMaintenanceLock()
-        try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
-        defer { Self.unlock(rootLockAnchor.rawValue) }
+        let lockToken = try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
+        defer { Self.unlock(lockToken) }
         guard Self.rootParentIsCurrent(lockAnchor, rootURL: rootURL),
               Self.layoutIsCurrent(layout, rootURL: rootURL)
         else {
@@ -1653,8 +1653,8 @@ package actor CodeMapRootManifestStore {
     private func performMaintenance(maximumEntries: Int?) async throws -> CodeMapRootManifestMaintenanceResult {
         let layout = try Self.openLayout(rootURL: rootURL, lockedRoot: rootLockAnchor, create: false)
         await hooks.beforeMaintenanceLock()
-        try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
-        defer { Self.unlock(rootLockAnchor.rawValue) }
+        let lockToken = try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
+        defer { Self.unlock(lockToken) }
         guard Self.rootParentIsCurrent(lockAnchor, rootURL: rootURL),
               Self.layoutIsCurrent(layout, rootURL: rootURL)
         else {
@@ -1749,8 +1749,8 @@ package actor CodeMapRootManifestStore {
         descriptor: Int32
     ) async throws {
         await hooks.beforeMaintenanceLock()
-        try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
-        defer { Self.unlock(rootLockAnchor.rawValue) }
+        let lockToken = try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
+        defer { Self.unlock(lockToken) }
         guard Self.rootParentIsCurrent(lockAnchor, rootURL: rootURL),
               Self.layoutIsCurrent(layout, rootURL: rootURL),
               Self.directoryIsCurrent(shard, parent: layout.manifests, name: String(name.prefix(2))),
@@ -2044,8 +2044,8 @@ package actor CodeMapRootManifestStore {
     ) async throws -> Bool {
         let layout = try Self.openLayout(rootURL: rootURL, lockedRoot: rootLockAnchor, create: false)
         await hooks.beforeMaintenanceLock()
-        try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
-        defer { Self.unlock(rootLockAnchor.rawValue) }
+        let lockToken = try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
+        defer { Self.unlock(lockToken) }
         guard Self.rootParentIsCurrent(lockAnchor, rootURL: rootURL),
               Self.layoutIsCurrent(layout, rootURL: rootURL)
         else {
@@ -3096,14 +3096,39 @@ package actor CodeMapRootManifestStore {
         }
     }
 
-    private static func lock(_ descriptor: Int32, operation: String) throws {
-        while flock(descriptor, LOCK_EX) != 0 {
-            guard errno == EINTR else { throw ioError(operation) }
-        }
+    private struct DirectoryLockToken {
+        let descriptor: Int32
+        let lockFileDescriptor: Int32
     }
 
-    private static func unlock(_ descriptor: Int32) {
-        while flock(descriptor, LOCK_UN) != 0, errno == EINTR {}
+    private static func lock(_ descriptor: Int32, operation: String) throws -> DirectoryLockToken {
+        while flock(descriptor, LOCK_EX) != 0 {
+            if errno == EINTR { continue }
+            // Windows LockFileEx refuses directory handles (EINVAL);
+            // lock a dedicated lock file inside the directory instead,
+            // which moves with the directory like the anchor itself.
+            // POSIX directory flock succeeds above, so this fallback
+            // never runs there.
+            let lockFileDescriptor = openat(descriptor, ".manifest-anchor.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+            guard lockFileDescriptor >= 0 else { throw ioError(operation) }
+            while flock(lockFileDescriptor, LOCK_EX) != 0 {
+                guard errno == EINTR else {
+                    PlatformPOSIX.close(lockFileDescriptor)
+                    throw ioError(operation)
+                }
+            }
+            return DirectoryLockToken(descriptor: descriptor, lockFileDescriptor: lockFileDescriptor)
+        }
+        return DirectoryLockToken(descriptor: descriptor, lockFileDescriptor: -1)
+    }
+
+    private static func unlock(_ token: DirectoryLockToken) {
+        if token.lockFileDescriptor >= 0 {
+            while flock(token.lockFileDescriptor, LOCK_UN) != 0, errno == EINTR {}
+            PlatformPOSIX.close(token.lockFileDescriptor)
+        } else {
+            while flock(token.descriptor, LOCK_UN) != 0, errno == EINTR {}
+        }
     }
 
     private static func adding(_ lhs: Int, _ rhs: Int) throws -> Int {
