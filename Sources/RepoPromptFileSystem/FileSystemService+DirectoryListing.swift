@@ -663,6 +663,15 @@ package extension FileSystemService {
                 ))
             }
 
+            #if DEBUG
+                // POSIX consults the fault hook on the terminating readdir
+                // call too (callIndex == total entries including "." / "..");
+                // tests fault there to mutate the directory mid-scan.
+                if let fault = readdirFaultForTesting, let code = fault(path, entryCount) {
+                    throw DirectoryListingError.readFailed(path, posixCode: code)
+                }
+            #endif
+
             return DirectoryScanResult(
                 entries: entries,
                 hasGitignore: hasGitignore,

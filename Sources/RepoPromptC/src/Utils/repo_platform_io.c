@@ -344,6 +344,8 @@ static int rpce_io_map_error(DWORD error) {
     case ERROR_SHARING_VIOLATION:
     case ERROR_LOCK_VIOLATION:
         return EBUSY;
+    case ERROR_TOO_MANY_LINKS:
+        return ELOOP;
     default:
         return EIO;
     }
@@ -475,12 +477,135 @@ static wchar_t *rpce_join_dir_path(int dirfd, const char *utf8_name) {
     return verbatim;
 }
 
+typedef struct rpce_reparse_data {
+    DWORD ReparseTag;
+    WORD ReparseDataLength;
+    WORD Reserved;
+    WORD SubstituteNameOffset;
+    WORD SubstituteNameLength;
+    WORD PrintNameOffset;
+    WORD PrintNameLength;
+    DWORD Flags;
+    WCHAR PathBuffer[1];
+} rpce_reparse_data_t;
+
+#ifndef IO_REPARSE_TAG_MOUNT_POINT
+#define IO_REPARSE_TAG_MOUNT_POINT 0xA0000003
+#endif
+#ifndef IO_REPARSE_TAG_SYMLINK
+#define IO_REPARSE_TAG_SYMLINK 0xA000000C
+#endif
+/* FSCTL_GET_REPARSE_POINT (winioctl.h is not pulled in under LEAN_AND_MEAN). */
+#define RPCE_FSCTL_GET_REPARSE_POINT 0x000900A8
+
+/* CreateFileW on a symlink loop fails with an unmapped Win32 error that
+   rpce_io_map_error collapses to EIO, while POSIX stat fails with ELOOP.
+   Walk the final component's reparse chain by file identity: revisiting a
+   link, or exceeding the POSIX-style 40-hop traversal bound, is a loop.
+   Intermediate-component loops are not detected here. */
+static int rpce_wide_path_is_symlink_loop(const wchar_t *wide_path) {
+    wchar_t current[4096];
+    if (wcslen(wide_path) >= 4096) return 0;
+    wcscpy(current, wide_path);
+    DWORD seen_volumes[40];
+    ULONGLONG seen_indexes[40];
+    int seen_count = 0;
+    for (int hop = 0; hop <= 40; hop++) {
+        HANDLE handle = CreateFileW(current, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    NULL, OPEN_EXISTING,
+                                    FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (handle == INVALID_HANDLE_VALUE) return 0;
+        BY_HANDLE_FILE_INFORMATION info;
+        if (!GetFileInformationByHandle(handle, &info) ||
+            !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            CloseHandle(handle);
+            return 0;
+        }
+        ULONGLONG file_index = ((ULONGLONG)info.nFileIndexHigh << 32) | info.nFileIndexLow;
+        for (int i = 0; i < seen_count; i++) {
+            if (seen_volumes[i] == info.dwVolumeSerialNumber && seen_indexes[i] == file_index) {
+                CloseHandle(handle);
+                return 1;
+            }
+        }
+        if (seen_count < 40) {
+            seen_volumes[seen_count] = info.dwVolumeSerialNumber;
+            seen_indexes[seen_count] = file_index;
+            seen_count++;
+        }
+        if (hop == 40) {
+            CloseHandle(handle);
+            return 1;
+        }
+        wchar_t buffer[16384];
+        DWORD bytes = 0;
+        BOOL ok = DeviceIoControl(handle, RPCE_FSCTL_GET_REPARSE_POINT, NULL, 0,
+                                  buffer, sizeof(buffer), &bytes, NULL);
+        CloseHandle(handle);
+        if (!ok || bytes < sizeof(rpce_reparse_data_t)) return 0;
+        rpce_reparse_data_t *reparse = (rpce_reparse_data_t *)buffer;
+        if (reparse->ReparseTag != IO_REPARSE_TAG_SYMLINK &&
+            reparse->ReparseTag != IO_REPARSE_TAG_MOUNT_POINT) {
+            return 0;
+        }
+        if ((const char *)reparse->PathBuffer + reparse->SubstituteNameOffset + reparse->SubstituteNameLength >
+            (const char *)buffer + bytes) {
+            return 0;
+        }
+        const WCHAR *substitute = (const WCHAR *)((const char *)reparse->PathBuffer + reparse->SubstituteNameOffset);
+        size_t substitute_len = reparse->SubstituteNameLength / sizeof(WCHAR);
+        if (substitute_len >= 4096) return 0;
+        wchar_t target[4096];
+        memcpy(target, substitute, substitute_len * sizeof(WCHAR));
+        target[substitute_len] = L'\0';
+        const wchar_t *body = target;
+        if (body[0] == L'\\' && body[1] == L'?' && body[2] == L'?' && body[3] == L'\\') {
+            body += 4;
+        }
+        wchar_t next[4096];
+        if ((body[0] != L'\0' && body[1] == L':') || (body[0] == L'\\' && body[1] == L'\\')) {
+            if (wcslen(body) >= 4096) return 0;
+            wcscpy(next, body);
+        } else if (body[0] == L'\\') {
+            size_t prefix_len = 0;
+            if (current[0] == L'\\' && current[1] == L'\\' && current[2] == L'?' && current[3] == L'\\' &&
+                current[4] != L'\0' && current[5] == L':') {
+                prefix_len = 6;
+            } else if (current[0] != L'\0' && current[1] == L':') {
+                prefix_len = 2;
+            } else {
+                return 0;
+            }
+            if (prefix_len + wcslen(body) >= 4096) return 0;
+            memcpy(next, current, prefix_len * sizeof(WCHAR));
+            wcscpy(next + prefix_len, body);
+        } else {
+            wchar_t *slash = wcsrchr(current, L'\\');
+            wchar_t *forward = wcsrchr(current, L'/');
+            if (forward != NULL && (slash == NULL || forward > slash)) slash = forward;
+            if (slash == NULL) return 0;
+            size_t dir_len = (size_t)(slash - current);
+            if (dir_len + 1 + wcslen(body) >= 4096) return 0;
+            memcpy(next, current, dir_len * sizeof(WCHAR));
+            next[dir_len] = L'\\';
+            wcscpy(next + dir_len + 1, body);
+        }
+        wcscpy(current, next);
+    }
+    return 1;
+}
+
 static int rpce_stat_wide(const wchar_t *wide_path, int follow, rpce_stat_t *out) {
     DWORD flags = FILE_FLAG_BACKUP_SEMANTICS | (follow ? 0 : FILE_FLAG_OPEN_REPARSE_POINT);
     HANDLE handle = CreateFileW(wide_path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                 NULL, OPEN_EXISTING, flags, NULL);
     if (handle == INVALID_HANDLE_VALUE) {
-        errno = rpce_io_map_error(GetLastError());
+        int mapped = rpce_io_map_error(GetLastError());
+        if (follow && rpce_wide_path_is_symlink_loop(wide_path)) {
+            errno = ELOOP;
+        } else {
+            errno = mapped;
+        }
         return -1;
     }
     int result = rpce_stat_handle(handle, out);
@@ -559,6 +684,15 @@ int rpce_open_at(int dirfd, const char *path, int oflags, uint32_t mode) {
     HANDLE handle = CreateFileW(full_path, access,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                 NULL, disposition, flags, NULL);
+    if (handle == INVALID_HANDLE_VALUE && access == GENERIC_READ &&
+        !(flags & FILE_FLAG_BACKUP_SEMANTICS)) {
+        /* POSIX open(dir, O_RDONLY) succeeds; CreateFileW refuses directory
+           handles without FILE_FLAG_BACKUP_SEMANTICS. Retry read-only opens
+           only, so write-mode opens of directories keep failing. */
+        handle = CreateFileW(full_path, access,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             NULL, disposition, flags | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    }
     DWORD create_error = handle == INVALID_HANDLE_VALUE ? GetLastError() : 0;
     free(full_path);
     if (handle == INVALID_HANDLE_VALUE) {
