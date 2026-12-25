@@ -728,41 +728,34 @@ int rpce_ftruncate_fd(int fd, int64_t length) {
 }
 
 int64_t rpce_pread_fd(int fd, void *buffer, size_t count, int64_t offset) {
-    HANDLE handle = (HANDLE)_get_osfhandle(fd);
-    if (!handle || handle == INVALID_HANDLE_VALUE) {
-        errno = EBADF;
-        return -1;
+    // Handles here are not opened FILE_FLAG_OVERLAPPED, so an
+    // OVERLAPPED struct is ignored by ReadFile/WriteFile and reads
+    // would start at the current position instead of offset
+    // (corrupting checksum-verified re-reads). Seek with the CRT.
+    if (_lseeki64(fd, offset, SEEK_SET) == -1) return -1;
+    int64_t total = 0;
+    while (total < (int64_t)count) {
+        size_t remaining = count - (size_t)total;
+        unsigned request = remaining > 0x3fffffff ? 0x3fffffff : (unsigned)remaining;
+        int result = _read(fd, (char *)buffer + total, request);
+        if (result < 0) return total > 0 ? total : -1;
+        if (result == 0) break;
+        total += result;
     }
-    OVERLAPPED overlapped;
-    ZeroMemory(&overlapped, sizeof(overlapped));
-    overlapped.Offset = (DWORD)(offset & 0xFFFFFFFFLL);
-    overlapped.OffsetHigh = (DWORD)((uint64_t)offset >> 32);
-    DWORD read_count = 0;
-    if (!ReadFile(handle, buffer, (DWORD)count, &read_count, &overlapped)) {
-        DWORD error = GetLastError();
-        if (error == ERROR_HANDLE_EOF) return 0;
-        errno = rpce_io_map_error(error);
-        return -1;
-    }
-    return (int64_t)read_count;
+    return total;
 }
 
 int64_t rpce_pwrite_fd(int fd, const void *buffer, size_t count, int64_t offset) {
-    HANDLE handle = (HANDLE)_get_osfhandle(fd);
-    if (!handle || handle == INVALID_HANDLE_VALUE) {
-        errno = EBADF;
-        return -1;
+    if (_lseeki64(fd, offset, SEEK_SET) == -1) return -1;
+    int64_t total = 0;
+    while (total < (int64_t)count) {
+        size_t remaining = count - (size_t)total;
+        unsigned request = remaining > 0x3fffffff ? 0x3fffffff : (unsigned)remaining;
+        int result = _write(fd, (const char *)buffer + total, request);
+        if (result <= 0) return total > 0 ? total : -1;
+        total += result;
     }
-    OVERLAPPED overlapped;
-    ZeroMemory(&overlapped, sizeof(overlapped));
-    overlapped.Offset = (DWORD)(offset & 0xFFFFFFFFLL);
-    overlapped.OffsetHigh = (DWORD)((uint64_t)offset >> 32);
-    DWORD written_count = 0;
-    if (!WriteFile(handle, buffer, (DWORD)count, &written_count, &overlapped)) {
-        errno = rpce_io_map_error(GetLastError());
-        return -1;
-    }
-    return (int64_t)written_count;
+    return total;
 }
 
 int rpce_dup_cloexec(int fd) {
