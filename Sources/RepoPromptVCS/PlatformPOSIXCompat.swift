@@ -25,8 +25,7 @@ import Foundation
     let AT_FDCWD: Int32 = -100
 
     let ELOOP: Int32 = 114 // toolchain <errno.h> value emitted by the rpce shim
-    let ENOTSUP: Int32 = 95
-    let ESTALE: Int32 = 116
+    let ESTALE: Int32 = 116 // ENOTSUP intentionally not defined here (overlay value matches shim)
 
     let LOCK_EX: Int32 = 2
     let LOCK_NB: Int32 = 4

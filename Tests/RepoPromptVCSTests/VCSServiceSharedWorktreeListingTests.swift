@@ -845,7 +845,7 @@ final class VCSReadRootAuthorizationTests: XCTestCase {
         try Data("outside".utf8).write(to: external.appendingPathComponent("outside-only.txt"))
         for args in [["init", "--quiet"], ["config", "core.worktree", external.path]] {
             let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            process.executableURL = ReviewGitRepositoryFixture.gitExecutableURL()
             process.arguments = ["-C", root.path] + args
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
@@ -969,7 +969,12 @@ final class VCSReadRootAuthorizationTests: XCTestCase {
         try Data("git".utf8).write(to: store.appendingPathComponent("type"))
         let pointer = store.appendingPathComponent("git_target")
         let service = VCSService(jjRunner: JJCommandRunner { _, _, _ in ("", "", 0) })
-        for path in [outside.path, whitespaceSibling.path, "../../../../outside", "git\0/../outside", "git\n", "", String(repeating: "./", count: 2100)] {
+        var malformedPointers = [outside.path, "../../../../outside", "git\0/../outside", "git\n", "", String(repeating: "./", count: 2100)]
+        #if !os(Windows)
+            // Win32 strips trailing spaces, so the whitespace sibling is the root there.
+            malformedPointers.insert(whitespaceSibling.path, at: 1)
+        #endif
+        for path in malformedPointers {
             try Data(path.utf8).write(to: pointer)
             let result = await service.resolveRepoForRead(at: root, authorizedRoots: [root])
             XCTAssertNil(result, "Unexpected grant for \(path.debugDescription)")
@@ -977,11 +982,14 @@ final class VCSReadRootAuthorizationTests: XCTestCase {
         try Data("git".utf8).write(to: pointer)
         let valid = await service.resolveRepoForRead(at: root, authorizedRoots: [root])
         XCTAssertEqual(valid?.backendKind, .jujutsu)
-        let literalSpaceTarget = store.appendingPathComponent("git ")
-        try FileManager.default.createDirectory(at: literalSpaceTarget, withIntermediateDirectories: true)
-        try Data("git ".utf8).write(to: pointer)
-        let validLiteralPath = await service.resolveRepoForRead(at: root, authorizedRoots: [root])
-        XCTAssertEqual(validLiteralPath?.backendKind, .jujutsu)
+        #if !os(Windows)
+            // A trailing-space directory name cannot exist distinctly on Windows.
+            let literalSpaceTarget = store.appendingPathComponent("git ")
+            try FileManager.default.createDirectory(at: literalSpaceTarget, withIntermediateDirectories: true)
+            try Data("git ".utf8).write(to: pointer)
+            let validLiteralPath = await service.resolveRepoForRead(at: root, authorizedRoots: [root])
+            XCTAssertEqual(validLiteralPath?.backendKind, .jujutsu)
+        #endif
         try Data("git".utf8).write(to: pointer)
         let commonFile = git.appendingPathComponent("commondir")
         try Data((outside.path + "\n").utf8).write(to: commonFile)
@@ -1010,7 +1018,7 @@ final class VCSReadRootAuthorizationTests: XCTestCase {
 
     private static func runFixtureGit(_ arguments: [String], at root: URL) throws {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.executableURL = ReviewGitRepositoryFixture.gitExecutableURL()
         process.arguments = ["-C", root.path] + arguments
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

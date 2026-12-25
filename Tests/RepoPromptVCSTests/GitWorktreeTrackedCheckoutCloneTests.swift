@@ -671,7 +671,7 @@ final class GitWorktreeTrackedCheckoutCloneTests: XCTestCase {
         let probe = fixture.sandbox.appendingPathComponent("hook-probe-\(UUID().uuidString)", isDirectory: true)
         try fixture.initializeRepository(at: probe)
         let list = Process()
-        list.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        list.executableURL = ReviewGitRepositoryFixture.gitExecutableURL()
         list.arguments = ["hook", "list", "post-checkout"]
         list.currentDirectoryURL = probe
         list.standardOutput = FileHandle.nullDevice

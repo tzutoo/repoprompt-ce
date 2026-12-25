@@ -72,6 +72,16 @@ public final class ReviewGitRepositoryFixture: Sendable {
             .lowercased()
     }
 
+    /// Platform git executable for direct `Process` launches (arguments must
+    /// not include a leading "git").
+    public static func gitExecutableURL() -> URL {
+        #if os(Windows)
+            return windowsGitExecutableURL()
+        #else
+            return URL(fileURLWithPath: "/usr/bin/git")
+        #endif
+    }
+
     #if os(Windows)
         private static func windowsGitExecutableURL() -> URL {
             let fileManager = FileManager.default
