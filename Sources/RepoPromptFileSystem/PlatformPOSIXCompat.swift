@@ -27,5 +27,5 @@ import Foundation
     let AT_FDCWD: Int32 = -100
     let AT_SYMLINK_NOFOLLOW: Int32 = 0x100
 
-    let ELOOP: Int32 = 40
+    let ELOOP: Int32 = 114 // toolchain <errno.h> value emitted by the rpce shim
 #endif

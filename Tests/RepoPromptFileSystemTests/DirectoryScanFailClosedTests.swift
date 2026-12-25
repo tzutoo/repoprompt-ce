@@ -19,11 +19,11 @@ import Foundation
 import RepoPromptPlatform
 import XCTest
 
-/// MSVC errno ELOOP; the rpce shim emits it for symlink loops on Windows,
-/// where the ucrt macro and the FileSystem compat constant would collide.
+/// Toolchain <errno.h> ELOOP; the rpce shim emits it for symlink loops on
+/// Windows, matching the FileSystem compat constant.
 private let loopErrno: Int32 = {
     #if os(Windows)
-        return 40
+        return 114
     #else
         return ELOOP
     #endif

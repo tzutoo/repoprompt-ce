@@ -31,5 +31,5 @@ import Foundation
     let W_OK: Int32 = 2
     let X_OK: Int32 = 1
 
-    let ELOOP: Int32 = 40
+    let ELOOP: Int32 = 114 // toolchain <errno.h> value emitted by the rpce shim
 #endif

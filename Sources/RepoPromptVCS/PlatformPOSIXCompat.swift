@@ -24,7 +24,7 @@ import Foundation
 
     let AT_FDCWD: Int32 = -100
 
-    let ELOOP: Int32 = 40
+    let ELOOP: Int32 = 114 // toolchain <errno.h> value emitted by the rpce shim
     let ENOTSUP: Int32 = 95
     let ESTALE: Int32 = 116
 
