@@ -510,7 +510,9 @@ final class CodeMapArtifactContainerTests: XCTestCase {
             })
         #endif
         let resolved = URL(fileURLWithPath: resolvedPath, isDirectory: true)
-        XCTAssertEqual(chmod(resolved.path, 0o700), 0)
+        #if !os(Windows)
+            XCTAssertEqual(chmod(resolved.path, 0o700), 0)
+        #endif
         return resolved
     }
 

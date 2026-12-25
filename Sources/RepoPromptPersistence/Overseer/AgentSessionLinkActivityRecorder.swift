@@ -201,7 +201,23 @@ package actor AgentSessionLinkActivityRecorder {
             }
         #endif
         Self.debugMark("directory checks ok")
-        guard flock(directoryFD, LOCK_EX | LOCK_NB) == 0 else { throw SessionCatalogError.filesystem(errno) }
+        var lockFD: Int32 = -1
+        if flock(directoryFD, LOCK_EX | LOCK_NB) != 0 {
+            // Windows LockFileEx refuses directory handles (EINVAL);
+            // lock a dedicated lock file inside the directory instead.
+            // POSIX flock on the directory succeeds above, so this
+            // fallback never runs there.
+            lockFD = openat(directoryFD, ".link-activity.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+            guard lockFD >= 0, flock(lockFD, LOCK_EX | LOCK_NB) == 0 else {
+                throw SessionCatalogError.filesystem(errno)
+            }
+        }
+        defer {
+            if lockFD >= 0 {
+                _ = flock(lockFD, LOCK_UN)
+                _ = rpce_close_fd(lockFD)
+            }
+        }
         Self.debugMark("flock ok")
         let existingSuffixes = try ["", "-journal", "-wal", "-shm"].compactMap { suffix -> String? in
             let path = url.path + suffix
