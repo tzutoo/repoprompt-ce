@@ -731,30 +731,42 @@ int64_t rpce_pread_fd(int fd, void *buffer, size_t count, int64_t offset) {
     // Handles here are not opened FILE_FLAG_OVERLAPPED, so an
     // OVERLAPPED struct is ignored by ReadFile/WriteFile and reads
     // would start at the current position instead of offset
-    // (corrupting checksum-verified re-reads). Seek with the CRT.
+    // (corrupting checksum-verified re-reads). Seek with the CRT,
+    // restoring the original position afterwards: POSIX pread does
+    // not move the shared file position, and callers rely on a
+    // following sequential read starting where it left off.
+    int64_t saved = _lseeki64(fd, 0, SEEK_CUR);
     if (_lseeki64(fd, offset, SEEK_SET) == -1) return -1;
     int64_t total = 0;
+    int failed = 0;
     while (total < (int64_t)count) {
         size_t remaining = count - (size_t)total;
         unsigned request = remaining > 0x3fffffff ? 0x3fffffff : (unsigned)remaining;
         int result = _read(fd, (char *)buffer + total, request);
-        if (result < 0) return total > 0 ? total : -1;
+        if (result < 0) {
+            failed = 1;
+            break;
+        }
         if (result == 0) break;
         total += result;
     }
+    if (saved >= 0) _lseeki64(fd, saved, SEEK_SET);
+    if (failed && total == 0) return -1;
     return total;
 }
 
 int64_t rpce_pwrite_fd(int fd, const void *buffer, size_t count, int64_t offset) {
+    int64_t saved = _lseeki64(fd, 0, SEEK_CUR);
     if (_lseeki64(fd, offset, SEEK_SET) == -1) return -1;
     int64_t total = 0;
     while (total < (int64_t)count) {
         size_t remaining = count - (size_t)total;
         unsigned request = remaining > 0x3fffffff ? 0x3fffffff : (unsigned)remaining;
         int result = _write(fd, (const char *)buffer + total, request);
-        if (result <= 0) return total > 0 ? total : -1;
+        if (result <= 0) break;
         total += result;
     }
+    if (saved >= 0) _lseeki64(fd, saved, SEEK_SET);
     return total;
 }
 
