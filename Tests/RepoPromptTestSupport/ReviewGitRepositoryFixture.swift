@@ -72,13 +72,40 @@ public final class ReviewGitRepositoryFixture: Sendable {
             .lowercased()
     }
 
+    #if os(Windows)
+        private static func windowsGitExecutableURL() -> URL {
+            let fileManager = FileManager.default
+            var candidates: [String] = []
+            if let path = ProcessInfo.processInfo.environment["PATH"] {
+                candidates += path.split(separator: ";").map { "\($0)\\git.exe" }
+            }
+            for key in ["ProgramFiles", "ProgramFiles(x86)"] {
+                if let base = ProcessInfo.processInfo.environment[key] {
+                    candidates.append("\(base)\\Git\\cmd\\git.exe")
+                }
+            }
+            if let localAppData = ProcessInfo.processInfo.environment["LOCALAPPDATA"] {
+                candidates.append("\(localAppData)\\Programs\\Git\\cmd\\git.exe")
+            }
+            for candidate in candidates where fileManager.isExecutableFile(atPath: candidate) {
+                return URL(fileURLWithPath: candidate)
+            }
+            return URL(fileURLWithPath: "git.exe")
+        }
+    #endif
+
     @discardableResult
     public func runGit(_ arguments: [String], at root: URL) throws -> String {
         let process = Process()
         let standardOutput = Pipe()
         let standardError = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["git"] + arguments
+        #if os(Windows)
+            process.executableURL = Self.windowsGitExecutableURL()
+            process.arguments = arguments
+        #else
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = ["git"] + arguments
+        #endif
         process.currentDirectoryURL = root
         process.standardOutput = standardOutput
         process.standardError = standardError

@@ -314,7 +314,16 @@ package actor GitService {
     }
 
     package init(
-        gitExecutableURL: URL = URL(fileURLWithPath: "/usr/bin/git"),
+        gitExecutableURL: URL = {
+            #if os(Windows)
+                // Bare name so CreateProcess searches PATH (the C spawn layer
+                // passes it as the command line). fileURLWithPath would
+                // absolutize against the process cwd and defeat the search.
+                URL(string: "git")!
+            #else
+                URL(fileURLWithPath: "/usr/bin/git")
+            #endif
+        }(),
         processAdmissionController: GitProcessAdmissionController = .shared,
         mutationLifecycleObserver: (any GitMutationLifecycleObserver)? = nil,
         processTerminationGrace: Duration = GitService.gitProcessTerminationGrace,

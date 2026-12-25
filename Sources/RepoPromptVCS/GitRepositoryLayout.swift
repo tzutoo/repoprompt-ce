@@ -92,8 +92,21 @@ package struct GitReadRepositoryBinding {
     package init(layout: GitRepositoryLayout) throws {
         self.layout = layout
         canonicalPaths = Self.paths(layout)
-        discoveryCeiling = URL(fileURLWithPath: canonicalPaths[0]).deletingLastPathComponent().path
-        guard !discoveryCeiling.contains(":") else { throw BindingError.unsupportedCeilingPath }
+        let ceiling = URL(fileURLWithPath: canonicalPaths[0]).deletingLastPathComponent().path
+        discoveryCeiling = ceiling
+        // A ":" in the ceiling would split into multiple GIT_CEILING_DIRECTORIES
+        // entries. On Windows the drive colon is part of every absolute path and
+        // is not a list separator, so exempt it.
+        let ceilingBody: String = {
+            #if os(Windows)
+                let chars = Array(ceiling)
+                if chars.count > 1, chars[1] == ":" {
+                    return String(chars.dropFirst(2))
+                }
+            #endif
+            return ceiling
+        }()
+        guard !ceilingBody.contains(":") else { throw BindingError.unsupportedCeilingPath }
         metadataIdentities = try Self.identities(layout)
         gitDirectoryIdentity = try Self.identity(URL(fileURLWithPath: canonicalPaths[2]))
         metadataContents = try Self.contents(layout, capturedPaths: canonicalPaths)
