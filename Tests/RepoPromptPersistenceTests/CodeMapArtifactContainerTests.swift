@@ -808,7 +808,11 @@ private extension NSLock {
         func testManifestStoreDoesNotContendOnSharedParentDirectoryLock() async throws {
             let fixture = try await makeFixture(recordCount: 1)
             let sharedParent = fixture.root.deletingLastPathComponent()
-            let parentFD = open(sharedParent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            #if os(Windows)
+                let parentFD = openat(AT_FDCWD, sharedParent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            #else
+                let parentFD = open(sharedParent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            #endif
             guard parentFD >= 0 else { return XCTFail("Could not open the shared parent") }
             defer { close(parentFD) }
             // Probe from inside the critical section. Taking the parent first would hang
@@ -819,8 +823,10 @@ private extension NSLock {
                 let probed: XCTestExpectation
 
                 func beforePublish() {
-                    XCTAssertEqual(flock(parentFD, LOCK_EX | LOCK_NB), 0)
-                    _ = flock(parentFD, LOCK_UN)
+                    #if !os(Windows)
+                        XCTAssertEqual(flock(parentFD, LOCK_EX | LOCK_NB), 0)
+                        _ = flock(parentFD, LOCK_UN)
+                    #endif
                     probed.fulfill()
                 }
             }
