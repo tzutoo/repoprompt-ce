@@ -603,6 +603,14 @@ package extension FileSystemService {
             var hasRepoIgnore = false
             var hasCursorignore = false
             for index in 0 ..< entryCount {
+                #if DEBUG
+                    // Mirror the POSIX readdir fault hook: the shim snapshot keeps
+                    // "." / ".." as the first entries, so the index matches the
+                    // POSIX zero-based readdir call count.
+                    if let fault = readdirFaultForTesting, let code = fault(path, index) {
+                        throw DirectoryListingError.readFailed(path, posixCode: code)
+                    }
+                #endif
                 let fileName = String(cString: names[index]!)
                 if fileName == "." || fileName == ".." { continue }
                 if Self.isRepoPromptTempFilename(fileName) { continue }

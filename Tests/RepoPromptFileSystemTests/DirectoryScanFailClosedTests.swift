@@ -916,6 +916,12 @@ private actor AsyncSignalGate {
 
     func wait() async {
         guard !signaled else { return }
+        // Bounded wait: a missed signal must fail the test's assertions, not
+        // hang the suite (Windows CI burned hours on an unbounded gate wait).
+        Task {
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            self.signal()
+        }
         await withCheckedContinuation { continuation in
             waiters.append(continuation)
         }
@@ -942,8 +948,23 @@ private actor AsyncStepGate {
 
     func waitUntilPaused(count: Int) async {
         guard pauseCount < count else { return }
+        // Bounded wait: if the expected pause never happens (e.g. a platform
+        // fault-injection gap), resume so assertions fail visibly instead of
+        // hanging the whole suite.
+        Task {
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            self.resumeAllTargetWaiters()
+        }
         await withCheckedContinuation { continuation in
             targetWaiters.append((count, continuation))
+        }
+    }
+
+    private func resumeAllTargetWaiters() {
+        let pending = targetWaiters
+        targetWaiters.removeAll()
+        for item in pending {
+            item.continuation.resume()
         }
     }
 
