@@ -145,7 +145,6 @@ package actor AgentSessionLinkActivityRecorder {
                 try Self.write(batch, generations: generations, to: url)
                 return true
             } catch {
-                Self.debugMark("flush dropped: \(error)")
                 Self.logger.warning("Dropped a link activity batch after a SQLite or filesystem failure.")
                 return false
             }
@@ -157,14 +156,6 @@ package actor AgentSessionLinkActivityRecorder {
         }
         scheduled = false
         scheduleIfNeeded()
-    }
-
-    /// Temporary Windows stage marks while the recorder flush drop on
-    /// Windows CI is root-caused; remove with the fix.
-    private static func debugMark(_ stage: String) {
-        #if os(Windows)
-            FileHandle.standardError.write(Data("[link-activity] \(stage)\n".utf8))
-        #endif
     }
 
     private static func write(_ batch: Batch, generations: [Link.Pair: UInt64], to url: URL) throws {
@@ -180,11 +171,9 @@ package actor AgentSessionLinkActivityRecorder {
             }
             ancestor.deleteLastPathComponent()
         }
-        Self.debugMark("ancestor loop ok")
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
         )
-        Self.debugMark("createdirectory ok")
         // Serialize recovery with other app instances using this directory. The advisory lock
         // requires no sidecar file and does not participate in continuity's locking.
         let directoryFD = openat(AT_FDCWD, directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -200,7 +189,6 @@ package actor AgentSessionLinkActivityRecorder {
                 throw SessionCatalogError.invalidRecord
             }
         #endif
-        Self.debugMark("directory checks ok")
         var lockFD: Int32 = -1
         if flock(directoryFD, LOCK_EX | LOCK_NB) != 0 {
             // Windows LockFileEx refuses directory handles (EINVAL);
@@ -218,7 +206,6 @@ package actor AgentSessionLinkActivityRecorder {
                 _ = rpce_close_fd(lockFD)
             }
         }
-        Self.debugMark("flock ok")
         let existingSuffixes = try ["", "-journal", "-wal", "-shm"].compactMap { suffix -> String? in
             let path = url.path + suffix
             var info = stat()

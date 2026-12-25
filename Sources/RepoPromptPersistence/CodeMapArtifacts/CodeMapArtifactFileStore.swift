@@ -604,10 +604,20 @@ package struct CodeMapArtifactFileStore {
         #endif
     }
 
+    private static func debugFDPath(_ fd: Int32) -> String {
+        var buffer = [CChar](repeating: 0, count: 4096)
+        let result = buffer.withUnsafeMutableBufferPointer { buffer -> Int32 in
+            guard let base = buffer.baseAddress else { return -1 }
+            return rpce_fd_path(fd, base, buffer.count)
+        }
+        guard result > 0 else { return "<fdpath=\(result) errno=\(errno)>" }
+        return String(cString: buffer)
+    }
+
     private func readLeaf(parent: DirectoryDescriptor, key: CodeMapArtifactKey) throws -> LeafRead {
         let name = key.storageDigestHex
         let descriptor = openat(parent.rawValue, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
-        Self.debugMark("readLeaf open=\(descriptor) errno=\(errno)")
+        Self.debugMark("readLeaf parent=\(Self.debugFDPath(parent.rawValue)) name=\(name) open=\(descriptor) errno=\(errno)")
         if descriptor < 0, errno == ENOENT {
             return .missing
         }
@@ -728,7 +738,7 @@ package struct CodeMapArtifactFileStore {
             parent.rawValue,
             destination
         )
-        Self.debugMark("publish rename result=\(renameResult) errno=\(errno)")
+        Self.debugMark("publish parent=\(Self.debugFDPath(parent.rawValue)) dest=\(destination) rename result=\(renameResult) errno=\(errno)")
         guard renameResult == 0 else {
             if errno == EEXIST {
                 return false
