@@ -1,5 +1,6 @@
 import Foundation
 import RepoPromptFileSystem
+import RepoPromptPlatform
 import RepoPromptShared
 
 package extension GitService {
@@ -342,7 +343,7 @@ package extension GitService {
             let rawPath = result.0.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !rawPath.isEmpty else { continue }
 
-            let candidate = if rawPath.hasPrefix("/") {
+            let candidate = if PlatformPath.isAbsoluteNativePath(rawPath) {
                 URL(fileURLWithPath: rawPath).standardizedFileURL
             } else {
                 layout.commonDir.appendingPathComponent(rawPath).standardizedFileURL

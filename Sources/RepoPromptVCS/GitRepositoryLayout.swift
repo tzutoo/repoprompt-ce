@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptPlatform
 
 package enum GitRepositoryKind: Equatable {
     case nonGit
@@ -168,7 +169,7 @@ package struct GitReadRepositoryBinding {
 
     package func validateOwnershipProbe(_ output: String) throws {
         let path = String(output.dropLast())
-        guard output.hasSuffix("\n"), path.hasPrefix("/"),
+        guard output.hasSuffix("\n"), PlatformPath.isAbsoluteNativePath(path),
               !path.contains("\n"), !path.contains("\r"), !path.contains("\0"),
               // Git may report on-disk casing while the captured URL retains user casing.
               // Compare filesystem identity, not lowercased spellings that can alias
@@ -383,7 +384,7 @@ public enum GitRepositoryLayoutResolver {
 
     private static func readMetadataPath(at url: URL, relativeTo base: URL) -> URL? {
         guard let path = readMetadataText(at: url) else { return nil }
-        return (path.hasPrefix("/") ? URL(fileURLWithPath: path) : base.appendingPathComponent(path)).standardizedFileURL
+        return (PlatformPath.isAbsoluteNativePath(path) ? URL(fileURLWithPath: path) : base.appendingPathComponent(path)).standardizedFileURL
     }
 
     // MARK: - Private Helpers
@@ -399,7 +400,7 @@ public enum GitRepositoryLayoutResolver {
         guard !pathStr.isEmpty else { return nil }
 
         // Resolve relative paths against the worktree root
-        let gitDirURL: URL = if pathStr.hasPrefix("/") {
+        let gitDirURL: URL = if PlatformPath.isAbsoluteNativePath(pathStr) {
             URL(fileURLWithPath: pathStr)
         } else {
             base.appendingPathComponent(pathStr)

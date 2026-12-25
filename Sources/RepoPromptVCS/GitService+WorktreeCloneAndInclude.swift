@@ -11,6 +11,7 @@ import Foundation
 import RepoPromptDomainRuntime
 import RepoPromptFileSystem
 import RepoPromptFoundation
+import RepoPromptPlatform
 
 package extension GitService {
     func copyWorktreeIncludeFilesIfRequested(
@@ -176,7 +177,7 @@ package extension GitService {
         let (hookPath, _, hookPathExitCode) = try await git(["rev-parse", "--git-path", "hooks/post-checkout"])
         guard hookPathExitCode == 0 else { return .ineligible(.gitCommandFailed) }
         let hookPathValue = trimmed(hookPath)
-        let hookURL = hookPathValue.hasPrefix("/")
+        let hookURL = PlatformPath.isAbsoluteNativePath(hookPathValue)
             ? URL(fileURLWithPath: hookPathValue)
             : sourceRoot.appendingPathComponent(hookPathValue)
         if FileManager.default.fileExists(atPath: hookURL.path) { return .ineligible(.postCheckoutHook) }

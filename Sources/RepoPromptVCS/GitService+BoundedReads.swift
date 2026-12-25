@@ -7,6 +7,7 @@ import Dispatch
 import Foundation
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
+import RepoPromptPlatform
 
 package extension GitService {
     func resolveGitBlobRepository(containing workspaceRoot: URL) async throws -> GitRepositoryLayout? {
@@ -230,7 +231,7 @@ package extension GitService {
         else {
             throw GitWorktreeInitializationError.malformedOutput("invalid config path")
         }
-        let url = value.hasPrefix("/")
+        let url = PlatformPath.isAbsoluteNativePath(value)
             ? URL(fileURLWithPath: value)
             : layout.workTreeRoot.appendingPathComponent(value)
         return url.standardizedFileURL
