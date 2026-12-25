@@ -23,9 +23,9 @@ package enum GitProcessRepositoryBinding {
 
 /// Cancellation handle returned by `GitProcessPipeDrain.monitor`. Wraps
 /// the platform dispatch source behind a cancel-only surface so Windows
-/// can substitute a timer source driven by `FileHandle.readabilityHandler`
-/// (there is no fd-based DispatchSourceRead there, and a timer source
-/// does not conform to DispatchSourceRead).
+/// can substitute a descriptor poll thread (there is no fd-based
+/// DispatchSourceRead there, and `FileHandle.readabilityHandler` crashes
+/// the Windows bundle for anonymous-pipe descriptors).
 package final class GitProcessPipeMonitorHandle: @unchecked Sendable {
     private let cancelAction: @Sendable () -> Void
 
@@ -91,22 +91,78 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
     /// closes the original descriptor, once dispatch has stopped monitoring it.
     static func monitor(_ handle: FileHandle, read: @escaping @Sendable () -> Bool) -> GitProcessPipeMonitorHandle {
         #if os(Windows)
-            // DispatchSourceRead has no fd-based variant on Windows. Drive
-            // the same readability closure from FileHandle's handler and
-            // hand back an inert timer source whose cancel handler tears
-            // the handler down, mirroring the cancel-closes-handle contract.
-            // Callers always cancel on termination, which breaks the
-            // handle -> handler -> source -> cancel-handler cycle.
-            let source = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
-            source.setCancelHandler {
-                handle.readabilityHandler = nil
-                try? handle.close()
+            // DispatchSourceRead has no fd-based variant on Windows, and
+            // FileHandle.readabilityHandler crashes the bundle when the
+            // corelibs monitor watches anonymous-pipe CRT descriptors.
+            // Poll the descriptor with the shim's PeekNamedPipe-based
+            // rpce_poll_fd on a dedicated thread instead, preserving the
+            // monitor contract: the poller owns closing the original
+            // handle exactly once, after dispatch has stopped.
+            final class PollBox: @unchecked Sendable {
+                private let lock = NSLock()
+                private var stopped = false
+                private var closed = false
+                weak var thread: Thread?
+
+                func stop() {
+                    lock.lock()
+                    stopped = true
+                    lock.unlock()
+                }
+
+                var isStopped: Bool {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    return stopped
+                }
+
+                var isClosed: Bool {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    return closed
+                }
+
+                func closeHandleOnce(_ close: () -> Void) {
+                    lock.lock()
+                    if closed {
+                        lock.unlock()
+                        return
+                    }
+                    closed = true
+                    lock.unlock()
+                    close()
+                }
             }
-            handle.readabilityHandler = { _ in
-                if read() { source.cancel() }
+
+            let box = PollBox()
+            let descriptor = handle.fileDescriptor
+            let thread = Thread {
+                while !box.isStopped {
+                    var revents: Int32 = 0
+                    let ready = rpce_poll_fd(descriptor, RPCE_POLLIN, 25, &revents)
+                    if box.isStopped { break }
+                    if ready > 0 || revents != 0 {
+                        if read() { break }
+                    } else if ready < 0, read() {
+                        break
+                    }
+                }
+                box.stop()
+                box.closeHandleOnce { try? handle.close() }
             }
-            source.resume()
-            return GitProcessPipeMonitorHandle { source.cancel() }
+            box.thread = thread
+            thread.name = "GitProcessPipeDrainPoll"
+            thread.start()
+            return GitProcessPipeMonitorHandle {
+                box.stop()
+                if Thread.current !== box.thread {
+                    // The poller wakes at least every 25ms and then owns the
+                    // close, mirroring the dispatch-source cancel contract.
+                    while !box.isClosed {
+                        Thread.sleep(forTimeInterval: 0.001)
+                    }
+                }
+            }
         #else
             let source = DispatchSource.makeReadSource(fileDescriptor: handle.fileDescriptor, queue: .global(qos: .userInitiated))
             #if canImport(Darwin)
