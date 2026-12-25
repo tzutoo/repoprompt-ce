@@ -314,9 +314,11 @@ int rpce_clone_file_fd_at(int src_fd, int dst_dir_fd, const char *dst_name, uint
 
 #define RPCE_O_NOFOLLOW 0x00100000
 #define RPCE_O_DIRECTORY 0x00200000
-#ifndef ELOOP
+/* Swift PlatformPOSIXCompat shims compare errno against ELOOP == 40 on
+   Windows. This toolchain's <errno.h> already defines ELOOP (114), so the
+   value must be forced, not defaulted. */
+#undef ELOOP
 #define ELOOP 40
-#endif
 #ifndef O_ACCMODE
 /* MSVC <fcntl.h> omits O_ACCMODE; access-mode bits occupy the low two bits. */
 #define O_ACCMODE 3
