@@ -535,10 +535,10 @@ final class GitWorktreeTrackedCheckoutCloneTests: XCTestCase {
             ".gitignore": ".env.local\nbuild/\n",
             ".worktreeinclude": ".env.local\n"
         ])
-        // Pin line-ending conversion off: Git for Windows defaults
-        // core.autocrlf=true globally, which would rewrite LF to CRLF in
-        // cloned/ordinary checkouts and break byte-parity assertions.
-        try fixture.runGit(["config", "core.autocrlf", "false"], at: root)
+        // Pin checkout line endings to LF: with `text=auto` attributes and
+        // no core.eol, Git for Windows checks out CRLF (native), breaking
+        // byte-parity assertions against the LF source files.
+        try fixture.runGit(["config", "core.eol", "lf"], at: root)
         XCTAssertEqual(chmod(root.appendingPathComponent("bin/run.sh").path, 0o755), 0)
         try FileManager.default.createSymbolicLink(
             atPath: root.appendingPathComponent("value-link").path,

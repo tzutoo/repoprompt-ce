@@ -50,15 +50,20 @@ public final class ReviewGitRepositoryFixture: Sendable {
     }
 
     public func write(_ contents: String, to relativePath: String, at root: URL) throws {
-        // Join by raw path string: URL.appendingPathComponent on Windows
-        // corelibs rewrites leading-space components and loses the space.
+        // Join and write by raw path string: URL/NSString path APIs on
+        // Windows corelibs rewrite leading-space components (parent
+        // computation and atomic-write temp paths included), losing the
+        // space. String surgery plus a non-atomic write preserves names
+        // exactly on every platform.
         let separator = root.path.hasSuffix("/") || root.path.hasSuffix("\\") ? "" : "/"
         let fullPath = root.path + separator + relativePath
-        try FileManager.default.createDirectory(
-            atPath: (fullPath as NSString).deletingLastPathComponent,
-            withIntermediateDirectories: true
-        )
-        try contents.write(toFile: fullPath, atomically: true, encoding: .utf8)
+        if let lastSeparator = fullPath.lastIndex(where: { $0 == "/" || $0 == "\\" }) {
+            try FileManager.default.createDirectory(
+                atPath: String(fullPath[..<lastSeparator]),
+                withIntermediateDirectories: true
+            )
+        }
+        try contents.write(toFile: fullPath, atomically: false, encoding: .utf8)
     }
 
     public func stage(_ relativePath: String, at root: URL) throws {
