@@ -521,6 +521,10 @@ package enum ProcessLauncher {
                 onSpawnedOutputWritersForTesting?(stdoutFD, stderrFD)
             #endif
 
+            FileHandle.standardError.write(Data("SP1-post-cspawn\n".utf8))
+            _ = rpce_fd_set_nonblocking(stdoutFD, 0)
+            FileHandle.standardError.write(Data("SP2-nonblocking-survived\n".utf8))
+
             return SpawnedProcess(
                 pid: pid,
                 processGroupID: nil,

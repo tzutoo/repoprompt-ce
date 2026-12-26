@@ -474,6 +474,15 @@ int rpce_windows_spawn(const char *command, char *const *arguments, char *const 
         if (pid != 0 && rpce_register_child((int64_t)pid, process_info.hProcess) == 0) {
             int stdin_fd = _open_osfhandle((intptr_t)stdin_write, _O_BINARY);
             int stdout_fd = _open_osfhandle((intptr_t)stdout_read, _O_BINARY);
+            {
+                HANDLE probe_err = GetStdHandle(STD_ERROR_HANDLE);
+                if (probe_err && probe_err != INVALID_HANDLE_VALUE) {
+                    DWORD probe_written = 0;
+                    WriteFile(probe_err, "CP6-spawn-opened\n", 18, &probe_written, NULL);
+                    HANDLE probe_h = (HANDLE)_get_osfhandle(stdout_fd);
+                    WriteFile(probe_err, probe_h == INVALID_HANDLE_VALUE ? "CP7-getosf-invalid\n" : "CP7-getosf-ok\n", 18, &probe_written, NULL);
+                }
+            }
             int stderr_fd = merge_stderr ? rpce_dup_fd_via_handle(stdout_fd) : _open_osfhandle((intptr_t)stderr_read, _O_BINARY);
             if (stdin_fd >= 0 && stdout_fd >= 0 && stderr_fd >= 0) {
                 *out_pid = (int32_t)pid;
