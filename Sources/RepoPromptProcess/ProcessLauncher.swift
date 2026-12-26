@@ -525,13 +525,29 @@ package enum ProcessLauncher {
             _ = rpce_fd_set_nonblocking(stdoutFD, 0)
             FileHandle.standardError.write(Data("SP2-nonblocking-survived\n".utf8))
 
+            // corelibs FileHandle(fileDescriptor:) on Windows breaks later
+            // CRT fd operations (_get_osfhandle never returns) on the fd it
+            // wraps. Wrap a DuplicateHandle copy instead; the descriptors
+            // exposed on SpawnedProcess stay the originals for CRT users.
+            let stdinHandleFD = rpce_dup_cloexec(stdinFD)
+            let stdoutHandleFD = rpce_dup_cloexec(stdoutFD)
+            let stderrHandleFD = rpce_dup_cloexec(stderrFD)
+            guard stdinHandleFD >= 0, stdoutHandleFD >= 0, stderrHandleFD >= 0 else {
+                if stdinHandleFD >= 0 { _ = rpce_close_fd(stdinHandleFD) }
+                if stdoutHandleFD >= 0 { _ = rpce_close_fd(stdoutHandleFD) }
+                if stderrHandleFD >= 0 { _ = rpce_close_fd(stderrHandleFD) }
+                _ = rpce_close_fd(stdinFD)
+                _ = rpce_close_fd(stdoutFD)
+                _ = rpce_close_fd(stderrFD)
+                throw ProcessLauncherError.spawnFailed(errno: errno)
+            }
             let spawned = SpawnedProcess(
                 pid: pid,
                 processGroupID: nil,
-                stdin: FileHandle(fileDescriptor: stdinFD, closeOnDealloc: true),
+                stdin: FileHandle(fileDescriptor: stdinHandleFD, closeOnDealloc: true),
                 stdinDescriptor: stdinFD,
-                stdout: FileHandle(fileDescriptor: stdoutFD, closeOnDealloc: true),
-                stderr: FileHandle(fileDescriptor: stderrFD, closeOnDealloc: true),
+                stdout: FileHandle(fileDescriptor: stdoutHandleFD, closeOnDealloc: true),
+                stderr: FileHandle(fileDescriptor: stderrHandleFD, closeOnDealloc: true),
                 stdoutDescriptor: stdoutFD,
                 stderrDescriptor: stderrFD
             )
