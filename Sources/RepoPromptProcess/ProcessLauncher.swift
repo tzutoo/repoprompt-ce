@@ -525,7 +525,7 @@ package enum ProcessLauncher {
             _ = rpce_fd_set_nonblocking(stdoutFD, 0)
             FileHandle.standardError.write(Data("SP2-nonblocking-survived\n".utf8))
 
-            return SpawnedProcess(
+            let spawned = SpawnedProcess(
                 pid: pid,
                 processGroupID: nil,
                 stdin: FileHandle(fileDescriptor: stdinFD, closeOnDealloc: true),
@@ -535,6 +535,10 @@ package enum ProcessLauncher {
                 stdoutDescriptor: stdoutFD,
                 stderrDescriptor: stderrFD
             )
+            FileHandle.standardError.write(Data("SP3-filehandles-made\n".utf8))
+            _ = rpce_fd_set_nonblocking(stdoutFD, 0)
+            FileHandle.standardError.write(Data("SP4-post-handle-nonblocking-survived\n".utf8))
+            return spawned
         }
     #endif
 }

@@ -7,6 +7,7 @@
     import Darwin
 #endif
 import Foundation
+import RepoPromptC
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
 import RepoPromptProcess
@@ -973,6 +974,10 @@ package extension GitService {
                 }
 
                 winCrashProbe("B2b-spawn-state")
+                #if os(Windows)
+                    _ = rpce_fd_set_nonblocking(spawned.stdoutDescriptor ?? -1, 0)
+                    winCrashProbe("B2b2-nonblocking-survived")
+                #endif
                 // Build async streams for stdout/stderr and single consumer tasks to collect data.
                 // GitProcessPipeDrain serializes readability callbacks with termination/cancellation
                 // so a final chunk cannot be read by a callback and then dropped after stream closure.
