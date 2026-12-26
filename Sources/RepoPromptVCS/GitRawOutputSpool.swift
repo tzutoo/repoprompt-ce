@@ -100,6 +100,7 @@ package final class GitRawOutputSpool: @unchecked Sendable {
             guard opened >= 0 else {
                 throw GitRawOutputSpoolError.io(operation: "spool-open", code: errno)
             }
+            winCrashProbe("S-spool-opened")
             descriptor = opened
             try Self.validateSecureRegularFile(opened)
         } catch {
@@ -121,6 +122,7 @@ package final class GitRawOutputSpool: @unchecked Sendable {
     /// Appends one bounded pipe chunk. Safe to call from Foundation readability
     /// callbacks; no Swift concurrency hop or aggregate buffering is involved.
     package func append(_ data: Data) throws {
+        winCrashProbe("S-append")
         guard !data.isEmpty else { return }
         lock.lock()
         defer { lock.unlock() }

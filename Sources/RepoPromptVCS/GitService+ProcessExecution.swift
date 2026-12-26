@@ -11,6 +11,13 @@ import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
 import RepoPromptProcess
 
+/// Temporary Windows crash-localization probe (remove after bisect).
+func winCrashProbe(_ tag: String) {
+    #if os(Windows)
+        FileHandle.standardError.write(Data("WINPROBE \(tag)\n".utf8))
+    #endif
+}
+
 package extension GitService {
     // MARK: - Private Implementation
 
@@ -411,7 +418,9 @@ package extension GitService {
                         priority: admissionPriority
                     )
                     do {
+                        winCrashProbe("A-pre-spawn")
                         spawned = try spawner(gitExecutablePath, args, environment, repoURL.path)
+                        winCrashProbe("B-spawned")
                     } catch {
                         GitProcessSpawnDiagnostics.endSpawnInterval(
                             spawnInterval,
@@ -493,6 +502,7 @@ package extension GitService {
                         readingFromDescriptor: spawned.stderrDescriptor ?? -1,
                         byteLimit: 64 * 1024
                     )
+                    winCrashProbe("C-drains-made")
                 } catch {
                     // The child is already running. Terminate and reap it (and
                     // its process group) through the shared authority BEFORE
@@ -544,6 +554,7 @@ package extension GitService {
                     return finished
                 }
                 let stderrSource = GitProcessPipeDrain.monitor(spawned.stderr, descriptor: spawned.stderrDescriptor) {
+                    winCrashProbe("D1b-stderr")
                     let finished = errDrain.drainAvailableData()
                     if !finished { activityHandler() }
                     if errDrain.didExceedByteLimit {
@@ -553,6 +564,7 @@ package extension GitService {
                     return finished
                 }
 
+                winCrashProbe("D-monitors-installed")
                 // ProcessTermination retains cancellation-independent ownership
                 // until the child-exit source performs the sole destructive reap.
                 Task.detached(priority: .userInitiated) {
@@ -574,6 +586,7 @@ package extension GitService {
                         // and constrain recovery to the launcher-owned group.
                         target.markTerminated()
                     }
+                    winCrashProbe("E-reaped")
                     let finalization = lifecycleController.commitFinalization()
                     timeoutController.cancel()
                     if finalization.requiresProcessGroupCleanup
@@ -590,6 +603,7 @@ package extension GitService {
                     stderrSource.cancel()
                     outDrain.finishReading()
                     errDrain.finishReading()
+                    winCrashProbe("F-reading-finished")
 
                     let stderrData = await errCollector.value
                     let stdoutResult: Result<GitRawOutputSpoolLease, any Error>
@@ -906,7 +920,9 @@ package extension GitService {
                         priority: admissionPriority
                     )
                     do {
+                        winCrashProbe("A2-pre-spawn")
                         spawned = try spawner(gitExecutablePath, args, environment, repoURL.path)
+                        winCrashProbe("B2-spawned")
                     } catch {
                         GitProcessSpawnDiagnostics.endSpawnInterval(
                             spawnInterval,
@@ -1043,6 +1059,7 @@ package extension GitService {
                     return finished
                 }
 
+                winCrashProbe("D2-monitors-installed")
                 // ProcessTermination retains cancellation-independent ownership
                 // until the child-exit source performs the sole destructive reap.
                 Task.detached(priority: .userInitiated) {
