@@ -182,6 +182,15 @@ jobs:
           # seconds, so probing costs little, and a real test failure
           # reappears inside its smallest chunk.
           function Invoke-FilterChunk($base, $chars, $depth = 0) {
+            # Invocation budget: a compile failure in an unrelated module
+            # makes every chunk fail identically, and unbounded splitting
+            # burned ~4h in run 51846781355 (~4700 fast-failing invocations).
+            # Legitimate fallback work needs far fewer than this cap.
+            $script:ChunkInvocations++
+            if ($script:ChunkInvocations -gt 160) {
+              Write-Host "Filter chunk invocation budget exhausted; aborting target"
+              return 1
+            }
             if ($chars.Length -eq 1) {
               $pattern = "${base}${chars}"
             } else {
@@ -209,6 +218,7 @@ jobs:
               $code = Invoke-TargetBySuites $t
               if ($code -eq 2) {
                 Write-Host "RepoPrompt${t}Tests suite listing unavailable; falling back to prefix chunks"
+                $script:ChunkInvocations = 0
                 $code = Invoke-FilterChunk "^RepoPrompt${t}Tests\." "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
               }
             }

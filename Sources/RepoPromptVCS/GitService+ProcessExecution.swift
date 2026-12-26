@@ -535,7 +535,7 @@ package extension GitService {
                     return buffer
                 }
 
-                let stdoutSource = GitProcessPipeDrain.monitor(spawned.stdout) {
+                let stdoutSource = GitProcessPipeDrain.monitor(spawned.stdout, descriptor: spawned.stdoutDescriptor) {
                     let finished = outDrain.drainAvailableData()
                     if outDrain.terminalError != nil {
                         timeoutController.cancel()
@@ -543,7 +543,7 @@ package extension GitService {
                     }
                     return finished
                 }
-                let stderrSource = GitProcessPipeDrain.monitor(spawned.stderr) {
+                let stderrSource = GitProcessPipeDrain.monitor(spawned.stderr, descriptor: spawned.stderrDescriptor) {
                     let finished = errDrain.drainAvailableData()
                     if !finished { activityHandler() }
                     if errDrain.didExceedByteLimit {
@@ -1026,7 +1026,7 @@ package extension GitService {
                     return buf
                 }
 
-                let stdoutSource = GitProcessPipeDrain.monitor(spawned.stdout) {
+                let stdoutSource = GitProcessPipeDrain.monitor(spawned.stdout, descriptor: spawned.stdoutDescriptor) {
                     let finished = outDrain.drainAvailableData()
                     if outDrain.didExceedByteLimit {
                         timeoutController.cancel()
@@ -1034,7 +1034,7 @@ package extension GitService {
                     }
                     return finished
                 }
-                let stderrSource = GitProcessPipeDrain.monitor(spawned.stderr) {
+                let stderrSource = GitProcessPipeDrain.monitor(spawned.stderr, descriptor: spawned.stderrDescriptor) {
                     let finished = errDrain.drainAvailableData()
                     if errDrain.didExceedByteLimit {
                         timeoutController.cancel()

@@ -89,7 +89,11 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
 
     /// Cancel on EOF or after reaping. The cancel handler is the only place that
     /// closes the original descriptor, once dispatch has stopped monitoring it.
-    static func monitor(_ handle: FileHandle, read: @escaping @Sendable () -> Bool) -> GitProcessPipeMonitorHandle {
+    static func monitor(
+        _ handle: FileHandle,
+        descriptor: Int32? = nil,
+        read: @escaping @Sendable () -> Bool
+    ) -> GitProcessPipeMonitorHandle {
         #if os(Windows)
             // DispatchSourceRead has no fd-based variant on Windows, and
             // FileHandle.readabilityHandler crashes the bundle when the
@@ -134,8 +138,12 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
                 }
             }
 
+            // FileHandle.fileDescriptor is unavailable on Windows, so the
+            // descriptor must come from the spawner (SpawnedProcess fds).
+            guard let descriptor, descriptor >= 0 else {
+                return GitProcessPipeMonitorHandle { try? handle.close() }
+            }
             let box = PollBox()
-            let descriptor = handle.fileDescriptor
             let thread = Thread {
                 while !box.isStopped {
                     var revents: Int32 = 0
@@ -164,7 +172,7 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
                 }
             }
         #else
-            let source = DispatchSource.makeReadSource(fileDescriptor: handle.fileDescriptor, queue: .global(qos: .userInitiated))
+            let source = DispatchSource.makeReadSource(fileDescriptor: descriptor ?? handle.fileDescriptor, queue: .global(qos: .userInitiated))
             #if canImport(Darwin)
                 source.setEventHandler { [weak source] in
                     if read() { source?.cancel() }
