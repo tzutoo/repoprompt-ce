@@ -919,7 +919,17 @@ int rpce_dup_cloexec(int fd) {
     /* _dup crashes the Windows test bundle on _open_osfhandle pipe fds
        (bisect probes: makeStream entry printed, dup return never did).
        Duplicate the OS handle directly instead. */
-    rpce_dup_probe("CP0-entry\n");
+    {
+        char probe_buf[64];
+        int probe_len = snprintf(probe_buf, sizeof(probe_buf), "CP0-entry fd=%d\n", fd);
+        if (probe_len > 0) {
+            HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+            if (err && err != INVALID_HANDLE_VALUE) {
+                DWORD written = 0;
+                WriteFile(err, probe_buf, (DWORD)probe_len, &written, NULL);
+            }
+        }
+    }
     HANDLE handle = (HANDLE)_get_osfhandle(fd);
     rpce_dup_probe("CP1-got-handle\n");
     if (handle == INVALID_HANDLE_VALUE) {

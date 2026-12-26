@@ -922,7 +922,7 @@ package extension GitService {
                     do {
                         winCrashProbe("A2-pre-spawn")
                         spawned = try spawner(gitExecutablePath, args, environment, repoURL.path)
-                        winCrashProbe("B2-spawned")
+                        winCrashProbe("B2-spawned outfd=\(spawned.stdoutDescriptor ?? -99) errfd=\(spawned.stderrDescriptor ?? -99) pid=\(spawned.pid)")
                     } catch {
                         GitProcessSpawnDiagnostics.endSpawnInterval(
                             spawnInterval,
