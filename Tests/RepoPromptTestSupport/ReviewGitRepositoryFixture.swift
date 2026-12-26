@@ -50,12 +50,15 @@ public final class ReviewGitRepositoryFixture: Sendable {
     }
 
     public func write(_ contents: String, to relativePath: String, at root: URL) throws {
-        let file = root.appendingPathComponent(relativePath)
+        // Join by raw path string: URL.appendingPathComponent on Windows
+        // corelibs rewrites leading-space components and loses the space.
+        let separator = root.path.hasSuffix("/") || root.path.hasSuffix("\\") ? "" : "/"
+        let fullPath = root.path + separator + relativePath
         try FileManager.default.createDirectory(
-            at: file.deletingLastPathComponent(),
+            atPath: (fullPath as NSString).deletingLastPathComponent,
             withIntermediateDirectories: true
         )
-        try contents.write(to: file, atomically: true, encoding: .utf8)
+        try contents.write(toFile: fullPath, atomically: true, encoding: .utf8)
     }
 
     public func stage(_ relativePath: String, at root: URL) throws {

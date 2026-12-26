@@ -568,6 +568,9 @@ import XCTest
         }
 
         func testGitChangedFileStatsPreserveMachineRecordNamesAndRenames() async throws {
+            #if os(Windows)
+                throw XCTSkip("Win32 strips trailing spaces from path components, so trailing-space fixture names cannot exist distinctly")
+            #endif
             let fixture = try ReviewGitRepositoryFixture(name: #function)
             let names = [" leading.txt ", "line\nbreak.txt", "tab\tname.txt", "literal => arrow.txt", "dir/{old => new}/file.txt", "caf\u{e9}.txt"]
             let old = "old\t => {name}\n.txt"

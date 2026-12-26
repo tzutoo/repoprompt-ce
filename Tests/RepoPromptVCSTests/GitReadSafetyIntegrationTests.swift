@@ -4,6 +4,7 @@
     import Glibc
 #endif
 import Foundation
+import RepoPromptPlatform
 import RepoPromptTestSupport
 @testable import RepoPromptVCS
 import XCTest
@@ -184,10 +185,10 @@ import XCTest
                 let (output, _, code) = try await service.runGitDataForTesting(args, at: repo, env: ["HOME": fixture.sandbox.path])
                 XCTAssertEqual(code, 0)
                 let reportedPath = String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                let reportedURL = reportedPath.hasPrefix("/") ? URL(fileURLWithPath: reportedPath) : repo.appendingPathComponent(reportedPath)
+                let reportedURL = PlatformPath.isAbsoluteNativePath(reportedPath) ? URL(fileURLWithPath: reportedPath) : repo.appendingPathComponent(reportedPath)
                 XCTAssertEqual(reportedURL.standardizedFileURL, hook.standardizedFileURL)
                 let path = expected.trimmingCharacters(in: .whitespacesAndNewlines)
-                let resolved = path.hasPrefix("/") ? URL(fileURLWithPath: path) : repo.appendingPathComponent(path)
+                let resolved = PlatformPath.isAbsoluteNativePath(path) ? URL(fileURLWithPath: path) : repo.appendingPathComponent(path)
                 XCTAssertEqual(resolved.standardizedFileURL, hook.standardizedFileURL)
                 XCTAssertTrue(FileManager.default.fileExists(atPath: resolved.path))
                 XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))

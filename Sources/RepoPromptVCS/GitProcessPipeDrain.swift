@@ -106,18 +106,70 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
             // safe there because Darwin FileHandle tracks closed state.)
             // FileHandle.fileDescriptor is unavailable on Windows, so the
             // descriptor must come from the spawner (SpawnedProcess fds).
-            // BISECT (temporary): inert monitor — no poll thread. The
-            // previous descriptor poll-thread variant still crashed the
-            // Windows test bundle seconds into the first git-spawning
-            // test, with zero assertion output. Draining then happens
-            // only via finishReading() after reap; outputs larger than
-            // the pipe buffer will stall until the timeout path, which
-            // surfaces as a hang (CI timeout) rather than a crash and
-            // distinguishes monitor-thread faults from spawn faults.
-            _ = descriptor
-            _ = handle
-            _ = read
-            return GitProcessPipeMonitorHandle {}
+            final class PollBox: @unchecked Sendable {
+                private let lock = NSLock()
+                private var stopped = false
+                private var joined = false
+                weak var thread: Thread?
+
+                func stop() {
+                    lock.lock()
+                    stopped = true
+                    lock.unlock()
+                }
+
+                var isStopped: Bool {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    return stopped
+                }
+
+                var isJoined: Bool {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    return joined
+                }
+
+                func markJoined() {
+                    lock.lock()
+                    joined = true
+                    lock.unlock()
+                }
+            }
+
+            guard let descriptor, descriptor >= 0 else {
+                // No descriptor to poll (e.g. Foundation-Process pipes on
+                // Windows): stay inert and leave closing to the owner.
+                return GitProcessPipeMonitorHandle {}
+            }
+            let box = PollBox()
+            let thread = Thread {
+                while !box.isStopped {
+                    var revents: Int32 = 0
+                    let ready = rpce_poll_fd(descriptor, RPCE_POLLIN, 25, &revents)
+                    if box.isStopped { break }
+                    if ready > 0 || revents != 0 {
+                        if read() { break }
+                    } else if ready < 0, read() {
+                        break
+                    }
+                }
+                box.stop()
+                box.markJoined()
+            }
+            box.thread = thread
+            thread.name = "GitProcessPipeDrainPoll"
+            thread.start()
+            return GitProcessPipeMonitorHandle {
+                box.stop()
+                if Thread.current !== box.thread {
+                    // The poller wakes at least every 25ms; wait for it to
+                    // stop dispatching drain reads before proceeding.
+                    while !box.isJoined {
+                        Thread.sleep(forTimeInterval: 0.001)
+                    }
+                }
+            }
         #else
             let source = DispatchSource.makeReadSource(fileDescriptor: descriptor ?? handle.fileDescriptor, queue: .global(qos: .userInitiated))
             #if canImport(Darwin)
@@ -162,9 +214,7 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
         readingFromDescriptor descriptor: Int32,
         byteLimit: Int? = nil
     ) throws -> (stream: AsyncStream<Data>, drain: GitProcessPipeDrain) {
-        winCrashProbe("M2-entry")
         let duplicateDescriptor = rpce_dup_cloexec(descriptor)
-        winCrashProbe("M2-dup")
         guard duplicateDescriptor >= 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
@@ -174,7 +224,6 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
             _ = rpce_close_fd(duplicateDescriptor)
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(failureErrno))
         }
-        winCrashProbe("M2-nb")
 
         return makeStream(byteLimit: byteLimit, ownedDescriptor: duplicateDescriptor)
     }

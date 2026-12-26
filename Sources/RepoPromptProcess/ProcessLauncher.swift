@@ -521,10 +521,6 @@ package enum ProcessLauncher {
                 onSpawnedOutputWritersForTesting?(stdoutFD, stderrFD)
             #endif
 
-            FileHandle.standardError.write(Data("SP1-post-cspawn\n".utf8))
-            _ = rpce_fd_set_nonblocking(stdoutFD, 0)
-            FileHandle.standardError.write(Data("SP2-nonblocking-survived\n".utf8))
-
             // corelibs FileHandle(fileDescriptor:) on Windows breaks later
             // CRT fd operations (_get_osfhandle never returns) on the fd it
             // wraps. Wrap a DuplicateHandle copy instead; the descriptors
@@ -551,9 +547,6 @@ package enum ProcessLauncher {
                 stdoutDescriptor: stdoutFD,
                 stderrDescriptor: stderrFD
             )
-            FileHandle.standardError.write(Data("SP3-filehandles-made\n".utf8))
-            _ = rpce_fd_set_nonblocking(stdoutFD, 0)
-            FileHandle.standardError.write(Data("SP4-post-handle-nonblocking-survived\n".utf8))
             return spawned
         }
     #endif

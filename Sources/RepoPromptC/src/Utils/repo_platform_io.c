@@ -906,32 +906,10 @@ int64_t rpce_pwrite_fd(int fd, const void *buffer, size_t count, int64_t offset)
     return total;
 }
 
-/* Temporary bisect probes: unbuffered WriteFile to stderr (remove after). */
-static void rpce_dup_probe(const char *tag) {
-    HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
-    if (err && err != INVALID_HANDLE_VALUE) {
-        DWORD written = 0;
-        WriteFile(err, tag, (DWORD)strlen(tag), &written, NULL);
-    }
-}
-
 int rpce_dup_cloexec(int fd) {
-    /* _dup crashes the Windows test bundle on _open_osfhandle pipe fds
-       (bisect probes: makeStream entry printed, dup return never did).
-       Duplicate the OS handle directly instead. */
-    {
-        char probe_buf[64];
-        int probe_len = snprintf(probe_buf, sizeof(probe_buf), "CP0-entry fd=%d\n", fd);
-        if (probe_len > 0) {
-            HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
-            if (err && err != INVALID_HANDLE_VALUE) {
-                DWORD written = 0;
-                WriteFile(err, probe_buf, (DWORD)probe_len, &written, NULL);
-            }
-        }
-    }
+    /* CRT _dup faults on _open_osfhandle pipe fds in the Windows test
+       bundle (bisect-verified); duplicate the OS handle directly. */
     HANDLE handle = (HANDLE)_get_osfhandle(fd);
-    rpce_dup_probe("CP1-got-handle\n");
     if (handle == INVALID_HANDLE_VALUE) {
         errno = EBADF;
         return -1;
@@ -939,13 +917,10 @@ int rpce_dup_cloexec(int fd) {
     HANDLE duplicated_handle = NULL;
     if (!DuplicateHandle(GetCurrentProcess(), handle, GetCurrentProcess(),
                          &duplicated_handle, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
-        rpce_dup_probe("CP2-duphandle-failed\n");
         errno = rpce_io_map_error(GetLastError());
         return -1;
     }
-    rpce_dup_probe("CP3-duphandle-ok\n");
     int duplicated = _open_osfhandle((intptr_t)duplicated_handle, _O_BINARY);
-    rpce_dup_probe("CP4-open-osfhandle-done\n");
     if (duplicated < 0) {
         CloseHandle(duplicated_handle);
         errno = EBADF;
@@ -1138,7 +1113,6 @@ int64_t rpce_read_fd(int fd, void *buffer, size_t count) {
 }
 
 int rpce_fd_set_nonblocking(int fd, int enabled) {
-    rpce_dup_probe("CP5-nonblocking-entry\n");
     (void)enabled;
     /* No per-fd nonblocking flag exists for CRT descriptors; the matching
        rpce_read_fd_nb enforces would-block semantics via PeekNamedPipe. */
