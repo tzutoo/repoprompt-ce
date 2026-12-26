@@ -353,6 +353,29 @@ static wchar_t *rpce_utf8_to_wide(const char *text) {
     return wide;
 }
 
+/* CRT _dup crashes on _open_osfhandle pipe fds in the Windows test bundle
+   (see rpce_dup_cloexec in repo_platform_io.c); duplicate the OS handle. */
+static int rpce_dup_fd_via_handle(int fd) {
+    HANDLE handle = (HANDLE)_get_osfhandle(fd);
+    if (handle == INVALID_HANDLE_VALUE) {
+        errno = EBADF;
+        return -1;
+    }
+    HANDLE duplicated_handle = NULL;
+    if (!DuplicateHandle(GetCurrentProcess(), handle, GetCurrentProcess(),
+                         &duplicated_handle, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+        errno = rpce_map_last_error();
+        return -1;
+    }
+    int duplicated = _open_osfhandle((intptr_t)duplicated_handle, _O_BINARY);
+    if (duplicated < 0) {
+        CloseHandle(duplicated_handle);
+        errno = EBADF;
+        return -1;
+    }
+    return duplicated;
+}
+
 int rpce_windows_spawn(const char *command, char *const *arguments, char *const *env_pairs,
                        const char *cwd, int merge_stderr,
                        int32_t *out_pid, int *out_stdin_fd, int *out_stdout_fd, int *out_stderr_fd) {
@@ -451,7 +474,7 @@ int rpce_windows_spawn(const char *command, char *const *arguments, char *const 
         if (pid != 0 && rpce_register_child((int64_t)pid, process_info.hProcess) == 0) {
             int stdin_fd = _open_osfhandle((intptr_t)stdin_write, _O_BINARY);
             int stdout_fd = _open_osfhandle((intptr_t)stdout_read, _O_BINARY);
-            int stderr_fd = merge_stderr ? _dup(stdout_fd) : _open_osfhandle((intptr_t)stderr_read, _O_BINARY);
+            int stderr_fd = merge_stderr ? rpce_dup_fd_via_handle(stdout_fd) : _open_osfhandle((intptr_t)stderr_read, _O_BINARY);
             if (stdin_fd >= 0 && stdout_fd >= 0 && stderr_fd >= 0) {
                 *out_pid = (int32_t)pid;
                 *out_stdin_fd = stdin_fd;

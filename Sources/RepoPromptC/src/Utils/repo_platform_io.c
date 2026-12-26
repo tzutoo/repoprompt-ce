@@ -907,8 +907,23 @@ int64_t rpce_pwrite_fd(int fd, const void *buffer, size_t count, int64_t offset)
 }
 
 int rpce_dup_cloexec(int fd) {
-    int duplicated = _dup(fd);
+    /* _dup crashes the Windows test bundle on _open_osfhandle pipe fds
+       (bisect probes: makeStream entry printed, dup return never did).
+       Duplicate the OS handle directly instead. */
+    HANDLE handle = (HANDLE)_get_osfhandle(fd);
+    if (handle == INVALID_HANDLE_VALUE) {
+        errno = EBADF;
+        return -1;
+    }
+    HANDLE duplicated_handle = NULL;
+    if (!DuplicateHandle(GetCurrentProcess(), handle, GetCurrentProcess(),
+                         &duplicated_handle, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+        errno = rpce_io_map_error(GetLastError());
+        return -1;
+    }
+    int duplicated = _open_osfhandle((intptr_t)duplicated_handle, _O_BINARY);
     if (duplicated < 0) {
+        CloseHandle(duplicated_handle);
         errno = EBADF;
         return -1;
     }
