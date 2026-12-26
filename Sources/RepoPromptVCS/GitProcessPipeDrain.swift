@@ -100,12 +100,14 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
             // corelibs monitor watches anonymous-pipe CRT descriptors.
             // Poll the descriptor with the shim's PeekNamedPipe-based
             // rpce_poll_fd on a dedicated thread instead, preserving the
-            // monitor contract: the poller owns closing the original
-            // handle exactly once, after dispatch has stopped.
+            // monitor contract: cancel stops the poller and waits for it
+            // to join; the spawner retains handle ownership and closing.
+            // (On POSIX the cancel handler closes the handle, which is
+            // safe there because Darwin FileHandle tracks closed state.)
             final class PollBox: @unchecked Sendable {
                 private let lock = NSLock()
                 private var stopped = false
-                private var closed = false
+                private var joined = false
                 weak var thread: Thread?
 
                 func stop() {
@@ -120,28 +122,25 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
                     return stopped
                 }
 
-                var isClosed: Bool {
+                var isJoined: Bool {
                     lock.lock()
                     defer { lock.unlock() }
-                    return closed
+                    return joined
                 }
 
-                func closeHandleOnce(_ close: () -> Void) {
+                func markJoined() {
                     lock.lock()
-                    if closed {
-                        lock.unlock()
-                        return
-                    }
-                    closed = true
+                    joined = true
                     lock.unlock()
-                    close()
                 }
             }
 
             // FileHandle.fileDescriptor is unavailable on Windows, so the
             // descriptor must come from the spawner (SpawnedProcess fds).
             guard let descriptor, descriptor >= 0 else {
-                return GitProcessPipeMonitorHandle { try? handle.close() }
+                // No descriptor to poll (e.g. Foundation-Process pipes on
+                // Windows): stay inert and leave closing to the owner.
+                return GitProcessPipeMonitorHandle {}
             }
             let box = PollBox()
             let thread = Thread {
@@ -156,7 +155,11 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
                     }
                 }
                 box.stop()
-                box.closeHandleOnce { try? handle.close() }
+                // Deliberately do not close the handle here: corelibs
+                // FileHandle.close() does not reliably invalidate the fd,
+                // so the owner's dealloc would close it a second time,
+                // racing fd reuse across spawns. The spawner owns closing.
+                box.markJoined()
             }
             box.thread = thread
             thread.name = "GitProcessPipeDrainPoll"
@@ -164,9 +167,9 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
             return GitProcessPipeMonitorHandle {
                 box.stop()
                 if Thread.current !== box.thread {
-                    // The poller wakes at least every 25ms and then owns the
-                    // close, mirroring the dispatch-source cancel contract.
-                    while !box.isClosed {
+                    // The poller wakes at least every 25ms; wait for it to
+                    // stop dispatching drain reads before proceeding.
+                    while !box.isJoined {
                         Thread.sleep(forTimeInterval: 0.001)
                     }
                 }
