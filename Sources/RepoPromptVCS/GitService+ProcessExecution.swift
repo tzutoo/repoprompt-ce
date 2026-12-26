@@ -957,6 +957,7 @@ package extension GitService {
                     target: target,
                     terminationGrace: terminationGrace
                 )
+                winCrashProbe("B2a-pre-didspawn")
                 if spawnState == .running {
                     // Install the spawn-adjusted timeout before any output
                     // callback or reaper can observe the child.
@@ -971,6 +972,7 @@ package extension GitService {
                     }
                 }
 
+                winCrashProbe("B2b-spawn-state")
                 // Build async streams for stdout/stderr and single consumer tasks to collect data.
                 // GitProcessPipeDrain serializes readability callbacks with termination/cancellation
                 // so a final chunk cannot be read by a callback and then dropped after stream closure.
@@ -984,6 +986,7 @@ package extension GitService {
                         readingFromDescriptor: spawned.stdoutDescriptor ?? -1,
                         byteLimit: stdoutByteLimit
                     )
+                    winCrashProbe("B2c-out-stream")
                     partialOutDrain = outDrain
                     #if DEBUG
                         if let injectedDrainFailure {
@@ -994,6 +997,7 @@ package extension GitService {
                         readingFromDescriptor: spawned.stderrDescriptor ?? -1,
                         byteLimit: stderrByteLimit
                     )
+                    winCrashProbe("B2d-err-stream")
                 } catch {
                     // The child is already running. Terminate and reap it (and
                     // its process group) through the shared authority BEFORE
@@ -1042,6 +1046,7 @@ package extension GitService {
                     return buf
                 }
 
+                winCrashProbe("B2e-pre-monitors")
                 let stdoutSource = GitProcessPipeDrain.monitor(spawned.stdout, descriptor: spawned.stdoutDescriptor) {
                     let finished = outDrain.drainAvailableData()
                     if outDrain.didExceedByteLimit {

@@ -162,7 +162,9 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
         readingFromDescriptor descriptor: Int32,
         byteLimit: Int? = nil
     ) throws -> (stream: AsyncStream<Data>, drain: GitProcessPipeDrain) {
+        winCrashProbe("M2-entry")
         let duplicateDescriptor = rpce_dup_cloexec(descriptor)
+        winCrashProbe("M2-dup")
         guard duplicateDescriptor >= 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
@@ -172,6 +174,7 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
             _ = rpce_close_fd(duplicateDescriptor)
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(failureErrno))
         }
+        winCrashProbe("M2-nb")
 
         return makeStream(byteLimit: byteLimit, ownedDescriptor: duplicateDescriptor)
     }
