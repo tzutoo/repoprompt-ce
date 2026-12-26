@@ -1,5 +1,11 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptC
+import RepoPromptPlatform
 
 package enum GitProcessCaptureError: Error, Equatable {
     case stdoutByteLimitExceeded
@@ -15,10 +21,25 @@ package enum GitProcessRepositoryBinding {
     case exactWorktree(GitRepositoryLayout)
 }
 
-/// `FileHandle.readabilityHandler` may already be executing when a process termination
-/// handler clears it. Foundation may also invalidate its file handle before a queued callback
-/// runs. The drain owns a close-on-exec duplicate descriptor so all reads and closure are
-/// serialized independently of the `FileHandle` lifecycle.
+/// Cancellation handle returned by `GitProcessPipeDrain.monitor`. Wraps
+/// the platform dispatch source behind a cancel-only surface so Windows
+/// can substitute a descriptor poll thread (there is no fd-based
+/// DispatchSourceRead there, and `FileHandle.readabilityHandler` crashes
+/// the Windows bundle for anonymous-pipe descriptors).
+package final class GitProcessPipeMonitorHandle: @unchecked Sendable {
+    private let cancelAction: @Sendable () -> Void
+
+    init(_ cancelAction: @escaping @Sendable () -> Void) {
+        self.cancelAction = cancelAction
+    }
+
+    package func cancel() {
+        cancelAction()
+    }
+}
+
+/// The source owns the original handle. The drain serializes reads and final
+/// closure on a duplicate so it can finish even while the source is cancelling.
 package final class GitProcessPipeDrain: @unchecked Sendable {
     private enum DescriptorReadResult {
         case data(Data)
@@ -62,34 +83,98 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
 
     deinit {
         if let ownedDescriptor {
-            _ = Darwin.close(ownedDescriptor)
+            _ = rpce_close_fd(ownedDescriptor)
         }
+    }
+
+    /// Cancel on EOF or after reaping. The cancel handler is the only place that
+    /// closes the original descriptor, once dispatch has stopped monitoring it.
+    static func monitor(
+        _ handle: FileHandle,
+        descriptor: Int32? = nil,
+        read: @escaping @Sendable () -> Bool
+    ) -> GitProcessPipeMonitorHandle {
+        #if os(Windows)
+            // DispatchSourceRead has no fd-based variant on Windows, and
+            // FileHandle.readabilityHandler crashes the bundle when the
+            // corelibs monitor watches anonymous-pipe CRT descriptors.
+            // Poll the descriptor with the shim's PeekNamedPipe-based
+            // rpce_poll_fd on a dedicated thread instead, preserving the
+            // monitor contract: cancel stops the poller and waits for it
+            // to join; the spawner retains handle ownership and closing.
+            // (On POSIX the cancel handler closes the handle, which is
+            // safe there because Darwin FileHandle tracks closed state.)
+            // FileHandle.fileDescriptor is unavailable on Windows, so the
+            // descriptor must come from the spawner (SpawnedProcess fds).
+            // BISECT (temporary): inert monitor — no poll thread. The
+            // previous descriptor poll-thread variant still crashed the
+            // Windows test bundle seconds into the first git-spawning
+            // test, with zero assertion output. Draining then happens
+            // only via finishReading() after reap; outputs larger than
+            // the pipe buffer will stall until the timeout path, which
+            // surfaces as a hang (CI timeout) rather than a crash and
+            // distinguishes monitor-thread faults from spawn faults.
+            _ = descriptor
+            _ = handle
+            _ = read
+            return GitProcessPipeMonitorHandle {}
+        #else
+            let source = DispatchSource.makeReadSource(fileDescriptor: descriptor ?? handle.fileDescriptor, queue: .global(qos: .userInitiated))
+            #if canImport(Darwin)
+                source.setEventHandler { [weak source] in
+                    if read() { source?.cancel() }
+                }
+                source.setCancelHandler { try? handle.close() }
+            #else
+                // DispatchSourceRead is a value type off Darwin, so the handler
+                // cannot capture it weakly. A box holds the source and the
+                // cancel handler clears it to break the retain cycle.
+                final class ReadSourceBox: @unchecked Sendable {
+                    var source: DispatchSourceRead?
+                }
+                let box = ReadSourceBox()
+                box.source = source
+                source.setEventHandler { [box] in
+                    if read() {
+                        let current = box.source
+                        box.source = nil
+                        current?.cancel()
+                    }
+                }
+                source.setCancelHandler { [box] in
+                    box.source = nil
+                    try? handle.close()
+                }
+            #endif
+            source.resume()
+            return GitProcessPipeMonitorHandle { source.cancel() }
+        #endif
     }
 
     package static func makeStream() -> (stream: AsyncStream<Data>, drain: GitProcessPipeDrain) {
         makeStream(byteLimit: nil, ownedDescriptor: nil)
     }
 
+    /// Duplicates `descriptor` (non-owning; typically
+    /// `SpawnedProcess.stdoutDescriptor`) and switches the duplicate to
+    /// nonblocking reads owned by the drain.
     package static func makeStream(
-        readingFrom handle: FileHandle,
+        readingFromDescriptor descriptor: Int32,
         byteLimit: Int? = nil
     ) throws -> (stream: AsyncStream<Data>, drain: GitProcessPipeDrain) {
-        let duplicateDescriptor = fcntl(handle.fileDescriptor, F_DUPFD_CLOEXEC, 0)
+        winCrashProbe("M2-entry")
+        let duplicateDescriptor = rpce_dup_cloexec(descriptor)
+        winCrashProbe("M2-dup")
         guard duplicateDescriptor >= 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
 
-        let statusFlags = fcntl(duplicateDescriptor, F_GETFL)
-        guard statusFlags >= 0 else {
+        guard PlatformPOSIX.setNonBlocking(duplicateDescriptor, true) == 0 else {
             let failureErrno = errno
-            _ = Darwin.close(duplicateDescriptor)
+            _ = rpce_close_fd(duplicateDescriptor)
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(failureErrno))
         }
-        guard fcntl(duplicateDescriptor, F_SETFL, statusFlags | O_NONBLOCK) >= 0 else {
-            let failureErrno = errno
-            _ = Darwin.close(duplicateDescriptor)
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(failureErrno))
-        }
+        winCrashProbe("M2-nb")
 
         return makeStream(byteLimit: byteLimit, ownedDescriptor: duplicateDescriptor)
     }
@@ -109,22 +194,45 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
         return (stream, drain!)
     }
 
-    /// Returns true when the `FileHandle` should stop monitoring readability.
+    /// Returns true when the source should stop monitoring readability.
     @discardableResult
     package func consumeAvailableData() -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard !isFinished, let ownedDescriptor else { return true }
+        return consumeOnceLocked() == .finished
+    }
+
+    /// Drains every currently available chunk, stopping at EAGAIN or EOF.
+    /// Linux read sources are edge-triggered, so one event must consume all
+    /// pending data or the EOF transition is never delivered again.
+    /// Returns true only when terminal.
+    @discardableResult
+    package func drainAvailableData() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        var result = consumeOnceLocked()
+        while result == .progress {
+            result = consumeOnceLocked()
+        }
+        return result == .finished
+    }
+
+    private enum ConsumeOnceResult {
+        case progress, unavailable, finished
+    }
+
+    private func consumeOnceLocked() -> ConsumeOnceResult {
+        guard !isFinished, let ownedDescriptor else { return .finished }
 
         switch Self.readChunk(from: ownedDescriptor) {
         case let .data(data):
             yieldLocked(data)
-            return false
+            return .progress
         case .unavailable:
-            return false
+            return .unavailable
         case .terminal:
             finishLocked()
-            return true
+            return .finished
         }
     }
 
@@ -183,7 +291,7 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
         isFinished = true
         if let ownedDescriptor {
             self.ownedDescriptor = nil
-            _ = Darwin.close(ownedDescriptor)
+            _ = close(ownedDescriptor)
         }
         continuation.finish()
     }
@@ -210,7 +318,7 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
         var buffer = [UInt8](repeating: 0, count: readBufferSize)
         while true {
             let count = buffer.withUnsafeMutableBytes { bytes in
-                Darwin.read(descriptor, bytes.baseAddress, bytes.count)
+                PlatformPOSIX.readNonBlocking(descriptor, bytes.baseAddress, bytes.count)
             }
             if count > 0 {
                 return .data(Data(buffer.prefix(Int(count))))

@@ -1,9 +1,8 @@
-import CryptoKit
 import Foundation
-import OSLog
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
+import RepoPromptPlatform
 
 extension AgentTranscriptIO {
     static func finalizeTurn(
@@ -327,7 +326,7 @@ extension AgentTranscriptIO {
     }
 
     static func deterministicUUID(seed: String) -> UUID {
-        let digest = SHA256.hash(data: Data(seed.utf8))
+        let digest = PlatformCrypto.sha256(Data(seed.utf8))
         let bytes = Array(digest.prefix(16))
         return UUID(uuid: (
             bytes[0], bytes[1], bytes[2], bytes[3],

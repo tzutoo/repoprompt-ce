@@ -1,13 +1,22 @@
-import CoreFoundation
-import CoreServices
+#if canImport(CoreFoundation)
+    import CoreFoundation
+#endif
+#if canImport(CoreServices)
+    import CoreServices
+#endif
 import Foundation
+import RepoPromptPlatform
 
 #if DEBUG
     package extension FileSystemService {
         // MARK: - Testing Support
 
         nonisolated static func deepCopiedEventPathForTesting(_ source: NSString) -> String? {
-            deepCopyEventPath(source as CFString)
+            #if canImport(Darwin)
+                return deepCopyEventPath(source as CFString)
+            #else
+                return deepCopySwiftString(source as String)
+            #endif
         }
 
         nonisolated static func buildOwnedFSEventPayloadForTesting(
@@ -27,14 +36,25 @@ import Foundation
             copiedIDs.reserveCapacity(safeCount)
 
             for index in 0 ..< safeCount {
-                let copiedPath: String? = switch pathObjects[index] {
-                case let string as NSString:
-                    deepCopyEventPath(string as CFString)
-                case let string as String:
-                    deepCopySwiftString(string)
-                default:
-                    nil
-                }
+                #if canImport(Darwin)
+                    let copiedPath: String? = switch pathObjects[index] {
+                    case let string as NSString:
+                        deepCopyEventPath(string as CFString)
+                    case let string as String:
+                        deepCopySwiftString(string)
+                    default:
+                        nil
+                    }
+                #else
+                    let copiedPath: String? = switch pathObjects[index] {
+                    case let string as String:
+                        deepCopySwiftString(string)
+                    case let string as NSString:
+                        deepCopySwiftString(string as String)
+                    default:
+                        nil
+                    }
+                #endif
 
                 guard let copiedPath else { continue }
                 copiedPaths.append(copiedPath)
@@ -46,58 +66,60 @@ import Foundation
             return (copiedPaths, copiedFlags, copiedIDs)
         }
 
-        nonisolated static func fseventCallbackEntryCountForTesting(
-            pathObjects: [AnyObject],
-            flags: [FSEventStreamEventFlags],
-            ids: [FSEventStreamEventId],
-            limit: Int? = nil
-        ) -> Int {
-            let safeCount = min(limit ?? pathObjects.count, pathObjects.count, flags.count, ids.count)
-            guard safeCount > 0 else { return 0 }
-            let cfArray = pathObjects as CFArray
-            let eventPaths = UnsafeMutableRawPointer(Unmanaged.passUnretained(cfArray).toOpaque())
-            return flags.withUnsafeBufferPointer { flagBuffer in
-                guard let flagBase = flagBuffer.baseAddress else { return 0 }
-                return ids.withUnsafeBufferPointer { idBuffer in
-                    guard let idBase = idBuffer.baseAddress else { return 0 }
-                    return buildOwnedFSEventPayload(
-                        numEvents: safeCount,
-                        eventPaths: eventPaths,
-                        eventFlags: flagBase,
-                        eventIds: idBase
-                    )?.entries.count ?? 0
+        #if canImport(Darwin)
+            nonisolated static func fseventCallbackEntryCountForTesting(
+                pathObjects: [AnyObject],
+                flags: [FSEventStreamEventFlags],
+                ids: [FSEventStreamEventId],
+                limit: Int? = nil
+            ) -> Int {
+                let safeCount = min(limit ?? pathObjects.count, pathObjects.count, flags.count, ids.count)
+                guard safeCount > 0 else { return 0 }
+                let cfArray = pathObjects as CFArray
+                let eventPaths = UnsafeMutableRawPointer(Unmanaged.passUnretained(cfArray).toOpaque())
+                return flags.withUnsafeBufferPointer { flagBuffer in
+                    guard let flagBase = flagBuffer.baseAddress else { return 0 }
+                    return ids.withUnsafeBufferPointer { idBuffer in
+                        guard let idBase = idBuffer.baseAddress else { return 0 }
+                        return buildOwnedFSEventPayload(
+                            numEvents: safeCount,
+                            eventPaths: eventPaths,
+                            eventFlags: flagBase,
+                            eventIds: idBase
+                        )?.entries.count ?? 0
+                    }
                 }
             }
-        }
 
-        nonisolated static func buildOwnedFSEventPayloadFromCFArrayForTesting(
-            pathObjects: [AnyObject],
-            flags: [FSEventStreamEventFlags],
-            ids: [FSEventStreamEventId],
-            limit: Int? = nil
-        ) -> (paths: [String], flags: [FSEventStreamEventFlags], ids: [FSEventStreamEventId])? {
-            let safeCount = min(limit ?? pathObjects.count, pathObjects.count, flags.count, ids.count)
-            guard safeCount > 0 else { return nil }
-            let cfArray = pathObjects as CFArray
-            let eventPaths = UnsafeMutableRawPointer(Unmanaged.passUnretained(cfArray).toOpaque())
-            return flags.withUnsafeBufferPointer { flagBuffer in
-                guard let flagBase = flagBuffer.baseAddress else { return nil }
-                return ids.withUnsafeBufferPointer { idBuffer in
-                    guard let idBase = idBuffer.baseAddress else { return nil }
-                    guard let payload = buildOwnedFSEventPayload(
-                        numEvents: safeCount,
-                        eventPaths: eventPaths,
-                        eventFlags: flagBase,
-                        eventIds: idBase
-                    ) else { return nil }
-                    return (
-                        payload.entries.map(\.path),
-                        payload.entries.map(\.flags),
-                        payload.entries.map(\.id)
-                    )
+            nonisolated static func buildOwnedFSEventPayloadFromCFArrayForTesting(
+                pathObjects: [AnyObject],
+                flags: [FSEventStreamEventFlags],
+                ids: [FSEventStreamEventId],
+                limit: Int? = nil
+            ) -> (paths: [String], flags: [FSEventStreamEventFlags], ids: [FSEventStreamEventId])? {
+                let safeCount = min(limit ?? pathObjects.count, pathObjects.count, flags.count, ids.count)
+                guard safeCount > 0 else { return nil }
+                let cfArray = pathObjects as CFArray
+                let eventPaths = UnsafeMutableRawPointer(Unmanaged.passUnretained(cfArray).toOpaque())
+                return flags.withUnsafeBufferPointer { flagBuffer in
+                    guard let flagBase = flagBuffer.baseAddress else { return nil }
+                    return ids.withUnsafeBufferPointer { idBuffer in
+                        guard let idBase = idBuffer.baseAddress else { return nil }
+                        guard let payload = buildOwnedFSEventPayload(
+                            numEvents: safeCount,
+                            eventPaths: eventPaths,
+                            eventFlags: flagBase,
+                            eventIds: idBase
+                        ) else { return nil }
+                        return (
+                            payload.entries.map(\.path),
+                            payload.entries.map(\.flags),
+                            payload.entries.map(\.id)
+                        )
+                    }
                 }
             }
-        }
+        #endif
 
         func simulateFSEvents(
             _ events: [(absolutePath: String, flags: FSEventStreamEventFlags, eventId: FSEventStreamEventId)]
@@ -264,7 +286,7 @@ import Foundation
         }
 
         func isWatchingForChangesForTesting() -> Bool {
-            fseventStreamRef != nil
+            watcherIsActive
         }
 
         func watcherStateForTesting() -> (

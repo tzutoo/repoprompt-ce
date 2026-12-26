@@ -1,6 +1,6 @@
-import CryptoKit
 import Foundation
 import RepoPromptCodeMapCore
+import RepoPromptPlatform
 
 package struct CodeMapSelectionGraphContribution: Hashable {
     package static let currentSchemaVersion: UInt32 = 1
@@ -63,7 +63,7 @@ package struct CodeMapSelectionGraphContribution: Hashable {
         writer.appendData(artifactKey.canonicalBytes)
         writer.appendStrings(definitions)
         writer.appendStrings(references)
-        return try! CodeMapSHA256Digest(bytes: Data(SHA256.hash(data: writer.data)))
+        return try! CodeMapSHA256Digest(bytes: PlatformCrypto.sha256(writer.data))
     }
 }
 

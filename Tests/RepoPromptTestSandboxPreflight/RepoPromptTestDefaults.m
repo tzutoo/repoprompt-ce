@@ -1,3 +1,4 @@
+#if defined(__APPLE__)
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #include <stdlib.h>
@@ -58,3 +59,5 @@ bool rp_test_install_defaults(void) {
         }
     }
 }
+
+#endif  // defined(__APPLE__)

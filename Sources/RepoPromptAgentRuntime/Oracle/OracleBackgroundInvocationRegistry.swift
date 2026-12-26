@@ -1,6 +1,11 @@
-import Combine
+#if canImport(Combine)
+    import Combine
+#endif
 import Foundation
-import os
+import RepoPromptPlatform
+#if canImport(os)
+    import os
+#endif
 import RepoPromptDomainRuntime
 
 /// A request can abort only an uncommitted handoff. Session Stop can cancel either side.

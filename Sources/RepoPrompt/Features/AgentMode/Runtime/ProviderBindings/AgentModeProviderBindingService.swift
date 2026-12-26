@@ -3,6 +3,7 @@ import RepoPromptAgentProviderContracts
 import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 import RepoPromptCodexProvider
+import RepoPromptSettingsCore
 
 @MainActor
 final class AgentModeProviderBindingService {

@@ -1,10 +1,11 @@
 import Foundation
+import RepoPromptC
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
 import RepoPromptWorkspaceCore
 #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
     import Darwin
-#else
+#elseif canImport(Glibc)
     import Glibc
 #endif
 
@@ -83,9 +84,9 @@ extension FileSystemService {
     }
 
     private func pathIsSymbolicLink(_ path: String) -> Bool {
-        var info = stat()
-        guard lstat(path, &info) == 0 else { return false }
-        return info.st_mode & S_IFMT == S_IFLNK
+        var info = rpce_stat_t()
+        guard rpce_lstat_path(path, &info) == 0 else { return false }
+        return info.st_mode & UInt32(S_IFMT) == UInt32(S_IFLNK)
     }
 
     private func requireRegularMutationSource(relativePath: String) async throws {
@@ -748,9 +749,39 @@ extension FileSystemService {
     }
 
     private nonisolated static func moveURLToTrashOffActor(_ url: URL) throws -> URL? {
-        var resultingItemURL: NSURL?
-        try FileManager.default.trashItem(at: url, resultingItemURL: &resultingItemURL)
-        return resultingItemURL as URL?
+        try FileManager.default.moveItemToTrash(at: url)
+    }
+
+    /// Exclusive rename that refuses to overwrite the destination.
+    /// Returns 0 on success, otherwise the failure's errno-style code.
+    private nonisolated static func exclusiveRenamePOSIX(from: String, to: String) -> Int32 {
+        #if canImport(Darwin)
+            let result = renamex_np(from, to, UInt32(RENAME_EXCL))
+            return result == 0 ? 0 : errno
+        #elseif os(Linux)
+            // link(2) fails with EEXIST when the destination exists, which
+            // gives exclusive-rename semantics with plain POSIX calls.
+            guard link(from, to) == 0 else { return errno }
+            guard unlink(from) == 0 else {
+                let code = errno
+                unlink(to)
+                return code
+            }
+            return 0
+        #else
+            // Windows: FileManager.moveItem refuses to overwrite.
+            do {
+                try FileManager.default.moveItem(
+                    at: URL(fileURLWithPath: from),
+                    to: URL(fileURLWithPath: to)
+                )
+                return 0
+            } catch let error as NSError {
+                return error.code == NSFileWriteFileExistsError ? EEXIST : EINVAL
+            } catch {
+                return EINVAL
+            }
+        #endif
     }
 
     package func editFile(atRelativePath relativePath: String, newContent: String) async throws {
@@ -994,7 +1025,7 @@ extension FileSystemService {
         var temporaryExists = false
         defer {
             if temporaryExists {
-                _ = unlink(temporaryURL.path)
+                _ = rpce_unlink_path(temporaryURL.path)
             }
         }
 
@@ -1014,11 +1045,7 @@ extension FileSystemService {
             }
             renameError = simulatedError
         } else {
-            let renameResult = renamex_np(
-                temporaryURL.path,
-                url.path,
-                UInt32(RENAME_EXCL)
-            )
+            let renameResult = exclusiveRenamePOSIX(from: temporaryURL.path, to: url.path)
             if renameResult == 0 {
                 temporaryExists = false
                 return
@@ -1104,7 +1131,7 @@ extension FileSystemService {
         // cannot remove a destination directory when the source is a regular file.
         do {
             try data.write(to: tmpURL, options: [])
-            guard rename(tmpURL.path, url.path) == 0 else {
+            guard rpce_rename_path(tmpURL.path, url.path) == 0 else {
                 let code = errno
                 if code == EISDIR || code == ENOTDIR || isDirectory(at: url) {
                     throw FileSystemError.isDirectory
@@ -1139,7 +1166,7 @@ extension FileSystemService {
         preservePartialOutputOnFailure: Bool = false
     ) throws {
         let path = url.path
-        let fd = open(path, openFlags, 0o644)
+        let fd = rpce_open_at(AT_FDCWD, path, openFlags, 0o644)
         if fd == -1 {
             let code = errno
             if code == EISDIR {
@@ -1159,7 +1186,7 @@ extension FileSystemService {
                 guard var base = ptr.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
                 var remaining = data.count
                 while remaining > 0 {
-                    let n = Darwin.write(fd, base, remaining)
+                    let n = Int(rpce_write_fd(fd, base, remaining))
                     if n < 0 {
                         writeError = errno
                         break
@@ -1177,13 +1204,13 @@ extension FileSystemService {
         }
 
         if writeError == 0 {
-            if fsync(fd) != 0 {
+            if rpce_fsync_fd(fd) != 0 {
                 writeError = errno
             }
         }
 
         // Always attempt to close; prefer first error if any.
-        let closeResult = close(fd)
+        let closeResult = rpce_close_fd(fd)
         if writeError != 0 {
             let error = NSError(
                 domain: NSPOSIXErrorDomain,

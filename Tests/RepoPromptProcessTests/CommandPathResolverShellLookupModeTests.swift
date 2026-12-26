@@ -22,24 +22,26 @@ final class CommandPathResolverShellLookupModeTests: XCTestCase {
         )
     }
 
-    func testPreferShellPreservesShellFirstResolution() throws {
-        let fixture = try makeResolverFixture(prefix: "resolver-prefer-shell")
-        defer { try? FileManager.default.removeItem(at: fixture.root) }
+    #if !os(Windows) // POSIX shell/permission fixture; no /bin/sh on Windows
+        func testPreferShellPreservesShellFirstResolution() throws {
+            let fixture = try makeResolverFixture(prefix: "resolver-prefer-shell")
+            defer { try? FileManager.default.removeItem(at: fixture.root) }
 
-        let resolved = CommandPathResolver.resolve(
-            "codex",
-            environment: fixture.environment,
-            additionalPaths: [],
-            preferredBasenames: ["codex"],
-            shellLookupMode: .preferShell
-        )
+            let resolved = CommandPathResolver.resolve(
+                "codex",
+                environment: fixture.environment,
+                additionalPaths: [],
+                preferredBasenames: ["codex"],
+                shellLookupMode: .preferShell
+            )
 
-        XCTAssertEqual(resolved, fixture.shellExecutable.path)
-        XCTAssertTrue(
-            FileManager.default.fileExists(atPath: fixture.shellInvocationMarker.path),
-            "preferShell should query the shell before PATH search"
-        )
-    }
+            XCTAssertEqual(resolved, fixture.shellExecutable.path)
+            XCTAssertTrue(
+                FileManager.default.fileExists(atPath: fixture.shellInvocationMarker.path),
+                "preferShell should query the shell before PATH search"
+            )
+        }
+    #endif
 
     private struct ResolverFixture {
         let root: URL

@@ -1,15 +1,22 @@
-import CoreServices
+#if canImport(CoreServices)
+    import CoreServices
+#endif
 import Dispatch
 import Foundation
+import RepoPromptPlatform
 
-/// Waits for an asynchronous FSEvents flush target to be observed by the
-/// client callback without blocking a cooperative thread in
-/// `FSEventStreamFlushSync`.
-///
-/// Callers must record delivery only after they have accepted the callback's
-/// payload. A missed deadline is deliberately fail-closed: the optimization
-/// that requested the cut must fall back rather than treating unobserved
-/// filesystem state as current.
+// Waits for an asynchronous FSEvents flush target to be observed by the
+// client callback without blocking a cooperative thread in
+// `FSEventStreamFlushSync`.
+//
+// Callers must record delivery only after they have accepted the callback's
+// payload. A missed deadline is deliberately fail-closed: the optimization
+// that requested the cut must fall back rather than treating unobserved
+// filesystem state as current.
+#if !canImport(Darwin)
+    private let NSEC_PER_SEC: UInt64 = 1_000_000_000
+#endif
+
 package final class FSEventAsyncDeliveryBarrier: @unchecked Sendable {
     package struct Generation: Equatable {
         fileprivate let rawValue: UInt64

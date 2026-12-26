@@ -1,5 +1,8 @@
-import Combine
+#if canImport(Combine)
+    import Combine
+#endif
 import Foundation
+import RepoPromptPlatform
 import RepoPromptProviderQuota
 
 // SEARCH-HELPER: provider quota UI store, observable quota state, equality gated publication
@@ -33,7 +36,19 @@ import RepoPromptProviderQuota
 package final class ProviderQuotaUIStore: ObservableObject {
     @Published package private(set) var state: ProviderQuotaViewState = .hidden
     @Published package private(set) var isRefreshing = false
-    @Published package private(set) var indicatorState: ProviderQuotaIndicatorState?
+    @Published package private(set) var indicatorState: ProviderQuotaIndicatorState? {
+        didSet {
+            if indicatorState != oldValue {
+                indicatorStateBroadcaster.send(indicatorState)
+            }
+        }
+    }
+
+    private let indicatorStateBroadcaster = PlatformEventBroadcaster<ProviderQuotaIndicatorState?>()
+
+    package func indicatorStateStream() -> AsyncStream<ProviderQuotaIndicatorState?> {
+        indicatorStateBroadcaster.stream()
+    }
 
     /// How often the surface re-projects existing data so relative wording can age, and checks
     /// whether the displayed reading has aged enough to request an automatic refresh (which

@@ -1,8 +1,8 @@
-import CryptoKit
 import Foundation
 import RepoPromptCodeMapCore
 import RepoPromptFileSystem
 import RepoPromptPersistence
+import RepoPromptPlatform
 import RepoPromptVCS
 
 struct CodeMapSourceValidationToken: Hashable {
@@ -77,7 +77,7 @@ struct CodeMapSourceSnapshot {
     ) {
         rawBytes = data
         rawByteCount = data.count
-        rawSHA256 = CodeMapRawSourceDigest(bytes: Data(SHA256.hash(data: data)))
+        rawSHA256 = CodeMapRawSourceDigest(bytes: PlatformCrypto.sha256(data))
         self.decoderPolicy = decoderPolicy
         decodeResult = switch decoderPolicy {
         case .workspaceAutomaticV1:

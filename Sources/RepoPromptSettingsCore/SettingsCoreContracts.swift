@@ -24,6 +24,9 @@ package enum SettingsAgentKind: String, CaseIterable, Hashable {
     /// Local fork addition: pi is a first-class provider in the app, so its settings identity
     /// must round-trip through `RepoPromptSettingsCore` like every upstream provider.
     case piAgent
+    /// Local fork addition: Muse is likewise a first-class ACP provider
+    /// in the app; its settings identity must round-trip the same way.
+    case museCode
 
     package var acpProviderID: ACPProviderID? {
         switch self {
@@ -32,6 +35,7 @@ package enum SettingsAgentKind: String, CaseIterable, Hashable {
         case .grokBuild: .grokBuild
         case .antigravity: .antigravity
         case .devin: .devin
+        case .museCode: .museCode
         case .claudeCode, .codexExec, .claudeCodeGLM, .kimiCode, .customClaudeCompatible: nil
         case .piAgent: nil
         }
@@ -87,9 +91,15 @@ extension GlobalSettingsStore: GlobalIgnoreSettingsProviding {
 package enum SettingsProcessEnvironment {
     package static var isUnitTestProcess: Bool {
         #if DEBUG
-            Bundle.main.bundleURL.pathExtension == "xctest"
+            let argv0 = ProcessInfo.processInfo.arguments.first ?? ""
+            let isXCTestBinary = argv0.hasSuffix(".xctest")
+                || ProcessInfo.processInfo.processName.hasSuffix("PackageTests")
                 || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-                || NSClassFromString("XCTestCase") != nil
+            #if canImport(ObjectiveC)
+                return isXCTestBinary || NSClassFromString("XCTestCase") != nil
+            #else
+                return isXCTestBinary
+            #endif
         #else
             false
         #endif

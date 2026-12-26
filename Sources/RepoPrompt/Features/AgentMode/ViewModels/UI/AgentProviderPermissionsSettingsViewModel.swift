@@ -9,6 +9,7 @@ import Combine
 import Foundation
 import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
+import RepoPromptSettingsCore
 
 @MainActor
 final class AgentProviderPermissionsSettingsViewModel: ObservableObject {

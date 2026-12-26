@@ -2,6 +2,7 @@ import Foundation
 import RepoPromptAIContracts
 @testable import RepoPromptApp
 @testable import RepoPromptSecureStorage
+import RepoPromptSettingsCore
 import XCTest
 
 final class SecureStorageAccountAppMappingTests: XCTestCase {

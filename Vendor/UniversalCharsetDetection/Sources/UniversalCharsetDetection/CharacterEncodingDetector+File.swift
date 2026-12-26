@@ -46,6 +46,39 @@ extension CharacterEncodingDetector {
       precondition(fileURL.isFileURL)
       let fileHandle = try FileHandle(forReadingFrom: fileURL)
 
+      #if os(Windows)
+      let lock = NSLock()
+      var isCancelled = false
+
+      queue.async {
+         defer { try? fileHandle.close() }
+         let detector = CharacterEncodingDetector()
+         while true {
+            lock.lock()
+            let cancelled = isCancelled
+            lock.unlock()
+            if cancelled { break }
+            let chunk: Data?
+            do {
+               chunk = try fileHandle.read(upToCount: 4096)
+            } catch {
+               break
+            }
+            guard let data = chunk, !data.isEmpty else { break }
+            if !detector.analyzeNextChunk(data) { break }
+         }
+         let characterEncoding = detector.finish()
+         completionQueue.async {
+            completionHandler(characterEncoding)
+         }
+      }
+
+      return {
+         lock.lock()
+         isCancelled = true
+         lock.unlock()
+      }
+      #else
       let completionHandlerWithCleanup: (String?) -> Void = { characterEncoding in
          // Retain the file handle in the completion handler to prevent it from
          // being deinitialized before we finish reading the data.
@@ -58,7 +91,10 @@ extension CharacterEncodingDetector {
                                      on: queue,
                                      completionQueue: completionQueue,
                                      completionHandler: completionHandlerWithCleanup)
+      #endif
    }
+
+   #if !os(Windows)
 
    /**
     Detects the character encoding of a file.
@@ -128,4 +164,5 @@ extension CharacterEncodingDetector {
          channel.close(flags: .stop)
       }
    }
+   #endif
 }

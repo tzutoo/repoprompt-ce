@@ -165,6 +165,9 @@ final class GitReadRootAuthorizationTests: XCTestCase {
     }
 
     func testMetadataPathsDoNotTrimWhitespaceIntoLoadedRootAuthority() throws {
+        #if os(Windows)
+            throw XCTSkip("Win32 strips trailing spaces from path components, so a trailing-space sibling cannot exist distinctly from its root")
+        #endif
         let base = try fixture()
         let root = base.appendingPathComponent("root")
         let whitespaceSibling = base.appendingPathComponent("root ")

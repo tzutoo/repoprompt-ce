@@ -1526,6 +1526,14 @@ package enum MCPDomainCanonicalToolDefinitions {
                 of: "- `wait`: Block until the run finishes or needs input. Default 120s. `timeout: 0` = poll.",
                 with: "- `wait`: Block until the run finishes or needs input. Omit `timeout` for the \(phrase); use shorter waits for closer supervision or longer waits for well-scoped independent work. `timeout: 0` = poll."
             )
+            let respondWaitSentence = " Pass `wait: true` (or `timeout_seconds`) to block until the run finishes or requests further input."
+            let respondAnchor = "For MCP elicitation, use `response` (`accept`, `decline`, or `cancel`) plus optional object `content` and `meta`."
+            if !description.contains(respondWaitSentence), description.contains(respondAnchor) {
+                description = description.replacingOccurrences(
+                    of: respondAnchor,
+                    with: respondAnchor + respondWaitSentence
+                )
+            }
         }
 
         if definition.name == MCPWindowToolName.agentExplore {
@@ -1556,11 +1564,26 @@ package enum MCPDomainCanonicalToolDefinitions {
             properties["timeout"] = .object(timeoutProperty)
         }
 
-        if definition.name == MCPWindowToolName.agentRun,
-           case var .object(steerTimeoutProperty)? = properties["timeout_seconds"]
-        {
-            steerTimeoutProperty["description"] = .string(Semantics.agentControlSteerTimeoutPropertyDescription)
-            properties["timeout_seconds"] = .object(steerTimeoutProperty)
+        if definition.name == MCPWindowToolName.agentRun {
+            if case var .object(steerTimeoutProperty)? = properties["timeout_seconds"] {
+                steerTimeoutProperty["description"] = .string(Semantics.agentControlSteerTimeoutPropertyDescription)
+                properties["timeout_seconds"] = .object(steerTimeoutProperty)
+            }
+            if case var .object(waitProperty)? = properties["wait"] {
+                waitProperty["description"] = .string("[steer, respond] Wait for an interesting/terminal state after steering or responding. Implied when timeout_seconds is provided.")
+                properties["wait"] = .object(waitProperty)
+            }
+            if case var .object(sessionIDsProperty)? = properties["session_ids"] {
+                sessionIDsProperty["description"] = .string("[wait, poll] Array of session UUIDs. For wait: returns when the first session reaches an interesting state, alongside current snapshots for all requested sessions. For poll: returns all current snapshots. Mutually exclusive with session_id.")
+                properties["session_ids"] = .object(sessionIDsProperty)
+            }
+            if case let .string(schemaDescription)? = schema["description"] {
+                let respondSchemaOld = "**respond**: session_id (required), interaction_id (required), response? (top-level scalar string; approval example: response=\"accept\"), answers?, amendment?, content?, meta?"
+                let respondSchemaNew = respondSchemaOld + ", wait?, timeout_seconds?"
+                if !schemaDescription.contains(respondSchemaNew), schemaDescription.contains(respondSchemaOld) {
+                    schema["description"] = .string(schemaDescription.replacingOccurrences(of: respondSchemaOld, with: respondSchemaNew))
+                }
+            }
         }
 
         schema["properties"] = .object(properties)
@@ -1861,26 +1884,32 @@ package enum MCPDomainCanonicalToolDefinitions {
             properties["switch_to_created"] = .object(property)
         }
         schema["properties"] = .object(properties)
-        let description = definition.description
-            .replacingOccurrences(of: "'hide'/'unhide' are non-destructive.", with: "'hide'/'unhide' are non-destructive and ignore include_hidden. Name-based 'hide' uses the unique visible match and falls back to a unique hidden match only when no visible workspace matches, so an ambiguous visible name stays ambiguous. Name-based 'unhide' needs a unique match among visible and hidden workspaces. Use a workspace UUID to disambiguate.")
-            .replacingOccurrences(of: "Manage workspaces and compose-tab lifecycle across RepoPrompt windows.", with: "Manage workspaces and compose-tab lifecycle. App-backed calls operate through RepoPrompt windows; direct headless calls operate on canonical workspace contexts without windows.")
-            .replacingOccurrences(of: "canonical API for per-window tab routing and context_id discovery", with: "canonical API for context binding and context_id discovery")
-            .replacingOccurrences(of: "(id, name, repoPaths, showing window IDs, is_hidden)", with: "(app-backed: id, name, repo_paths, showing window IDs, is_hidden; headless: workspace_id, name, repo_paths, hidden, contexts, without window IDs)")
-            .replacingOccurrences(of: "Switch a window to a specified workspace", with: "App-backed: switch the target window to a workspace. Headless: bind its active context, or first stored context when none is active")
-            .replacingOccurrences(of: "List compose tabs in one window", with: "List app-backed tabs in one window or headless workspace/context inventory")
-            .replacingOccurrences(of: "Bind this connection to a compose tab (Legacy compatibility", with: "Bind this connection to a compose tab: UUID or name on the app backend; canonical UUID only on headless (Legacy compatibility")
-            .replacingOccurrences(of: "Create a new compose tab in the background", with: "Create a compose tab; app-backed creation can stay in the background. Headless has no UI")
-            .replacingOccurrences(of: "`manage_workspaces.list` returns workspace inventory: names, folder paths, and which windows show each workspace", with: "`manage_workspaces.list` returns workspace inventory; app-backed results also identify showing windows")
-            .replacingOccurrences(of: "`bind_context.list` returns per-window routing state: windows, active tabs, context_ids, and current binding", with: "App-backed `bind_context.list` returns per-window routing state: windows, active tabs, context_ids, and current binding. Headless lists canonical workspace/context identities and the connection binding; there is no window routing")
-            .replacingOccurrences(of: "When the same workspace is open in multiple windows", with: "App-backed: when the same workspace is open in multiple windows")
-            .replacingOccurrences(of: "create_tab defaults to bind=true and focus=false so automation can create isolated background tabs without stealing UI focus.", with: "create_tab defaults to bind=true and focus=false. On the app backend this allows a background tab without UI focus. Headless has no UI; bind=true selects the new context and records it as the workspace's active compose tab.")
-            .replacingOccurrences(of: "IMPORTANT: The 'focus' parameter switches the visible tab in the UI, which can be disruptive to the user's workflow.", with: "IMPORTANT: App-backed 'focus' switches the visible tab in the UI, which can be disruptive to the user's workflow. Headless ignores this flag.")
-            .replacingOccurrences(of: "- tab: string                                   (required for 'select_tab'; optional for 'close_tab'; UUID or name)", with: "- tab: string — Required for select_tab and close_tab. App-backed: compose-tab UUID or name. Headless: canonical UUID for select_tab; UUID exactly as listed or unambiguous name for close_tab. Other actions do not require tab.")
-            .replacingOccurrences(of: "- window_id: integer                            (optional; target window, defaults to selected or only window)", with: "- window_id: integer — App-backed target window; defaults to the selected or only window. Headless rejects this parameter when supplied.")
-            .replacingOccurrences(of: "- open_in_new_window: boolean                   (optional for 'switch' or 'create'; when true, opens workspace in a new window and binds the connection to it)", with: "- open_in_new_window: boolean — App-backed switch/create: when true, open a new window and bind to it. Headless rejects true; false or omission requests no new-window effect.")
-            .replacingOccurrences(of: "- focus: boolean                                (optional for 'select_tab' or 'create_tab'; if true, also switches the UI to show the tab)", with: "- focus: boolean — App-backed select_tab/create_tab: true also switches the visible tab; use only when the user requests a UI switch. Headless accepts and ignores this compatibility flag; it has no UI effect.")
-            .replacingOccurrences(of: "- close_window: boolean                         (optional for 'delete'; when true, switches away without saving, deletes the workspace, then requests window close)", with: "- close_window: boolean — App-backed delete: true requests window closure after deletion. Headless accepts and ignores this compatibility flag; it does not prevent the delete action.")
-            .replacingOccurrences(of: "- switch_to_created: boolean                    (optional for 'create'; when true, switches to the newly created workspace)", with: "- switch_to_created: boolean — For create: when true, switch to the new workspace in the app target window, or bind its context on headless.")
+        var description = definition.description
+        // Sequential substitutions (a single chained expression exceeds the
+        // Linux type-checker's complexity budget).
+        for (needle, replacement) in [
+            ("'hide'/'unhide' are non-destructive.", "'hide'/'unhide' are non-destructive and ignore include_hidden. Name-based 'hide' uses the unique visible match and falls back to a unique hidden match only when no visible workspace matches, so an ambiguous visible name stays ambiguous. Name-based 'unhide' needs a unique match among visible and hidden workspaces. Use a workspace UUID to disambiguate."),
+            ("Manage workspaces and compose-tab lifecycle across RepoPrompt windows.", "Manage workspaces and compose-tab lifecycle. App-backed calls operate through RepoPrompt windows; direct headless calls operate on canonical workspace contexts without windows."),
+            ("canonical API for per-window tab routing and context_id discovery", "canonical API for context binding and context_id discovery"),
+            ("(id, name, repoPaths, showing window IDs, is_hidden)", "(app-backed: id, name, repo_paths, showing window IDs, is_hidden; headless: workspace_id, name, repo_paths, hidden, contexts, without window IDs)"),
+            ("Switch a window to a specified workspace", "App-backed: switch the target window to a workspace. Headless: bind its active context, or first stored context when none is active"),
+            ("List compose tabs in one window", "List app-backed tabs in one window or headless workspace/context inventory"),
+            ("Bind this connection to a compose tab (Legacy compatibility", "Bind this connection to a compose tab: UUID or name on the app backend; canonical UUID only on headless (Legacy compatibility"),
+            ("Create a new compose tab in the background", "Create a compose tab; app-backed creation can stay in the background. Headless has no UI"),
+            ("`manage_workspaces.list` returns workspace inventory: names, folder paths, and which windows show each workspace", "`manage_workspaces.list` returns workspace inventory; app-backed results also identify showing windows"),
+            ("`bind_context.list` returns per-window routing state: windows, active tabs, context_ids, and current binding", "App-backed `bind_context.list` returns per-window routing state: windows, active tabs, context_ids, and current binding. Headless lists canonical workspace/context identities and the connection binding; there is no window routing"),
+            ("When the same workspace is open in multiple windows", "App-backed: when the same workspace is open in multiple windows"),
+            ("create_tab defaults to bind=true and focus=false so automation can create isolated background tabs without stealing UI focus.", "create_tab defaults to bind=true and focus=false. On the app backend this allows a background tab without UI focus. Headless has no UI; bind=true selects the new context and records it as the workspace's active compose tab."),
+            ("IMPORTANT: The 'focus' parameter switches the visible tab in the UI, which can be disruptive to the user's workflow.", "IMPORTANT: App-backed 'focus' switches the visible tab in the UI, which can be disruptive to the user's workflow. Headless ignores this flag."),
+            ("- tab: string                                   (required for 'select_tab'; optional for 'close_tab'; UUID or name)", "- tab: string — Required for select_tab and close_tab. App-backed: compose-tab UUID or name. Headless: canonical UUID for select_tab; UUID exactly as listed or unambiguous name for close_tab. Other actions do not require tab."),
+            ("- window_id: integer                            (optional; target window, defaults to selected or only window)", "- window_id: integer — App-backed target window; defaults to the selected or only window. Headless rejects this parameter when supplied."),
+            ("- open_in_new_window: boolean                   (optional for 'switch' or 'create'; when true, opens workspace in a new window and binds the connection to it)", "- open_in_new_window: boolean — App-backed switch/create: when true, open a new window and bind to it. Headless rejects true; false or omission requests no new-window effect."),
+            ("- focus: boolean                                (optional for 'select_tab' or 'create_tab'; if true, also switches the UI to show the tab)", "- focus: boolean — App-backed select_tab/create_tab: true also switches the visible tab; use only when the user requests a UI switch. Headless accepts and ignores this compatibility flag; it has no UI effect."),
+            ("- close_window: boolean                         (optional for 'delete'; when true, switches away without saving, deletes the workspace, then requests window close)", "- close_window: boolean — App-backed delete: true requests window closure after deletion. Headless accepts and ignores this compatibility flag; it does not prevent the delete action."),
+            ("- switch_to_created: boolean                    (optional for 'create'; when true, switches to the newly created workspace)", "- switch_to_created: boolean — For create: when true, switch to the new workspace in the app target window, or bind its context on headless.")
+        ] {
+            description = description.replacingOccurrences(of: needle, with: replacement)
+        }
         return MCPDomainToolDefinition(
             name: definition.name, description: description, inputSchema: .object(schema),
             annotations: definition.annotations, isEnabledByDefault: definition.isEnabledByDefault
@@ -4268,8 +4297,8 @@ package enum MCPDefaultRepositoryElectionCopy {
     package static let manageWorktreeRepoRootProperty =
         "Optional loaded root path/name or repo/worktree specifier. When omitted, app-backed calls use the session's sole worktree binding, or declared PRIMARY with no bindings; multiple bindings require an identifying selector."
 
-    // `agent_run` startup keeps its own rules: explicit and created startup worktrees are PRIMARY-only, and
-    // inheritance copies the source session's complete binding set. The agent control provider reuses these.
+    /// `agent_run` startup keeps its own rules: explicit and created startup worktrees are PRIMARY-only, and
+    /// inheritance copies the source session's complete binding set. The agent control provider reuses these.
     static let agentRunObsoleteWorktreeArgs =
         "Optional start-only worktree args can bind the new session to an existing worktree (`worktree`/`worktree_id`) or create an app-managed worktree (`worktree_create=true`) before provider startup; explicit worktree args take precedence, suppress parent inheritance, and bind only the requested worktree."
     package static let agentRunStartAction = "Launch an Agent run. Without an explicit app target tab, this creates a new session."

@@ -1,17 +1,24 @@
-import Combine
-import CoreServices
+#if canImport(Combine)
+    import Combine
+#endif
+#if canImport(CoreFoundation)
+    import CoreFoundation
+#endif
+#if canImport(CoreServices)
+    import CoreServices
+#endif
+import Cuchardet
 import Dispatch
 import Foundation
 import RepoPromptDomainRuntime
-#if DEBUG || EDIT_FLOW_PERF
+import RepoPromptPlatform
+import UniversalCharsetDetection
+#if (DEBUG || EDIT_FLOW_PERF) && canImport(os)
     import os
 #endif
-import CoreFoundation
-import Cuchardet
-import UniversalCharsetDetection
-#if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
+#if canImport(Darwin)
     import Darwin
-#else
+#elseif canImport(Glibc)
     import Glibc
 #endif
 
@@ -264,29 +271,31 @@ package final class FileSystemServiceFSEventCallbackReleaseHandle: @unchecked Se
     }
 }
 
-package final class FileSystemServiceFSEventTeardownHandle: @unchecked Sendable {
-    private let stream: FSEventStreamRef
-    private let callbackContextPointer: UnsafeMutableRawPointer?
+#if canImport(CoreServices)
+    package final class FileSystemServiceFSEventTeardownHandle: @unchecked Sendable {
+        private let stream: FSEventStreamRef
+        private let callbackContextPointer: UnsafeMutableRawPointer?
 
-    package init(
-        stream: FSEventStreamRef,
-        callbackContextPointer: UnsafeMutableRawPointer?
-    ) {
-        self.stream = stream
-        self.callbackContextPointer = callbackContextPointer
-    }
+        package init(
+            stream: FSEventStreamRef,
+            callbackContextPointer: UnsafeMutableRawPointer?
+        ) {
+            self.stream = stream
+            self.callbackContextPointer = callbackContextPointer
+        }
 
-    package func finish() {
-        FSEventStreamStop(stream)
-        FSEventStreamInvalidate(stream)
-        FSEventStreamRelease(stream)
-        if let callbackContextPointer {
-            Unmanaged<FileSystemServiceFSEventCallbackContext>
-                .fromOpaque(callbackContextPointer)
-                .release()
+        package func finish() {
+            FSEventStreamStop(stream)
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+            if let callbackContextPointer {
+                Unmanaged<FileSystemServiceFSEventCallbackContext>
+                    .fromOpaque(callbackContextPointer)
+                    .release()
+            }
         }
     }
-}
+#endif
 
 package actor FileSystemService {
     // Internal for FileSystemService same-target extensions only.
@@ -497,8 +506,23 @@ package actor FileSystemService {
     /// True => directory, False => file
     package lazy var visitedItems = visitedInventory.items
 
-    /// The FSEvent stream reference
-    package var fseventStreamRef: FSEventStreamRef?
+    #if canImport(CoreServices)
+        /// The FSEvent stream reference
+        package var fseventStreamRef: FSEventStreamRef?
+    #else
+        /// Cross-platform recursive directory watcher (`inotify` on Linux, `ReadDirectoryChangesW` on Windows).
+        package var platformWatcher: PlatformDirectoryWatcher?
+    #endif
+    /// True while any platform watcher (FSEvents on Darwin, the
+    /// cross-platform watcher elsewhere) is running.
+    package var watcherIsActive: Bool {
+        #if canImport(CoreServices)
+            return fseventStreamRef != nil
+        #else
+            return platformWatcher != nil
+        #endif
+    }
+
     package var fseventStreamGeneration: UInt64 = 0
     /// The last durable FSEvents journal cut. Captured before the initial crawl so
     /// watcher startup can replay mutations that happen while the crawl is running.

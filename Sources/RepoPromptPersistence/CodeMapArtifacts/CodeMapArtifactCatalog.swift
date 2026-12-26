@@ -1,8 +1,20 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptC
 import RepoPromptCodeMapCore
 import RepoPromptFileSystem
+import RepoPromptPlatform
+
+#if os(Linux)
+    /// Glibc exposes `DIR` only as an opaque pointer, with no named Swift type.
+    private typealias CatalogDirectoryStream = OpaquePointer
+#else
+    private typealias CatalogDirectoryStream = UnsafeMutablePointer<DIR>
+#endif
 
 package enum CodeMapArtifactCatalogError: Error, Equatable {
     case invalidLayout
@@ -169,7 +181,7 @@ package final class CodeMapArtifactCatalogScanSession {
     fileprivate final class Level {
         let directory: CatalogDirectory
         let components: [String]
-        let stream: UnsafeMutablePointer<DIR>
+        let stream: CatalogDirectoryStream
         let parent: CatalogDirectory?
         let componentName: String?
 
@@ -193,7 +205,7 @@ package final class CodeMapArtifactCatalogScanSession {
                 throw CodeMapArtifactCatalogError.ioFailure(operation: "scan-root-reopen", code: errno)
             }
             guard let stream = fdopendir(scanDescriptor) else {
-                Darwin.close(scanDescriptor)
+                PlatformPOSIX.close(scanDescriptor)
                 throw CodeMapArtifactCatalogError.ioFailure(operation: "scan-directory-stream", code: errno)
             }
             self.stream = stream
@@ -347,7 +359,7 @@ package final class CodeMapArtifactDiskLease: @unchecked Sendable {
         }
         guard let claimed else { return }
         _ = flock(claimed, LOCK_UN)
-        Darwin.close(claimed)
+        PlatformPOSIX.close(claimed)
     }
 
     deinit {
@@ -833,14 +845,14 @@ package struct CodeMapArtifactCatalog {
             return CodeMapArtifactDiskLease(descriptor: descriptor)
         } catch {
             _ = flock(descriptor, LOCK_UN)
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }
 
     package func withInsertLocks<T>(key: CodeMapArtifactKey, _ body: () throws -> T) throws -> T {
         let descriptor = try openLeaseDescriptor(key: key)
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
         while flock(descriptor, LOCK_EX) != 0 {
             guard errno == EINTR else { throw Self.ioError("lease-insert-lock") }
         }
@@ -982,12 +994,11 @@ package struct CodeMapArtifactCatalog {
             let artifactName = current.digest
             let artifactDestination = "\(artifactName).\(token)"
             let sourceArtifact = try Self.openSecureFile(parent: sourceArtifacts, name: artifactName)
-            guard renameatx_np(
+            guard rpce_rename_exclusive(
                 sourceArtifacts.rawValue,
                 artifactName,
                 destinationArtifacts.rawValue,
-                artifactDestination,
-                UInt32(RENAME_EXCL)
+                artifactDestination
             ) == 0 else {
                 if errno == ENOENT {
                     return .missingOrChanged
@@ -1212,7 +1223,7 @@ package struct CodeMapArtifactCatalog {
         result.append(metadataVersion)
         result.append(UInt32(body.data.count))
         result.append(body.data)
-        result.append(Data(SHA256.hash(data: body.data)))
+        result.append(PlatformCrypto.sha256(body.data))
         return result.data
     }
 
@@ -1225,12 +1236,12 @@ package struct CodeMapArtifactCatalog {
             throw CodeMapArtifactCatalogError.invalidMetadata
         }
         let bodyCount = try Int(reader.readUInt32())
-        guard bodyCount >= 4, bodyCount <= data.count - reader.offset - SHA256.byteCount else {
+        guard bodyCount >= 4, bodyCount <= data.count - reader.offset - PlatformCrypto.sha256ByteCount else {
             throw CodeMapArtifactCatalogError.invalidMetadata
         }
         let body = try reader.readData(count: bodyCount)
-        let checksum = try reader.readData(count: SHA256.byteCount)
-        guard reader.offset == data.count, checksum == Data(SHA256.hash(data: body)) else {
+        let checksum = try reader.readData(count: PlatformCrypto.sha256ByteCount)
+        guard reader.offset == data.count, checksum == PlatformCrypto.sha256(body) else {
             throw CodeMapArtifactCatalogError.invalidMetadata
         }
         var bodyReader = CatalogReader(data: body)
@@ -1297,7 +1308,7 @@ package struct CodeMapArtifactCatalog {
         result.append(tombstoneVersion)
         result.append(UInt32(body.data.count))
         result.append(body.data)
-        result.append(Data(SHA256.hash(data: body.data)))
+        result.append(PlatformCrypto.sha256(body.data))
         return result.data
     }
 
@@ -1329,11 +1340,11 @@ package struct CodeMapArtifactCatalog {
         else { throw CodeMapArtifactCatalogError.invalidMetadata }
         let bodyCount = try Int(reader.readUInt32())
         guard bodyCount >= 8 + 64 + 36 + 1 + 4 + 8 + 8 + 1 + 1,
-              bodyCount <= data.count - reader.offset - SHA256.byteCount
+              bodyCount <= data.count - reader.offset - PlatformCrypto.sha256ByteCount
         else { throw CodeMapArtifactCatalogError.invalidMetadata }
         let body = try reader.readData(count: bodyCount)
-        let checksum = try reader.readData(count: SHA256.byteCount)
-        guard reader.offset == data.count, checksum == Data(SHA256.hash(data: body)) else {
+        let checksum = try reader.readData(count: PlatformCrypto.sha256ByteCount)
+        guard reader.offset == data.count, checksum == PlatformCrypto.sha256(body) else {
             throw CodeMapArtifactCatalogError.invalidMetadata
         }
         var bodyReader = CatalogReader(data: body)
@@ -1460,7 +1471,7 @@ package struct CodeMapArtifactCatalog {
                     heldDescriptor: descriptor
                 )
             }
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
         }
         guard fchmod(descriptor, Self.fileMode) == 0 else { throw Self.ioError("metadata-temp-mode") }
         try Self.writeAll(descriptor, data: data)
@@ -1504,17 +1515,16 @@ package struct CodeMapArtifactCatalog {
                     heldDescriptor: descriptor
                 )
             }
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
         }
         guard fchmod(descriptor, Self.fileMode) == 0 else { throw Self.ioError("tombstone-temp-mode") }
         try Self.writeAll(descriptor, data: data)
         try Self.synchronize(descriptor, operation: "tombstone-temp-fsync")
-        let result = renameatx_np(
+        let result = rpce_rename_exclusive(
             shard.rawValue,
             temporaryName,
             shard.rawValue,
-            tombstone.metadataName,
-            UInt32(RENAME_EXCL)
+            tombstone.metadataName
         )
         if result != 0, errno == EEXIST {
             let existing = try readSecureFile(
@@ -1570,7 +1580,7 @@ package struct CodeMapArtifactCatalog {
     ) throws -> T {
         try withMaintenanceLock {
             let descriptor = try openLeaseDescriptor(shard: shard, digest: digest)
-            defer { Darwin.close(descriptor) }
+            defer { PlatformPOSIX.close(descriptor) }
             guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
                 if errno == EWOULDBLOCK {
                     throw CodeMapArtifactCatalogError.ioFailure(operation: "lease-busy", code: EWOULDBLOCK)
@@ -1633,7 +1643,7 @@ package struct CodeMapArtifactCatalog {
             }
             return descriptor
         } catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }
@@ -1739,7 +1749,10 @@ package struct CodeMapArtifactCatalog {
     // MARK: - Descriptor filesystem
 
     private static func openLayout(rootURL: URL) throws -> CatalogLayout {
-        guard rootURL.isFileURL, rootURL.path.hasPrefix("/"), rootURL.path != "/" else {
+        guard rootURL.isFileURL,
+              let (_, rootComponents) = rpceTraversalAnchor(forPOSIXPath: rootURL.path),
+              !rootComponents.isEmpty
+        else {
             throw CodeMapArtifactCatalogError.invalidLayout
         }
         let root = try openVerifiedDirectoryPath(rootURL)
@@ -1818,15 +1831,16 @@ package struct CodeMapArtifactCatalog {
             }
             return CatalogDirectory(rawValue: descriptor, identity: identity)
         } catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }
 
     private static func openVerifiedDirectoryPath(_ url: URL) throws -> CatalogDirectory {
-        let components = url.path.split(separator: "/").map(String.init)
-        guard !components.isEmpty else { throw CodeMapArtifactCatalogError.invalidLayout }
-        let rootFD = Darwin.open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard let (anchorPath, components) = rpceTraversalAnchor(forPOSIXPath: url.path),
+              !components.isEmpty
+        else { throw CodeMapArtifactCatalogError.invalidLayout }
+        let rootFD = PlatformPOSIX.open(anchorPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard rootFD >= 0 else { throw ioError("root-open") }
         var current = try CatalogDirectory(rawValue: rootFD, identity: directoryIdentity(rootFD))
         for (index, component) in components.enumerated() {
@@ -1840,7 +1854,7 @@ package struct CodeMapArtifactCatalog {
                   index != components.count - 1 ||
                   (identity.owner == getuid() && identity.permissions == directoryMode)
             else {
-                Darwin.close(descriptor)
+                PlatformPOSIX.close(descriptor)
                 throw CodeMapArtifactCatalogError.insecureEntry
             }
             current = CatalogDirectory(rawValue: descriptor, identity: identity)
@@ -1865,7 +1879,7 @@ package struct CodeMapArtifactCatalog {
             else { throw CodeMapArtifactCatalogError.insecureEntry }
             return CatalogFile(rawValue: descriptor, identity: identity)
         } catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }
@@ -1942,7 +1956,7 @@ package struct CodeMapArtifactCatalog {
             else { throw CodeMapArtifactCatalogError.insecureEntry }
             return CatalogFile(rawValue: descriptor, identity: identity)
         } catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }
@@ -1972,7 +1986,7 @@ package struct CodeMapArtifactCatalog {
         var completed = 0
         try data.withUnsafeMutableBytes { buffer in
             while completed < byteCount {
-                let result = Darwin.read(descriptor, buffer.baseAddress!.advanced(by: completed), byteCount - completed)
+                let result = PlatformPOSIX.read(descriptor, buffer.baseAddress!.advanced(by: completed), byteCount - completed)
                 if result > 0 {
                     completed += result
                 } else if result == 0 {
@@ -1989,7 +2003,7 @@ package struct CodeMapArtifactCatalog {
         try data.withUnsafeBytes { buffer in
             var completed = 0
             while completed < buffer.count {
-                let result = Darwin.write(descriptor, buffer.baseAddress!.advanced(by: completed), buffer.count - completed)
+                let result = PlatformPOSIX.write(descriptor, buffer.baseAddress!.advanced(by: completed), buffer.count - completed)
                 if result > 0 {
                     completed += result
                 } else if result == 0 {
@@ -2100,7 +2114,7 @@ private final class CatalogDirectory {
         self.identity = identity
     }
 
-    deinit { Darwin.close(rawValue) }
+    deinit { PlatformPOSIX.close(rawValue) }
 }
 
 private final class CatalogFile {
@@ -2111,7 +2125,7 @@ private final class CatalogFile {
         self.identity = identity
     }
 
-    deinit { Darwin.close(rawValue) }
+    deinit { PlatformPOSIX.close(rawValue) }
 }
 
 private struct CatalogLayout {

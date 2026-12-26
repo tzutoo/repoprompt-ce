@@ -1,8 +1,8 @@
-import CoreFoundation
 import Foundation
 import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 import RepoPromptProcess
 
 package typealias ClaudeCLIConfigLease = LaunchConfigLease
@@ -563,7 +563,7 @@ package final class ClaudeCodeProvider: AIProvider {
     /// converting through Double for integer-backed NSNumber values.
     private func reportedTokenCount(_ value: Any?) -> Int? {
         guard let number = value as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID()
+              !PlatformJSON.isBoolean(number)
         else { return nil }
         let count: Int? = switch String(cString: number.objCType) {
         case "f", "d":

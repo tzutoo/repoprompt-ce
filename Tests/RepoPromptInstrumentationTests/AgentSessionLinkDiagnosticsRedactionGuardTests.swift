@@ -88,7 +88,21 @@ final class AgentSessionLinkDiagnosticsRedactionGuardTests: XCTestCase {
                         emit("Lane model refused stage=\(stage.rawValue) reason=\(reason.code)")
                     }
                 """#
-                if let range = code.range(of: allowed) {
+                // The off-Darwin branch emits nothing (no os_log there); accept
+                // the platform-conditional spelling of the same closed sink.
+                let allowedOffDarwin = #"""
+                    package static func record(
+                        stage: Stage, reason: Reason,
+                        emit: (String) -> Void = { message in
+                            #if canImport(os)
+                                os_log("%{public}@", log: log, type: .default, message)
+                            #endif
+                        }
+                    ) {
+                        emit("Lane model refused stage=\(stage.rawValue) reason=\(reason.code)")
+                    }
+                """#
+                if let range = code.range(of: allowed) ?? code.range(of: allowedOffDarwin) {
                     code.removeSubrange(range)
                     reviewedSinks += 1
                 } else {
@@ -148,7 +162,11 @@ final class AgentSessionLinkDiagnosticsRedactionGuardTests: XCTestCase {
     /// the scan. Trailing comments are deliberately left in place: keeping the scan conservative is
     /// preferable to mis-parsing a `//` inside a string literal.
     private static func strippingComments(_ source: String) -> String {
+        // Normalize CRLF first: splitting on .newlines treats "\r\n" as
+        // two breaks, which would corrupt multi-line pattern matching
+        // on Windows checkouts (core.autocrlf).
         source
+            .replacingOccurrences(of: "\r\n", with: "\n")
             .components(separatedBy: .newlines)
             .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
             .joined(separator: "\n")

@@ -7,8 +7,35 @@ import UniversalCharsetDetection
 
 private extension String.Encoding {
     init(ianaCharsetName name: String) {
-        let cfEnc = CFStringConvertIANACharSetNameToEncoding(name as CFString)
-        self.init(rawValue: CFStringConvertEncodingToNSStringEncoding(cfEnc))
+        #if canImport(Darwin)
+            let cfEnc = CFStringConvertIANACharSetNameToEncoding(name as CFString)
+            self.init(rawValue: CFStringConvertEncodingToNSStringEncoding(cfEnc))
+        #else
+            let key = name.lowercased()
+                .replacingOccurrences(of: "-", with: "")
+                .replacingOccurrences(of: "_", with: "")
+                .replacingOccurrences(of: " ", with: "")
+            switch key {
+            case "utf8": self = .utf8
+            case "utf16le": self = .utf16LittleEndian
+            case "utf16be": self = .utf16BigEndian
+            case "utf16": self = .utf16
+            case "utf32le": self = .utf32LittleEndian
+            case "utf32be": self = .utf32BigEndian
+            case "shiftjis", "sjis", "windows31j", "ms932", "csshiftjis": self = .shiftJIS
+            case "eucjp": self = .japaneseEUC
+            case "iso2022jp": self = .iso2022JP
+            case "euckr": self = String.Encoding(rawValue: 2_147_486_016)
+            case "windows1252", "cp1252": self = .windowsCP1252
+            case "windows1251", "cp1251": self = .windowsCP1251
+            case "iso88591", "latin1": self = .isoLatin1
+            case "iso88592": self = .isoLatin2
+            case "gb18030", "gb2312", "gbk": self = String.Encoding(rawValue: 2_147_485_234)
+            case "big5", "big5hkscs": self = String.Encoding(rawValue: 2_147_486_211)
+            case "ascii", "usascii": self = .ascii
+            default: self = .utf8
+            }
+        #endif
     }
 }
 
@@ -23,14 +50,18 @@ private func detectEncodingFull(_ data: Data) -> String.Encoding {
     }
 
     // 2) Fallback - Foundation heuristic
-    var lossy = ObjCBool(false)
-    let guess = NSString.stringEncoding(
-        for: data,
-        encodingOptions: [:],
-        convertedString: nil,
-        usedLossyConversion: &lossy
-    )
-    return guess != 0 ? .init(rawValue: guess) : .utf8
+    #if canImport(Darwin)
+        var lossy = ObjCBool(false)
+        let guess = NSString.stringEncoding(
+            for: data,
+            encodingOptions: [:],
+            convertedString: nil,
+            usedLossyConversion: &lossy
+        )
+        return guess != 0 ? .init(rawValue: guess) : .utf8
+    #else
+        return String(data: data, encoding: .utf8) != nil ? .utf8 : .isoLatin1
+    #endif
 }
 
 /// The workspace's versioned automatic source decoder policy. Both legacy
@@ -2021,9 +2052,15 @@ extension FileSystemService {
                 throw FileSystemError.fileTooLarge
             }
             try Task.checkCancellation()
-            guard try FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor)
-                == validated.fingerprint
-            else {
+            let fingerprintMatches: Bool
+            #if os(Windows)
+                // FileHandle exposes no fd on Windows; re-fingerprint by the
+                // already-validated path instead of the open descriptor.
+                fingerprintMatches = try FileContentFingerprintReader.fingerprint(atPath: validated.url.path) == validated.fingerprint
+            #else
+                fingerprintMatches = try FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor) == validated.fingerprint
+            #endif
+            guard fingerprintMatches else {
                 throw FileContentValidationError.fingerprintChanged
             }
             guard try validateContentFileForReading(request).fingerprint == validated.fingerprint else {
@@ -2311,7 +2348,13 @@ extension FileSystemService {
         let handle = try FileContentFingerprintReader.openReadOnlyFileHandle(atPath: request.absolutePath)
         do {
             if requireStableIdentity {
-                guard try FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor) == validated.fingerprint else {
+                let fingerprintMatches: Bool
+                #if os(Windows)
+                    fingerprintMatches = try FileContentFingerprintReader.fingerprint(atPath: validated.url.path) == validated.fingerprint
+                #else
+                    fingerprintMatches = try FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor) == validated.fingerprint
+                #endif
+                guard fingerprintMatches else {
                     throw FileContentValidationError.fingerprintChanged
                 }
             }
@@ -2329,7 +2372,13 @@ extension FileSystemService {
         required: Bool
     ) throws -> ContentReadResult {
         if required {
-            guard try FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor) == validated.fingerprint else {
+            let fingerprintMatches: Bool
+            #if os(Windows)
+                fingerprintMatches = try FileContentFingerprintReader.fingerprint(atPath: validated.url.path) == validated.fingerprint
+            #else
+                fingerprintMatches = try FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor) == validated.fingerprint
+            #endif
+            guard fingerprintMatches else {
                 throw FileContentValidationError.fingerprintChanged
             }
         }
@@ -2634,24 +2683,32 @@ extension FileSystemService {
     ]
 
     /// Optional, low‑priority locale‑specific single‑byte encodings
-    package static let regionSpecificEncodings: [String.Encoding] = [
-        .shiftJIS, .japaneseEUC, .iso2022JP, // Japanese
-        // Mainland‑China GB18030
-        String.Encoding(
-            rawValue:
-            CFStringConvertEncodingToNSStringEncoding(
-                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
-            )
-        ),
-        // Traditional‑Chinese Big5
-        String.Encoding(
-            rawValue:
-            CFStringConvertEncodingToNSStringEncoding(
-                CFStringEncoding(CFStringEncodings.big5.rawValue)
-            )
-        ),
-        .windowsCP1251, .isoLatin2 // Cyrillic / Central‑Europe
-    ]
+    package static var regionSpecificEncodings: [String.Encoding] {
+        // Japanese, then GB18030 / Big5, then Cyrillic / Central-Europe.
+        #if canImport(Darwin)
+            return [
+                .shiftJIS, .japaneseEUC, .iso2022JP,
+                String.Encoding(
+                    rawValue: CFStringConvertEncodingToNSStringEncoding(
+                        CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+                    )
+                ),
+                String.Encoding(
+                    rawValue: CFStringConvertEncodingToNSStringEncoding(
+                        CFStringEncoding(CFStringEncodings.big5.rawValue)
+                    )
+                ),
+                .windowsCP1251, .isoLatin2
+            ]
+        #else
+            return [
+                .shiftJIS, .japaneseEUC, .iso2022JP,
+                String.Encoding(rawValue: 2_147_485_234),
+                String.Encoding(rawValue: 2_147_486_211),
+                .windowsCP1251, .isoLatin2
+            ]
+        #endif
+    }
 
     // MARK: - Extension / filename whitelists
 
@@ -2822,16 +2879,18 @@ extension FileSystemService {
     }
 
     private nonisolated static func detectFileEncoding(in data: Data) -> String.Encoding {
-        var usedLossyConversion = ObjCBool(false)
-        let encodingValue = NSString.stringEncoding(
-            for: data,
-            encodingOptions: [:],
-            convertedString: nil,
-            usedLossyConversion: &usedLossyConversion
-        )
-        if encodingValue != 0 {
-            return String.Encoding(rawValue: encodingValue)
-        }
+        #if canImport(Darwin)
+            var usedLossyConversion = ObjCBool(false)
+            let encodingValue = NSString.stringEncoding(
+                for: data,
+                encodingOptions: [:],
+                convertedString: nil,
+                usedLossyConversion: &usedLossyConversion
+            )
+            if encodingValue != 0 {
+                return String.Encoding(rawValue: encodingValue)
+            }
+        #endif
 
         let encodings: [String.Encoding] = [
             .utf8,

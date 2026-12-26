@@ -1,0 +1,68 @@
+name: CI Linux
+
+on:
+  pull_request:
+    paths:
+      - 'Sources/**'
+      - 'Packages/**'
+      - 'Vendor/**'
+      - 'Tests/**'
+      - 'Package.swift'
+      - 'Package.resolved'
+      - 'Scripts/**'
+      - '.github/workflows/ci-linux.yml'
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-headless-and-daemon:
+    name: Linux Core, Daemon & Headless Smoke (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    # Required gate: both arches passed at job level on 989b4784b with the
+    # fork pins carrying the Linux FoundationNetworking fixes.
+    container:
+      image: swift:6.2.3-noble
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stub macOS-only Iroh binary artifact
+        # repoprompt-remote declares a downloadable macOS XCFramework binary
+        # target unconditionally; SwiftPM on Linux tries to download it during
+        # resolution (and crashes in libcurl). Point it at a local stub: the
+        # Iroh transport is never built on Linux.
+        run: echo "REPOPROMPT_IROH_LOCAL_ARTIFACT=$(bash Scripts/iroh_stub_path.sh)" >> "$GITHUB_ENV"
+      - name: Install native C/SQLite build prerequisites
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends libsqlite3-dev python3 git
+      - name: Run Linux doctor and host tooling tests
+        run: |
+          bash Scripts/doctor.sh
+          python3 Scripts/test_platform_host.py
+          bash Scripts/portability_guardrails.sh
+      - name: Test local provider package
+        run: swift test --package-path Packages/RepoPromptAgentProviders
+      - name: Build and test cross-platform non-UI targets
+        run: |
+          # One invocation per target: swift test enumerates every matching
+          # test identifier onto the bundle command line, and the combined
+          # list exceeds the Linux per-argument limit (E2BIG).
+          for t in Platform RegexCore CodeMapCore WorkspaceCore ProviderQuota AIContracts AgentProviderContracts Foundation Instrumentation Shared Process SettingsCore DomainRuntime Persistence FileSystem VCS WorkspaceContext SecureStorage AgentRuntime MCPServer MCPCore DaemonCore; do
+            swift test --filter "^RepoPrompt${t}Tests" || exit 1
+          done
+      - name: Build repoprompt-mcp and run live daemon smoke
+        run: |
+          swift build --product repoprompt-mcp
+          python3 Scripts/daemon_headless_smoke.py --binary .build/debug/repoprompt-mcp

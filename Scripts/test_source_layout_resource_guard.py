@@ -78,6 +78,7 @@ class M8ProviderGuardTests(unittest.TestCase):
             "RepoPromptAIContracts", "RepoPromptAgentProviderContracts",
             "RepoPromptClaudeProvider", "RepoPromptCodexProvider",
             "RepoPromptACPProviders", "RepoPromptHTTPProviders",
+            "RepoPromptPiRuntime",
         )
         consumers = (
             "Sources/RepoPrompt/Features/AgentMode/Runtime/Runners/ClaudeIntegratedAgentModeRunner.swift",

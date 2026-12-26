@@ -33,6 +33,15 @@ RepoPrompt CE includes the upstream Zstandard 1.5.7 single-file decoder under th
 BSD 3-Clause license. The copied license and source provenance are included under
 [`ThirdPartyLicenses/zstd/`](ThirdPartyLicenses/zstd/).
 
+## SQLite
+
+RepoPrompt CE vendors the SQLite 3.50.4 amalgamation (`sqlite3.c`/`sqlite3.h`)
+for Windows linking, where no system `sqlite3` is guaranteed. SQLite is
+released into the public domain; the copied dedication and source provenance
+(checksums, release archive) are included under
+[`ThirdPartyLicenses/sqlite/`](ThirdPartyLicenses/sqlite/). macOS and Linux
+continue to link the system `sqlite3` library.
+
 ## UniversalCharsetDetection / uchardet
 
 RepoPrompt CE vendors UniversalCharsetDetection and uchardet source. Their

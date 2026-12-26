@@ -1,5 +1,8 @@
-import Combine
+#if canImport(Combine)
+    import Combine
+#endif
 import Foundation
+import RepoPromptPlatform
 import RepoPromptProviderQuota
 
 /// Tiny equality-gated projection. Percent is rounded before publication; reset and
@@ -148,15 +151,37 @@ package struct ProviderQuotaIndicatorState: Equatable {
 package final class ProviderQuotaIndicatorStore: ObservableObject {
     @Published package private(set) var state: ProviderQuotaIndicatorState?
     private let store: ProviderQuotaUIStore
-    private var observation: AnyCancellable?
+    #if canImport(Combine)
+        private var observation: AnyCancellable?
+    #else
+        private var observationTask: Task<Void, Never>?
+    #endif
     package init(store: ProviderQuotaUIStore) {
         self.store = store
         state = store.indicatorState
-        observation = store.$indicatorState.removeDuplicates().sink { [weak self] value in
-            guard self?.state != value else { return }
-            self?.state = value
-        }
+        #if canImport(Combine)
+            observation = store.$indicatorState.removeDuplicates().sink { [weak self] value in
+                guard self?.state != value else { return }
+                self?.state = value
+            }
+        #else
+            let stream = store.indicatorStateStream()
+            observationTask = Task { @MainActor [weak self] in
+                for await value in stream {
+                    guard let self else { break }
+                    if state != value {
+                        state = value
+                    }
+                }
+            }
+        #endif
     }
+
+    #if !canImport(Combine)
+        deinit {
+            observationTask?.cancel()
+        }
+    #endif
 
     package func activate(surfaceID: UUID) {
         store.activate(surfaceID: surfaceID)

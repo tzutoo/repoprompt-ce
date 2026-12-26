@@ -1,6 +1,13 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import os
+import RepoPromptPlatform
+#if canImport(os)
+    import os
+#endif
 @testable import RepoPromptACPProviders
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
@@ -143,9 +150,8 @@ final class GrokBuildDevinProviderTests: XCTestCase {
                 ) {
                     // Home does not exist when cleanup addressing is captured.
                     try makeStoredOneShotSession(at: owned)
-                    let filesystemHome = try XCTUnwrap(realpath(physicalCWD + "/" + relativeHome, nil))
-                    defer { free(filesystemHome) }
-                    XCTAssertEqual(String(cString: filesystemHome), try resolvedOneShotCWD(actual.appendingPathComponent("grok-home")), label)
+                    let filesystemHome = try resolvedOneShotCWD(URL(fileURLWithPath: physicalCWD + "/" + relativeHome))
+                    XCTAssertEqual(filesystemHome, try resolvedOneShotCWD(actual.appendingPathComponent("grok-home")), label)
                 }
 
                 XCTAssertFalse(FileManager.default.fileExists(atPath: owned.path), label)
@@ -348,11 +354,15 @@ final class GrokBuildDevinProviderTests: XCTestCase {
     }
 
     private func resolvedOneShotCWD(_ directory: URL) throws -> String {
-        guard let path = realpath(directory.path, nil) else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
-        defer { free(path) }
-        return String(cString: path)
+        #if os(Windows)
+            return directory.resolvingSymlinksInPath().path
+        #else
+            guard let path = realpath(directory.path, nil) else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            defer { free(path) }
+            return String(cString: path)
+        #endif
     }
 
     private func encodedOneShotCWD(_ cwd: String) -> String {
@@ -749,8 +759,10 @@ extension GrokBuildDevinProviderTests {
             await provider.dispose()
 
             XCTAssertEqual(Array(collector.types.suffix(2)), ["content", "message_stop"])
-            let pid = try XCTUnwrap(pid_t(String(contentsOf: root.appendingPathComponent("pid"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
-            XCTAssertNotEqual(kill(pid, 0), 0, "Child must be reaped before stream finishes")
+            #if !os(Windows)
+                let pid = try XCTUnwrap(pid_t(String(contentsOf: root.appendingPathComponent("pid"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+                XCTAssertNotEqual(kill(pid, 0), 0, "Child must be reaped before stream finishes")
+            #endif
         }
 
         // 2. Cancellation stops liveness and reaps child.
@@ -782,8 +794,10 @@ extension GrokBuildDevinProviderTests {
             let countAfterCancel = collector.types.count
             try await Task.sleep(for: .milliseconds(200))
             XCTAssertEqual(collector.types.count, countAfterCancel)
-            let pid = try XCTUnwrap(pid_t(String(contentsOf: root.appendingPathComponent("pid"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
-            try await waitUntil { kill(pid, 0) != 0 }
+            #if !os(Windows)
+                let pid = try XCTUnwrap(pid_t(String(contentsOf: root.appendingPathComponent("pid"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+                try await waitUntil { kill(pid, 0) != 0 }
+            #endif
             let workDir = try XCTUnwrap(host.lastWorkDirectory)
             XCTAssertFalse(FileManager.default.fileExists(atPath: workDir))
         }
@@ -856,8 +870,10 @@ extension GrokBuildDevinProviderTests {
             XCTAssertEqual(error.localizedDescription, "Devin timed out after 1s.")
         }
         await provider.dispose()
-        let pid = try XCTUnwrap(pid_t(String(contentsOf: root.appendingPathComponent("pid"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
-        try await waitUntil { kill(pid, 0) != 0 }
+        #if !os(Windows)
+            let pid = try XCTUnwrap(pid_t(String(contentsOf: root.appendingPathComponent("pid"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+            try await waitUntil { kill(pid, 0) != 0 }
+        #endif
     }
 
     private func makeACPDevinProvider(
@@ -879,6 +895,9 @@ extension GrokBuildDevinProviderTests {
     }
 
     private func installFakeDevinACPExecutable(at root: URL, mode: String, gateFile: URL? = nil) throws -> URL {
+        #if os(Windows)
+            throw XCTSkip("Fake ACP executable is a POSIX shell wrapper around python3")
+        #endif
         let serverPy = root.appendingPathComponent("fake_devin_acp.py")
         let wirePath = root.appendingPathComponent("wire.jsonl").path
         let pidPath = root.appendingPathComponent("pid").path

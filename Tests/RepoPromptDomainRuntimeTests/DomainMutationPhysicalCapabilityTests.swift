@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 @testable import RepoPromptDomainRuntime
 import XCTest
@@ -110,6 +114,9 @@ final class DomainMutationPhysicalCapabilityTests: XCTestCase {
     }
 
     func testDescriptorCapabilityPreservesExecutableModeOnAtomicOverwrite() async throws {
+        #if os(Windows)
+            try XCTSkipIf(true, "Executable-mode preservation needs POSIX permission bits; synthesized Windows modes have none")
+        #endif
         let fixture = try Fixture()
         defer { fixture.remove() }
 
@@ -143,6 +150,7 @@ final class DomainMutationPhysicalCapabilityTests: XCTestCase {
         XCTAssertFalse(names.contains { $0.hasPrefix(".rpce-mutation-") })
     }
 
+    #if !os(Windows)
     func testDescriptorCapabilityDeniesFIFOWithoutBlocking() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -170,6 +178,7 @@ final class DomainMutationPhysicalCapabilityTests: XCTestCase {
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: target.path))
     }
+    #endif
 }
 
 private struct Fixture {

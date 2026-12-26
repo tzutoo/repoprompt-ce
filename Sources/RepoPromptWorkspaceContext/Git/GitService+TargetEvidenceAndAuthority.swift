@@ -1,5 +1,11 @@
-import CryptoKit
-import Darwin
+#if canImport(CryptoKit)
+    import CryptoKit
+#else
+    import Crypto
+#endif
+#if canImport(Darwin)
+    import Darwin
+#endif
 import Foundation
 import RepoPromptDomainRuntime
 import RepoPromptFileSystem
@@ -619,7 +625,7 @@ package extension GitService {
         }
         updateLengthPrefixed(Data("index".utf8))
 
-        let descriptor = Darwin.open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        let descriptor = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         if descriptor < 0 {
             guard errno == ENOENT else {
                 throw GitTargetEvidenceCollectionError.io(
@@ -630,7 +636,7 @@ package extension GitService {
             updateLengthPrefixed(Data("missing".utf8))
             return Data(digest.finalize()).map { String(format: "%02x", $0) }.joined()
         }
-        defer { _ = Darwin.close(descriptor) }
+        defer { _ = close(descriptor) }
         var initial = stat()
         guard fstat(descriptor, &initial) == 0 else {
             throw GitTargetEvidenceCollectionError.io(
@@ -649,7 +655,7 @@ package extension GitService {
         while true {
             try Task.checkCancellation()
             let amount = buffer.withUnsafeMutableBytes {
-                Darwin.read(descriptor, $0.baseAddress, $0.count)
+                read(descriptor, $0.baseAddress, $0.count)
             }
             if amount > 0 {
                 digest.update(data: Data(buffer.prefix(amount)))
@@ -670,14 +676,23 @@ package extension GitService {
             )
         }
         var pathStatus = stat()
+        #if canImport(Darwin)
+            let mtimeStable = initial.st_mtimespec.tv_sec == final.st_mtimespec.tv_sec
+                && initial.st_mtimespec.tv_nsec == final.st_mtimespec.tv_nsec
+            let ctimeStable = initial.st_ctimespec.tv_sec == final.st_ctimespec.tv_sec
+                && initial.st_ctimespec.tv_nsec == final.st_ctimespec.tv_nsec
+        #else
+            let mtimeStable = initial.st_mtim.tv_sec == final.st_mtim.tv_sec
+                && initial.st_mtim.tv_nsec == final.st_mtim.tv_nsec
+            let ctimeStable = initial.st_ctim.tv_sec == final.st_ctim.tv_sec
+                && initial.st_ctim.tv_nsec == final.st_ctim.tv_nsec
+        #endif
         guard lstat(url.path, &pathStatus) == 0,
               initial.st_dev == final.st_dev,
               initial.st_ino == final.st_ino,
               initial.st_size == final.st_size,
-              initial.st_mtimespec.tv_sec == final.st_mtimespec.tv_sec,
-              initial.st_mtimespec.tv_nsec == final.st_mtimespec.tv_nsec,
-              initial.st_ctimespec.tv_sec == final.st_ctimespec.tv_sec,
-              initial.st_ctimespec.tv_nsec == final.st_ctimespec.tv_nsec,
+              mtimeStable,
+              ctimeStable,
               initial.st_dev == pathStatus.st_dev,
               initial.st_ino == pathStatus.st_ino
         else { throw GitTargetEvidenceCollectionError.authorityChanged }

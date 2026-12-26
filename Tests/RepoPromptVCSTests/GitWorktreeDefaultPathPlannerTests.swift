@@ -255,7 +255,9 @@ final class GitWorktreeDefaultPathPlannerTests: XCTestCase {
                 + baseline.path.lastPathComponent
         )
         let tildeSuffix = String(secondOccupied.path.dropFirst(home.path.count))
-        let tildeAlias = URL(fileURLWithPath: "~\(tildeSuffix)")
+        // fileURLWithPath absolutizes against cwd on Windows, hiding the "~";
+        // a string URL keeps the path relative so expandTilde sees it.
+        let tildeAlias = try XCTUnwrap(URL(string: "~\(tildeSuffix)"))
 
         XCTAssertTrue([
             baseline.path,

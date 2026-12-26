@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import RepoPromptC
 import RepoPromptShared
 
 #if canImport(Darwin)
@@ -16,6 +17,10 @@ import RepoPromptShared
     import Glibc
 
     private let systemWrite = Glibc.write
+#else
+    private let systemWrite: (Int32, UnsafeRawPointer?, Int) -> Int = { fd, buffer, count in
+        Int(rpce_write_fd(fd, buffer, count))
+    }
 #endif
 
 enum NonBlockingFDWriteError: Swift.Error, CustomStringConvertible, Equatable {

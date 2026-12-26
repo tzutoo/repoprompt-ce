@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 
 /// A missing project directory cannot grant a different checkout. The runtime can
@@ -31,6 +35,14 @@ package enum AgentWorkspaceFileAccess {
     /// A provider may have written output here. Release the directory only if it is empty.
     package func release() {
         guard case let .conversationOnly(directory) = self else { return }
-        _ = rmdir(directory.path)
+        #if canImport(Darwin) || canImport(Glibc)
+            _ = rmdir(directory.path)
+        #else
+            if let contents = try? FileManager.default.contentsOfDirectory(atPath: directory.path),
+               contents.isEmpty
+            {
+                try? FileManager.default.removeItem(at: directory)
+            }
+        #endif
     }
 }

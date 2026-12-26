@@ -1,5 +1,10 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptPlatform
 
 /// Application-state locations, not repository editing authority. Build flavor is
 /// compiled into the product; an environment variable/profile path cannot elevate it.
@@ -32,8 +37,15 @@ public struct AppProfileLocations: Sendable {
     }
 
     public var applicationSupportRoot: URL {
-        homeDirectory.appendingPathComponent("Library/Application Support", isDirectory: true)
-            .appendingPathComponent(identity.applicationStateDirectoryName, isDirectory: true)
+        #if os(macOS)
+            homeDirectory.appendingPathComponent("Library/Application Support", isDirectory: true)
+                .appendingPathComponent(identity.applicationStateDirectoryName, isDirectory: true)
+        #else
+            PlatformProfileDirectories.resolve(
+                isDebug: identity.buildFlavor == .debug,
+                homeDirectory: homeDirectory
+            ).dataRoot
+        #endif
     }
 
     public var workspaceRoot: URL {
@@ -41,9 +53,13 @@ public struct AppProfileLocations: Sendable {
     }
 
     public var savedPromptsRoot: URL {
-        identity.buildFlavor == .release
-            ? homeDirectory.appendingPathComponent("Library/Application Support/com.pvncher.repoprompt", isDirectory: true)
-            : applicationSupportRoot.appendingPathComponent("SavedPrompts", isDirectory: true)
+        #if os(macOS)
+            identity.buildFlavor == .release
+                ? homeDirectory.appendingPathComponent("Library/Application Support/com.pvncher.repoprompt", isDirectory: true)
+                : applicationSupportRoot.appendingPathComponent("SavedPrompts", isDirectory: true)
+        #else
+            applicationSupportRoot.appendingPathComponent("SavedPrompts", isDirectory: true)
+        #endif
     }
 
     public var preferencesDomain: String {
@@ -61,16 +77,27 @@ public struct AppProfileLocations: Sendable {
 
     public func validateWritableRoot(_ url: URL, additionalReleaseRoots: [URL] = []) throws {
         guard identity.buildFlavor == .debug else { return }
-        guard url.isFileURL, url.path.hasPrefix("/"), url.path != "/" else { throw ProfileLocationError.invalidRoot(url.path) }
+        let fsPath = PlatformPath.fileSystemPath(from: url)
+        guard url.isFileURL, PlatformPath.isAbsoluteNativePath(fsPath), !PlatformPath.isFilesystemRoot(url) else {
+            throw ProfileLocationError.invalidRoot(fsPath)
+        }
         try validateDirectory(url)
         try validateProtectedPath(url, additionalReleaseRoots: additionalReleaseRoots, rejectAncestors: true)
     }
 
     private func validateDirectory(_ url: URL) throws {
-        var status = stat()
-        if lstat(url.path, &status) == 0 {
-            guard status.st_mode & S_IFMT == S_IFDIR else { throw ProfileLocationError.notDirectory(url.path) }
-        } else if errno != ENOENT { throw ProfileLocationError.unavailable(url.path) }
+        let fsPath = PlatformPath.fileSystemPath(from: url)
+        #if os(Windows)
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: fsPath, isDirectory: &isDir) {
+                guard isDir.boolValue else { throw ProfileLocationError.notDirectory(fsPath) }
+            }
+        #else
+            var status = stat()
+            if lstat(fsPath, &status) == 0 {
+                guard status.st_mode & S_IFMT == S_IFDIR else { throw ProfileLocationError.notDirectory(fsPath) }
+            } else if errno != ENOENT { throw ProfileLocationError.unavailable(fsPath) }
+        #endif
     }
 
     private func validateProtectedPath(_ url: URL, additionalReleaseRoots: [URL], rejectAncestors: Bool) throws {
@@ -83,12 +110,25 @@ public struct AppProfileLocations: Sendable {
         }
     }
 
+    /// Read-only guard for paths outside debug-owned metadata roots: refuses any path
+    /// that targets, resolves into, or contains a protected release-state root.
+    /// Callers walking untrusted paths must still reject symlinks with `lstat`.
+    public func validateNonReleasePath(_ url: URL) throws {
+        guard identity.buildFlavor == .debug else { return }
+        guard url.isFileURL, PlatformPath.isAbsoluteNativePath(PlatformPath.fileSystemPath(from: url)) else { throw ProfileLocationError.invalidRoot(url.path) }
+        try validateProtectedPath(url, additionalReleaseRoots: protectedCustomRoots, rejectAncestors: true)
+    }
+
     /// Rejects symlinks in application-owned descendants before a store follows
     /// imported or persisted absolute references. This is accidental-write protection,
     /// not an OS security boundary against a malicious same-user process.
     public func validateMetadataURL(_ url: URL, within root: URL) throws {
         guard identity.buildFlavor == .debug else { return }
-        guard root.isFileURL, root.path.hasPrefix("/") else { throw ProfileLocationError.invalidRoot(root.path) }
+        let rootPath = PlatformPath.fileSystemPath(from: root)
+        let urlPath = PlatformPath.fileSystemPath(from: url)
+        guard root.isFileURL, PlatformPath.isAbsoluteNativePath(rootPath) else {
+            throw ProfileLocationError.invalidRoot(rootPath)
+        }
         try validateDirectory(root)
         // The containment parent is not itself the mutation target. A safe sibling
         // file/directory can share an ancestor with production (for example temp HOME).
@@ -97,16 +137,20 @@ public struct AppProfileLocations: Sendable {
         let target = url.standardizedFileURL
         let canonicalRoot = try Self.canonicalURL(root)
         guard Self.contains(root.standardizedFileURL, target), try Self.contains(canonicalRoot, Self.canonicalURL(target)) else {
-            throw ProfileLocationError.outsideOwnedRoot(url.path)
+            throw ProfileLocationError.outsideOwnedRoot(urlPath)
         }
-        var component = target
-        while component.path != root.standardizedFileURL.path {
-            var status = stat()
-            if lstat(component.path, &status) == 0 {
-                if status.st_mode & S_IFMT == S_IFLNK { throw ProfileLocationError.symlink(url.path) }
-            } else if errno != ENOENT { throw ProfileLocationError.unavailable(url.path) }
-            component.deleteLastPathComponent()
-        }
+        #if !os(Windows)
+            var component = target
+            let standardizedRootPath = PlatformPath.fileSystemPath(from: root.standardizedFileURL)
+            while PlatformPath.fileSystemPath(from: component) != standardizedRootPath {
+                var status = stat()
+                let componentPath = PlatformPath.fileSystemPath(from: component)
+                if lstat(componentPath, &status) == 0 {
+                    if status.st_mode & S_IFMT == S_IFLNK { throw ProfileLocationError.symlink(urlPath) }
+                } else if errno != ENOENT { throw ProfileLocationError.unavailable(urlPath) }
+                component.deleteLastPathComponent()
+            }
+        #endif
     }
 
     /// Use only at application-metadata IO boundaries, never for explicit
@@ -145,11 +189,15 @@ public struct AppProfileLocations: Sendable {
     }
 
     private static func releaseCustomRoots() -> [URL] {
-        ["com.pvncher.repoprompt.ce", "com.repoprompt.ce"].compactMap { domain in
-            guard let path = UserDefaults.standard.persistentDomain(forName: domain)?["GlobalCustomStorageURL"] as? String,
-                  !path.isEmpty else { return nil }
-            return URL(fileURLWithPath: path, isDirectory: true)
-        }
+        #if os(macOS)
+            ["com.pvncher.repoprompt.ce", "com.repoprompt.ce"].compactMap { domain in
+                guard let path = UserDefaults.standard.persistentDomain(forName: domain)?["GlobalCustomStorageURL"] as? String,
+                      !path.isEmpty else { return nil }
+                return URL(fileURLWithPath: path, isDirectory: true)
+            }
+        #else
+            []
+        #endif
     }
 
     /// Foundation does not reliably resolve an existing symlink parent when
@@ -157,13 +205,27 @@ public struct AppProfileLocations: Sendable {
     private static func canonicalURL(_ url: URL) throws -> URL {
         var existing = url.standardizedFileURL
         var missing: [String] = []
-        var status = stat()
-        while lstat(existing.path, &status) != 0 {
-            guard errno == ENOENT else { throw ProfileLocationError.unavailable(existing.path) }
-            missing.append(existing.lastPathComponent)
-            guard existing.path != "/" else { throw ProfileLocationError.invalidRoot(url.path) }
-            existing.deleteLastPathComponent()
-        }
+        #if os(Windows)
+            while !FileManager.default.fileExists(atPath: PlatformPath.fileSystemPath(from: existing)) {
+                missing.append(existing.lastPathComponent)
+                guard !PlatformPath.isFilesystemRoot(existing) else {
+                    throw ProfileLocationError.invalidRoot(PlatformPath.fileSystemPath(from: url))
+                }
+                existing.deleteLastPathComponent()
+            }
+        #else
+            var status = stat()
+            while lstat(PlatformPath.fileSystemPath(from: existing), &status) != 0 {
+                guard errno == ENOENT else {
+                    throw ProfileLocationError.unavailable(PlatformPath.fileSystemPath(from: existing))
+                }
+                missing.append(existing.lastPathComponent)
+                guard !PlatformPath.isFilesystemRoot(existing) else {
+                    throw ProfileLocationError.invalidRoot(PlatformPath.fileSystemPath(from: url))
+                }
+                existing.deleteLastPathComponent()
+            }
+        #endif
         var canonical = existing.resolvingSymlinksInPath()
         for component in missing.reversed() {
             canonical.appendPathComponent(component)
@@ -229,5 +291,11 @@ public final class AppMetadataPathPolicy: @unchecked Sendable {
             }
         }
         throw ProfileLocationError.outsideOwnedRoot(url.path)
+    }
+
+    /// Read-only guard for paths outside admitted metadata roots (such as
+    /// temporary-directory absence probes); full `validate` remains required for reads and writes.
+    public func validateReadOnlyNonReleasePath(_ url: URL) throws {
+        try locations.validateNonReleasePath(url)
     }
 }

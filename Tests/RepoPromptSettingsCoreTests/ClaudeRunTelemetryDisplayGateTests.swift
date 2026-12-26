@@ -10,26 +10,28 @@ final class ClaudeRunTelemetryDisplayGateTests: XCTestCase {
     private let profile = "/Users/fixture/.claude"
 
     func testRecordingFollowsDiagnosticsOrConnectedDisplay() throws {
-        try withStore { settings in
-            XCTAssertFalse(settings.claudeRunTelemetryRecordingEnabled(profileID: profile), "nothing connected, nothing recorded")
+        try MainActor.assumeIsolated {
+            try withStore { settings in
+                XCTAssertFalse(settings.claudeRunTelemetryRecordingEnabled(profileID: profile), "nothing connected, nothing recorded")
 
-            settings.setUsageLimitsDisplayEnabled(true)
-            settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date()))
-            XCTAssertFalse(settings.claudeUsageQuotaEnabled())
-            XCTAssertTrue(settings.claudeUsageDisplayConsented(profileID: profile))
-            XCTAssertTrue(settings.claudeRunTelemetryRecordingEnabled(profileID: profile), "connected display is sufficient consent")
-            XCTAssertFalse(settings.claudeRunTelemetryRecordingEnabled(profileID: "/Users/fixture/other"), "grant is profile scoped")
+                settings.setUsageLimitsDisplayEnabled(true)
+                settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date()))
+                XCTAssertFalse(settings.claudeUsageQuotaEnabled())
+                XCTAssertTrue(settings.claudeUsageDisplayConsented(profileID: profile))
+                XCTAssertTrue(settings.claudeRunTelemetryRecordingEnabled(profileID: profile), "connected display is sufficient consent")
+                XCTAssertFalse(settings.claudeRunTelemetryRecordingEnabled(profileID: "/Users/fixture/other"), "grant is profile scoped")
 
-            settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date(), setupCompleted: false))
-            XCTAssertFalse(settings.claudeRunTelemetryRecordingEnabled(profileID: profile), "unfinished setup is not consent")
+                settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date(), setupCompleted: false))
+                XCTAssertFalse(settings.claudeRunTelemetryRecordingEnabled(profileID: profile), "unfinished setup is not consent")
 
-            settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date()))
-            settings.setUsageLimitsDisplayEnabled(false)
-            XCTAssertFalse(settings.claudeRunTelemetryRecordingEnabled(profileID: profile), "display off")
+                settings.setClaudeCLIUsageGrant(ClaudeCLIUsageGrant(credentialProfileID: profile, grantedAt: Date()))
+                settings.setUsageLimitsDisplayEnabled(false)
+                XCTAssertFalse(settings.claudeRunTelemetryRecordingEnabled(profileID: profile), "display off")
 
-            settings.setClaudeUsageQuotaEnabled(true)
-            XCTAssertTrue(settings.claudeRunTelemetryRecordingEnabled(profileID: profile), "diagnostics keeps its own meaning")
-            XCTAssertFalse(settings.claudeUsageDisplayConsented(profileID: profile), "but is not display consent")
+                settings.setClaudeUsageQuotaEnabled(true)
+                XCTAssertTrue(settings.claudeRunTelemetryRecordingEnabled(profileID: profile), "diagnostics keeps its own meaning")
+                XCTAssertFalse(settings.claudeUsageDisplayConsented(profileID: profile), "but is not display consent")
+            }
         }
     }
 
@@ -85,7 +87,8 @@ final class ClaudeRunTelemetryDisplayGateTests: XCTestCase {
             await pipeline.event("five_hour", 0.35, lease: run2, at: t0.addingTimeInterval(120))
             let secondRun = await waitUntil { rowValues(pipeline.store).contains { $0.hasPrefix("35%") } }
             XCTAssertTrue(secondRun, "run 2's 5-hour reading is displayed")
-            XCTAssertEqual(pipeline.store.indicatorState?.usedPercent, 85, "run 1's newer weekly reading is kept, not the older CLI 60%")
+            let indicatorState = pipeline.store.indicatorState
+            XCTAssertEqual(indicatorState?.usedPercent, 85, "run 1's newer weekly reading is kept, not the older CLI 60%")
             await pipeline.stop()
         }
     }
@@ -98,21 +101,25 @@ final class ClaudeRunTelemetryDisplayGateTests: XCTestCase {
             let pipeline = await Pipeline.start(settings: settings, base: cliSnapshot(fiveHour: 40, weekly: 10, observedAt: t0), profile: profile)
             let base = await waitUntil { pipeline.store.indicatorState?.shortWindowPercent == 40 }
             XCTAssertTrue(base)
-            XCTAssertEqual(pipeline.store.indicatorState?.usedPercent, 10, "the weekly window is the primary figure")
+            let indicatorState2 = pipeline.store.indicatorState
+            XCTAssertEqual(indicatorState2?.usedPercent, 10, "the weekly window is the primary figure")
 
             let run = await pipeline.beginRun()
             await pipeline.event("five_hour", 0.70, lease: run, at: t0.addingTimeInterval(60))
             let seventy = await waitUntil { pipeline.store.indicatorState?.shortWindowPercent == 70 }
             XCTAssertTrue(seventy)
-            XCTAssertEqual(pipeline.store.indicatorState?.usedPercent, 10, "a 5-hour event does not change the weekly figure")
+            let indicatorState3 = pipeline.store.indicatorState
+            XCTAssertEqual(indicatorState3?.usedPercent, 10, "a 5-hour event does not change the weekly figure")
 
             // Same window, no utilization; then an unrelated weekly event as a sync point.
             await pipeline.event("five_hour", nil, lease: run, at: t0.addingTimeInterval(120))
             await pipeline.event("seven_day", 0.20, lease: run, at: t0.addingTimeInterval(180))
             let synced = await waitUntil { rowValues(pipeline.store).contains { $0.hasPrefix("20%") } }
             XCTAssertTrue(synced, "later telemetry was displayed")
-            XCTAssertEqual(pipeline.store.indicatorState?.shortWindowPercent, 70, "a missing utilization keeps 70%, not the older CLI 40%")
-            XCTAssertEqual(pipeline.store.indicatorState?.usedPercent, 20, "the unrelated weekly event updates the primary figure")
+            let indicatorState4 = pipeline.store.indicatorState
+            XCTAssertEqual(indicatorState4?.shortWindowPercent, 70, "a missing utilization keeps 70%, not the older CLI 40%")
+            let indicatorState5 = pipeline.store.indicatorState
+            XCTAssertEqual(indicatorState5?.usedPercent, 20, "the unrelated weekly event updates the primary figure")
             await pipeline.stop()
         }
     }
@@ -140,15 +147,18 @@ final class ClaudeRunTelemetryDisplayGateTests: XCTestCase {
             return Pipeline(store: store, telemetry: telemetry, bridge: bridge, profile: profile)
         }
 
+        @MainActor
         func beginRun() async -> UUID? {
             await telemetry.beginObservation(credentialProfileID: profile)
         }
 
+        @MainActor
         func event(_ role: String, _ utilization: Double?, lease: UUID?, at date: Date) async {
             guard let lease else { return XCTFail("telemetry must be recording") }
             await telemetry.observe(.init(status: .allowed, rateLimitType: role, utilization: utilization), lease: lease, observedAt: date)
         }
 
+        @MainActor
         func stop() async {
             withExtendedLifetime(bridge) {}
             store.deactivate()
@@ -156,6 +166,7 @@ final class ClaudeRunTelemetryDisplayGateTests: XCTestCase {
         }
     }
 
+    @MainActor
     private func rowValues(_ store: ProviderQuotaUIStore) -> [String] {
         guard case let .loaded(sections, _, _) = store.state else { return [] }
         return sections.flatMap { $0.rows.map(\.valueText) }
@@ -163,6 +174,7 @@ final class ClaudeRunTelemetryDisplayGateTests: XCTestCase {
 
     /// Shows a 42% CLI reading, then delivers one 61% run event the way the runner does: the
     /// per-run `setEnabled` uses the combined recording policy, and the bridge forwards.
+    @MainActor
     private func usedPercentAfterRunEvent(settings: GlobalSettingsStore) async -> Int? {
         let now = Date()
         let source = BaseSource(.loaded(cliSnapshot(fiveHour: 42, weekly: nil, observedAt: now.addingTimeInterval(-600))))
@@ -191,6 +203,7 @@ final class ClaudeRunTelemetryDisplayGateTests: XCTestCase {
         return shown
     }
 
+    @MainActor
     private func cliSnapshot(fiveHour: Double, weekly: Double?, observedAt: Date) -> ProviderQuotaSnapshot {
         let id = ProviderQuotaBucketID.synthesizedDefault
         let fiveHourRow: [(String, Double, TimeInterval)] = [("five_hour", fiveHour, 5 * 3600)]
@@ -215,6 +228,7 @@ final class ClaudeRunTelemetryDisplayGateTests: XCTestCase {
         )
     }
 
+    @MainActor
     private func waitUntil(timeout: TimeInterval = 3, _ condition: @MainActor () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
@@ -224,6 +238,7 @@ final class ClaudeRunTelemetryDisplayGateTests: XCTestCase {
         return condition()
     }
 
+    @MainActor
     private func makeStore() throws -> (GlobalSettingsStore, () -> Void) {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ClaudeRunTelemetryDisplayGateTests-\(UUID().uuidString)", isDirectory: true)
@@ -238,12 +253,14 @@ final class ClaudeRunTelemetryDisplayGateTests: XCTestCase {
         return (GlobalSettingsStore(defaults: defaults, fileStore: fileStore), cleanup)
     }
 
+    @MainActor
     private func withStore(_ body: (GlobalSettingsStore) throws -> Void) throws {
         let (store, cleanup) = try makeStore()
         defer { cleanup() }
         try body(store)
     }
 
+    @MainActor
     private func withAsyncStore(_ body: (GlobalSettingsStore) async throws -> Void) async throws {
         let (store, cleanup) = try makeStore()
         defer { cleanup() }
@@ -256,12 +273,14 @@ final class ClaudeRunTelemetryDisplayGateTests: XCTestCase {
             self.status = status
         }
 
+        @MainActor
         func subscribe() -> AsyncStream<ProviderQuotaStatus> {
             let (stream, continuation) = AsyncStream<ProviderQuotaStatus>.makeStream()
             continuation.yield(status)
             return stream
         }
 
+        @MainActor
         func setEnabled(_: Bool) {}
         func refreshNow() {}
         func refreshOnForeground() {}

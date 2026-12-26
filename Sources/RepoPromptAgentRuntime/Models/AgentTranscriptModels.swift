@@ -1,3 +1,8 @@
+#if canImport(CoreGraphics)
+    import CoreGraphics
+#else
+    package typealias CGFloat = Double
+#endif
 import Foundation
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime

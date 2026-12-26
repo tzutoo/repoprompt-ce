@@ -1,4 +1,6 @@
-import os
+#if canImport(os)
+    import os
+#endif
 import RepoPromptDomainRuntime
 
 package enum AgentSessionLaneModelRefusalDiagnostic {
@@ -21,11 +23,17 @@ package enum AgentSessionLaneModelRefusalDiagnostic {
         }
     }
 
-    private static let log = OSLog(subsystem: "com.repoprompt.ce", category: "LaneModelAdmission")
+    #if canImport(os)
+        private static let log = OSLog(subsystem: "com.repoprompt.ce", category: "LaneModelAdmission")
+    #endif
 
     package static func record(
         stage: Stage, reason: Reason,
-        emit: (String) -> Void = { os_log("%{public}@", log: log, type: .default, $0) }
+        emit: (String) -> Void = { message in
+            #if canImport(os)
+                os_log("%{public}@", log: log, type: .default, message)
+            #endif
+        }
     ) {
         emit("Lane model refused stage=\(stage.rawValue) reason=\(reason.code)")
     }

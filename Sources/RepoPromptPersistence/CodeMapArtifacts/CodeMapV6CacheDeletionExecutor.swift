@@ -1,7 +1,12 @@
-import CoreFoundation
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptC
 import RepoPromptFileSystem
+import RepoPromptPlatform
 
 package struct CodeMapV6CacheDeletionReport: Equatable {
     package init(
@@ -97,12 +102,12 @@ package struct CodeMapV6CacheDeletionExecutor {
         target: CodeMapV6CacheDeletionTarget,
         report: inout CodeMapV6CacheDeletionReport
     ) throws {
-        let applicationSupportDescriptor = Darwin.open(
+        let applicationSupportDescriptor = open(
             target.applicationSupportRootURL.path,
             O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
         )
         guard applicationSupportDescriptor >= 0 else { throw ExecutorError.retryable }
-        defer { Darwin.close(applicationSupportDescriptor) }
+        defer { close(applicationSupportDescriptor) }
         let applicationSupportIdentity = try CodeMapV6CacheDeletionPlanner.identity(
             descriptor: applicationSupportDescriptor
         )
@@ -114,7 +119,7 @@ package struct CodeMapV6CacheDeletionExecutor {
             applicationSupportDescriptor: applicationSupportDescriptor,
             applicationSupportDevice: applicationSupportIdentity.device
         )
-        defer { Darwin.close(maintenanceDescriptor) }
+        defer { close(maintenanceDescriptor) }
         let maintenanceIdentity = try CodeMapV6CacheDeletionPlanner.identity(
             descriptor: maintenanceDescriptor
         )
@@ -125,7 +130,7 @@ package struct CodeMapV6CacheDeletionExecutor {
             maintenanceDescriptor: maintenanceDescriptor,
             expectedDevice: applicationSupportIdentity.device
         )
-        defer { Darwin.close(lockDescriptor) }
+        defer { close(lockDescriptor) }
         try acquireNonblockingExclusiveLock(lockDescriptor)
         defer { _ = flock(lockDescriptor, LOCK_UN) }
         try validateHeldLockFile(
@@ -307,7 +312,7 @@ package struct CodeMapV6CacheDeletionExecutor {
             else { throw ExecutorError.retryable }
             return descriptor
         } catch {
-            Darwin.close(descriptor)
+            close(descriptor)
             throw error
         }
     }
@@ -333,7 +338,7 @@ package struct CodeMapV6CacheDeletionExecutor {
             )
             return descriptor
         } catch {
-            Darwin.close(descriptor)
+            close(descriptor)
             throw error
         }
     }
@@ -412,7 +417,7 @@ package struct CodeMapV6CacheDeletionExecutor {
             return .missing
         }
         guard descriptor >= 0 else { return .invalid }
-        defer { Darwin.close(descriptor) }
+        defer { close(descriptor) }
         do {
             try validateSecureFile(
                 descriptor: descriptor,
@@ -445,7 +450,7 @@ package struct CodeMapV6CacheDeletionExecutor {
         )
         guard descriptor >= 0 else { throw ExecutorError.retryable }
         defer {
-            Darwin.close(descriptor)
+            close(descriptor)
             unlinkat(maintenanceDescriptor, temporaryName, 0)
         }
 
@@ -463,12 +468,11 @@ package struct CodeMapV6CacheDeletionExecutor {
         try synchronize(descriptor, operation: .completionFile)
 
         let wroteCompletion: Bool
-        if renameatx_np(
+        if rpce_rename_exclusive(
             maintenanceDescriptor,
             temporaryName,
             maintenanceDescriptor,
-            CodeMapV6CacheDeletionPolicy.completionFileName,
-            UInt32(RENAME_EXCL)
+            CodeMapV6CacheDeletionPolicy.completionFileName
         ) != 0 {
             guard errno == EEXIST,
                   try completionState(
@@ -502,7 +506,7 @@ package struct CodeMapV6CacheDeletionExecutor {
         while offset < byteCount {
             let count = data.withUnsafeMutableBytes { buffer -> Int in
                 guard let baseAddress = buffer.baseAddress else { return 0 }
-                return Darwin.pread(
+                return pread(
                     descriptor,
                     baseAddress.advanced(by: offset),
                     byteCount - offset,
@@ -523,7 +527,7 @@ package struct CodeMapV6CacheDeletionExecutor {
         while offset < data.count {
             let count = data.withUnsafeBytes { buffer -> Int in
                 guard let baseAddress = buffer.baseAddress else { return 0 }
-                return Darwin.write(
+                return write(
                     descriptor,
                     baseAddress.advanced(by: offset),
                     buffer.count - offset
@@ -551,7 +555,7 @@ package struct CodeMapV6CacheDeletionExecutor {
     }
 
     private static func isIntegerNumber(_ number: NSNumber) -> Bool {
-        guard CFGetTypeID(number) != CFBooleanGetTypeID() else { return false }
+        guard !PlatformJSON.isBoolean(number) else { return false }
         return ["c", "C", "s", "S", "i", "I", "l", "L", "q", "Q"]
             .contains(String(cString: number.objCType))
     }

@@ -1,6 +1,11 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptC
+import RepoPromptPlatform
 
 extension WorkspaceRootCatalogPolicyIdentity: @unchecked Sendable {}
 
@@ -69,9 +74,9 @@ package struct WorkspaceRootNamespaceRootIdentity: Hashable {
 
     package init(rootURL: URL) throws {
         let canonicalURL = rootURL.resolvingSymlinksInPath().standardizedFileURL
-        var status = stat()
-        guard lstat(canonicalURL.path, &status) == 0,
-              status.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR)
+        var status = rpce_stat_t()
+        guard rpce_lstat_path(canonicalURL.path, &status) == 0,
+              status.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR)
         else {
             throw WorkspaceRootNamespaceManifestError.io(operation: "root-lstat", code: errno)
         }
@@ -168,7 +173,7 @@ package final class WorkspaceRootNamespaceManifestReader: @unchecked Sendable {
 
     private let descriptor: Int32
     private let retainedLease: WorkspaceRootNamespaceManifestLease
-    private var digest: SHA256
+    private var digest: PlatformSHA256Hasher
     private var previousPath: Data?
     private var recordCount: UInt64 = 0
     private var fileCount: UInt64 = 0
@@ -180,7 +185,7 @@ package final class WorkspaceRootNamespaceManifestReader: @unchecked Sendable {
     package init(descriptor: Int32, lease: WorkspaceRootNamespaceManifestLease) throws {
         self.descriptor = descriptor
         retainedLease = lease
-        var digest = SHA256()
+        var digest = PlatformSHA256Hasher()
         let headerFrame = try WorkspaceRootNamespaceManifestCodec.readHeaderFrame(from: descriptor)
         guard headerFrame.header == lease.header else {
             throw WorkspaceRootNamespaceManifestError.corrupt("lease identity mismatch")
@@ -192,7 +197,7 @@ package final class WorkspaceRootNamespaceManifestReader: @unchecked Sendable {
     }
 
     deinit {
-        Darwin.close(descriptor)
+        PlatformPOSIX.close(descriptor)
     }
 
     package func next() throws -> WorkspaceRootNamespaceRecord? {
@@ -336,7 +341,7 @@ package final class WorkspaceRootNamespaceManifestReader: @unchecked Sendable {
                 count: WorkspaceRootNamespaceManifestCodec.footerPayloadByteCount
             )
             let parsed = try WorkspaceRootNamespaceManifestCodec.decodeFooter(payload)
-            let expectedDigest = Data(digest.finalize())
+            let expectedDigest = digest.finalizeData()
             guard parsed.recordCount == recordCount,
                   parsed.fileCount == fileCount,
                   parsed.directoryCount == directoryCount,
@@ -344,7 +349,7 @@ package final class WorkspaceRootNamespaceManifestReader: @unchecked Sendable {
                   parsed.digest == expectedDigest
             else { throw WorkspaceRootNamespaceManifestError.corrupt("footer mismatch") }
             var trailingByte: UInt8 = 0
-            let trailing = Darwin.read(descriptor, &trailingByte, 1)
+            let trailing = PlatformPOSIX.read(descriptor, &trailingByte, 1)
             if trailing < 0 {
                 throw WorkspaceRootNamespaceManifestError.io(operation: "trailing-read", code: errno)
             }
@@ -366,7 +371,7 @@ package enum WorkspaceRootNamespaceManifestCodec {
     package static let magic = Data("RPNAMES1".utf8)
     package static let recordMarker: UInt8 = 0x52
     package static let footerMarker: UInt8 = 0x46
-    package static let footerPayloadByteCount = 8 * 4 + SHA256.byteCount
+    package static let footerPayloadByteCount = 8 * 4 + PlatformCrypto.sha256ByteCount
     package static let maximumPathByteCount = 1024 * 1024
     package static let maximumEncodedRecordPayloadByteCount = maximumPathByteCount + 8
 
@@ -411,7 +416,7 @@ package enum WorkspaceRootNamespaceManifestCodec {
         append(header.schemaVersion, to: &frame)
         append(UInt32(payload.count), to: &frame)
         frame.append(payload)
-        frame.append(Data(SHA256.hash(data: payload)))
+        frame.append(PlatformCrypto.sha256(payload))
         return frame
     }
 
@@ -430,8 +435,8 @@ package enum WorkspaceRootNamespaceManifestCodec {
             throw WorkspaceRootNamespaceManifestError.corrupt("invalid header length")
         }
         let payload = try readExact(descriptor, count: Int(payloadLength))
-        let checksum = try readExact(descriptor, count: SHA256.byteCount)
-        guard checksum == Data(SHA256.hash(data: payload)) else {
+        let checksum = try readExact(descriptor, count: PlatformCrypto.sha256ByteCount)
+        guard checksum == PlatformCrypto.sha256(payload) else {
             throw WorkspaceRootNamespaceManifestError.corrupt("header checksum")
         }
         var encoded = prefix
@@ -503,7 +508,7 @@ package enum WorkspaceRootNamespaceManifestCodec {
             fileCount: cursor.readUInt64(),
             directoryCount: cursor.readUInt64(),
             recordPayloadByteCount: cursor.readUInt64(),
-            digest: cursor.readData(count: SHA256.byteCount)
+            digest: cursor.readData(count: PlatformCrypto.sha256ByteCount)
         )
         let (classifiedCount, overflowed) = result.fileCount.addingReportingOverflow(result.directoryCount)
         guard cursor.remaining == 0,
@@ -522,7 +527,7 @@ package enum WorkspaceRootNamespaceManifestCodec {
         while offset < count {
             let amount = data.withUnsafeMutableBytes { buffer -> Int in
                 guard let base = buffer.baseAddress else { return -1 }
-                return Darwin.read(descriptor, base.advanced(by: offset), count - offset)
+                return PlatformPOSIX.read(descriptor, base.advanced(by: offset), count - offset)
             }
             if amount > 0 {
                 offset += amount
@@ -540,7 +545,7 @@ package enum WorkspaceRootNamespaceManifestCodec {
         while offset < data.count {
             let amount = data.withUnsafeBytes { buffer -> Int in
                 guard let base = buffer.baseAddress else { return -1 }
-                return Darwin.write(descriptor, base.advanced(by: offset), data.count - offset)
+                return PlatformPOSIX.write(descriptor, base.advanced(by: offset), data.count - offset)
             }
             if amount > 0 {
                 offset += amount

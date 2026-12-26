@@ -369,7 +369,7 @@ final class AgentSessionLinkCompactTransactionTests: XCTestCase {
             case .claudeCode: .claudeCode
             case .codexExec: .codex
             case .piAgent: .pi
-            case .devin, .grokBuild, .antigravity:
+            case .devin, .grokBuild, .antigravity, .museCode:
                 // A remembered ACP conversation with no live session yet is retryable, not
                 // incapable: one ordinary turn brings the provider session and its command
                 // advertisement up.

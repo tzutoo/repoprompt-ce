@@ -1,6 +1,7 @@
 import Foundation
 @testable import RepoPromptApp
 import RepoPromptSecureStorage
+import RepoPromptSettingsCore
 
 /// In-memory `SecurePlainStringStoring` double with optional error injection and access-mode recording.
 final class FakeSecurePlainStringStore: SecurePlainStringStoring {

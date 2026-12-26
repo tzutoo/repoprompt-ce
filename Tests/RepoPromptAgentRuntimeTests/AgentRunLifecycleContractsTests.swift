@@ -5,70 +5,80 @@ import XCTest
 
 final class AgentRunLifecycleContractsTests: XCTestCase {
     func testOwnershipCapturesImmutableTurnEpoch() {
-        let sessionID = UUID()
-        let epoch = AgentRunTurnEpoch(
-            sessionID: sessionID,
-            activationID: UUID(),
-            registrationGeneration: 7,
-            id: UUID(),
-            ordinal: 3,
-            continuityGeneration: 1,
-            transitionKind: .relatedFollowUp
-        )
-        var tracker = AgentRunLifecycleTracker()
-        let ownership = tracker.begin(
-            tabID: UUID(),
-            persistentSessionID: sessionID,
-            turnEpoch: epoch
-        )
-        XCTAssertEqual(ownership.turnEpoch, epoch)
-        XCTAssertEqual(tracker.activeOwnership?.turnEpoch, epoch)
+        MainActor.assumeIsolated {
+            let sessionID = UUID()
+            let epoch = AgentRunTurnEpoch(
+                sessionID: sessionID,
+                activationID: UUID(),
+                registrationGeneration: 7,
+                id: UUID(),
+                ordinal: 3,
+                continuityGeneration: 1,
+                transitionKind: .relatedFollowUp
+            )
+            var tracker = AgentRunLifecycleTracker()
+            let ownership = tracker.begin(
+                tabID: UUID(),
+                persistentSessionID: sessionID,
+                turnEpoch: epoch
+            )
+            XCTAssertEqual(ownership.turnEpoch, epoch)
+            XCTAssertEqual(tracker.activeOwnership?.turnEpoch, epoch)
+        }
     }
 
     func testHeartbeatAdvancesSignalTimeWithoutManufacturingRealProgress() {
-        var tracker = AgentRunLifecycleTracker()
-        let ownership = tracker.begin(
-            tabID: UUID(),
-            persistentSessionID: nil,
-            timestampUptimeNanoseconds: 100
-        )
+        MainActor.assumeIsolated {
+            var tracker = AgentRunLifecycleTracker()
+            let ownership = tracker.begin(
+                tabID: UUID(),
+                persistentSessionID: nil,
+                timestampUptimeNanoseconds: 100
+            )
 
-        guard case let .accepted(providerSnapshot) = tracker.record(
-            ownership: ownership,
-            kind: .providerEvent,
-            stage: .running,
-            timestampUptimeNanoseconds: 200
-        ) else {
-            return XCTFail("Expected provider progress")
-        }
-        guard case let .accepted(heartbeatSnapshot) = tracker.record(
-            ownership: ownership,
-            kind: .heartbeat,
-            stage: .running,
-            timestampUptimeNanoseconds: 300
-        ) else {
-            return XCTFail("Expected heartbeat")
-        }
+            guard case let .accepted(providerSnapshot) = tracker.record(
+                ownership: ownership,
+                kind: .providerEvent,
+                stage: .running,
+                timestampUptimeNanoseconds: 200
+            ) else {
+                return XCTFail("Expected provider progress")
+            }
+            guard case let .accepted(heartbeatSnapshot) = tracker.record(
+                ownership: ownership,
+                kind: .heartbeat,
+                stage: .running,
+                timestampUptimeNanoseconds: 300
+            ) else {
+                return XCTFail("Expected heartbeat")
+            }
 
-        XCTAssertEqual(providerSnapshot.lastRealProgressUptimeNanoseconds, 200)
-        XCTAssertEqual(heartbeatSnapshot.lastSignalUptimeNanoseconds, 300)
-        XCTAssertEqual(heartbeatSnapshot.lastHeartbeatUptimeNanoseconds, 300)
-        XCTAssertEqual(heartbeatSnapshot.lastRealProgressUptimeNanoseconds, 200)
+            XCTAssertEqual(providerSnapshot.lastRealProgressUptimeNanoseconds, 200)
+            XCTAssertEqual(heartbeatSnapshot.lastSignalUptimeNanoseconds, 300)
+            XCTAssertEqual(heartbeatSnapshot.lastHeartbeatUptimeNanoseconds, 300)
+            XCTAssertEqual(heartbeatSnapshot.lastRealProgressUptimeNanoseconds, 200)
+        }
     }
 
-    @MainActor
+    #if canImport(Darwin)
+        @MainActor
+    #endif
     func testTerminalCommitRejectsStaleDrainAndDoesNotRepublishResolvedRevision() async throws {
         try await exerciseTerminalCommit(preservingStaleInput: nil)
     }
 
-    @MainActor
+    #if canImport(Darwin)
+        @MainActor
+    #endif
     func testStalePublicationPreservesOnlyEditableQueuedInput() async throws {
         for preserve in [true, false] {
             try await exerciseTerminalCommit(preservingStaleInput: preserve)
         }
     }
 
-    @MainActor
+    #if canImport(Darwin)
+        @MainActor
+    #endif
     func testResolvedTerminalCommitDispatchesOnlyOneQueuedInstruction() async throws {
         try await exerciseTerminalCommit(preservingStaleInput: nil, enqueue: true)
     }
@@ -127,6 +137,7 @@ final class AgentRunLifecycleContractsTests: XCTestCase {
                 self.onRemoveFollowUp = onRemoveFollowUp
             }
 
+            @MainActor
             func validatesOwnership(_ candidate: AgentRunOwnership, expectedRunID: UUID?) -> Bool {
                 lifecycle.isCurrentAttempt(candidate, expectedRunID: expectedRunID)
             }
@@ -139,10 +150,12 @@ final class AgentRunLifecycleContractsTests: XCTestCase {
                 preserve != nil || enqueue ? "queued" : nil
             }
 
+            @MainActor
             func setFollowUpPending(_ value: Bool) {
                 onSetFollowUpPending(value)
             }
 
+            @MainActor
             func removeFirstQueuedFollowUp() -> AgentRunPendingInstruction? {
                 onRemoveFollowUp()
             }
@@ -151,11 +164,13 @@ final class AgentRunLifecycleContractsTests: XCTestCase {
                 preserve == true
             }
 
+            @MainActor
             func appendError(_: String) {}
             func finishActiveState(ownership candidate: AgentRunOwnership, terminalState _: AgentSessionRunState, source _: String) {
                 _ = lifecycle.endAttempt(ifCurrent: candidate)
             }
 
+            @MainActor
             func retainProcessRunIdentity(_: UUID, terminalTurnID _: UUID) {}
             var sourceItemsRevision: Int {
                 3
@@ -169,12 +184,15 @@ final class AgentRunLifecycleContractsTests: XCTestCase {
                 nil
             }
 
+            @MainActor
             func flushPendingAssistantDelta() {}
             func finalizeStreamingItems() {}
             func finalizePendingToolCalls(_: AgentSessionRunState) {}
+            @MainActor
             func finalizeNonCodexTurnUsage() {}
             func cancelPendingInteractions(reviewReason _: String) {}
             func finalizeAttachments(reservationID _: UUID?, disposition _: DomainAgentRunAttachmentTurnDisposition) {}
+            @MainActor
             func setAgentRunInactive() {}
             func prepareTerminalPublication() {}
             func makeTerminalPublicationEnvelope(
@@ -186,9 +204,11 @@ final class AgentRunLifecycleContractsTests: XCTestCase {
                 nil
             }
 
+            @MainActor
             func updateBindings() {}
             func notifyAgentTurnComplete() {}
             func scheduleSave() {}
+            @MainActor
             func publishTerminalCommit(
                 revision _: AgentRunTerminalCommitRevision,
                 successorKind _: AgentRunEpochTransitionKind?
@@ -197,10 +217,12 @@ final class AgentRunLifecycleContractsTests: XCTestCase {
                 return expected
             }
 
+            @MainActor
             func startFollowUpRun(_: AgentRunPendingInstruction) {
                 onStartFollowUp()
             }
 
+            @MainActor
             func onSelfCompactTerminalSettled(
                 revision _: AgentRunTerminalCommitRevision,
                 publicationResult result: AgentRunTerminalPublicationResult,
@@ -232,6 +254,7 @@ final class AgentRunLifecycleContractsTests: XCTestCase {
         )
         let barrier = AgentRunTerminalCommitBarrier()
 
+        @MainActor
         func request(drainGeneration: UInt64) -> AgentRunTerminalCommitBarrier.Request {
             AgentRunTerminalCommitBarrier.Request(
                 binding: binding,

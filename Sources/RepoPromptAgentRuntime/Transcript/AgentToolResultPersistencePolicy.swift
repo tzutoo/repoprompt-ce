@@ -2540,7 +2540,17 @@ package enum AgentToolResultPersistencePolicy {
             needle.withUTF8 { needleBytes in
                 guard let needleBase = needleBytes.baseAddress, !needleBytes.isEmpty else { return true }
                 guard let haystackBase = haystackBytes.baseAddress, haystackBytes.count >= needleBytes.count else { return false }
-                return memmem(haystackBase, haystackBytes.count, needleBase, needleBytes.count) != nil
+                #if os(Windows)
+                    // No memmem in the Windows CRT overlay; naive scan over
+                    // the same buffers (needle is a short ASCII literal).
+                    let lastStart = haystackBytes.count - needleBytes.count
+                    for start in 0 ... lastStart {
+                        if memcmp(haystackBase + start, needleBase, needleBytes.count) == 0 { return true }
+                    }
+                    return false
+                #else
+                    return memmem(haystackBase, haystackBytes.count, needleBase, needleBytes.count) != nil
+                #endif
             }
         }
     }

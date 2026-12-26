@@ -2,6 +2,7 @@ import Foundation
 import RepoPromptACPProviders
 import RepoPromptAIContracts
 @_spi(TestSupport) @testable import RepoPromptApp
+import RepoPromptSettingsCore
 import XCTest
 
 final class GrokBuildACPModelPollingServiceTests: XCTestCase {
@@ -184,7 +185,7 @@ final class GrokBuildPermissionDisclosureTests: XCTestCase {
 
         let cases: [(
             name: String,
-            profile: AgentProviderPermissionProfile,
+            profile: RepoPromptApp.AgentProviderPermissionProfile,
             storedLevel: GrokBuildAgentToolPreferences.PermissionLevel,
             expectsDefault: Bool
         )] = [

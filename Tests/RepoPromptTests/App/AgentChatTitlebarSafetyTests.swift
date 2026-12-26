@@ -510,10 +510,8 @@ final class AgentChatTitlebarSafetyTests: XCTestCase {
         window.toolbar = NSToolbar(identifier: "AgentTitlebarAccessoryHeightTest")
         window.toolbarStyle = .unified
 
-        let sticker = WorkspaceStickerModel()
         let accessory = AgentModeTitlebarAccessoryViewController(
             isSidebarCollapsed: false,
-            workspaceSticker: sticker,
             onToggleSidebar: {},
             onNewSession: {}
         )
@@ -525,7 +523,6 @@ final class AgentChatTitlebarSafetyTests: XCTestCase {
 
         accessory.update(
             isSidebarCollapsed: true,
-            workspaceSticker: sticker,
             onToggleSidebar: {},
             onNewSession: {}
         )
@@ -541,7 +538,6 @@ final class AgentChatTitlebarSafetyTests: XCTestCase {
 
         accessory.update(
             isSidebarCollapsed: false,
-            workspaceSticker: sticker,
             onToggleSidebar: {},
             onNewSession: {}
         )

@@ -1,6 +1,11 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptC
+import RepoPromptPlatform
 
 package enum DurableArtifactCrashPoint: CaseIterable {
     case beforeObjectInstall
@@ -99,12 +104,13 @@ package struct DurableArtifactStoreHooks: @unchecked Sendable {
             guard count >= 0 else {
                 throw DurableArtifactStoreError.ioFailure(operation: "secure-random", code: EINVAL)
             }
-            var generator = SystemRandomNumberGenerator()
-            var bytes = [UInt8](repeating: 0, count: count)
-            for index in bytes.indices {
-                bytes[index] = UInt8.random(in: UInt8.min ... UInt8.max, using: &generator)
+            do {
+                return try PlatformCrypto.randomBytes(count: count)
+            } catch let PlatformCryptoError.entropyUnavailable(code) {
+                throw DurableArtifactStoreError.ioFailure(operation: "secure-random", code: code)
+            } catch {
+                throw DurableArtifactStoreError.ioFailure(operation: "secure-random", code: EINVAL)
             }
-            return Data(bytes)
         },
         token: { UUID().uuidString.lowercased() },
         crash: { _ in },
@@ -121,7 +127,7 @@ package final class DurableArtifactDescriptor: @unchecked Sendable {
 
     package func close() {
         guard rawValue >= 0 else { return }
-        Darwin.close(rawValue)
+        PlatformPOSIX.close(rawValue)
         rawValue = -1
     }
 
@@ -245,7 +251,7 @@ package enum DurableArtifactSecureIO {
         guard parentDescriptor >= 0 else { throw ioError("application-support-open") }
         let parentIdentity = try identity(parentDescriptor)
         guard parentIdentity.isDirectory, parentIdentity.owner == geteuid() else {
-            Darwin.close(parentDescriptor)
+            PlatformPOSIX.close(parentDescriptor)
             throw DurableArtifactStoreError.insecureEntry
         }
         let parent = DurableArtifactDirectory(descriptor: parentDescriptor, identity: parentIdentity)
@@ -311,7 +317,7 @@ package enum DurableArtifactSecureIO {
             }
             return DurableArtifactDirectory(descriptor: descriptor, identity: value)
         } catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }
@@ -333,7 +339,7 @@ package enum DurableArtifactSecureIO {
             else { throw DurableArtifactStoreError.insecureEntry }
             return DurableArtifactDirectory(descriptor: descriptor, identity: value)
         } catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }
@@ -382,7 +388,7 @@ package enum DurableArtifactSecureIO {
             }
             return DurableArtifactDescriptor(descriptor)
         } catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }
@@ -393,7 +399,7 @@ package enum DurableArtifactSecureIO {
         lockIdentity: DurableArtifactFileIdentity,
         beforePublish: (() throws -> Void)?
     ) throws {
-        let bindingDigest = SHA256.hash(data: Data(lockName.utf8)).map { String(format: "%02x", $0) }.joined()
+        let bindingDigest = PlatformCrypto.sha256Hex(Data(lockName.utf8))
         let bindingName = ".lock-binding.\(bindingDigest)"
         var writer = DurableArtifactBinaryWriter()
         writer.append(Data("RPDLOCK1".utf8))
@@ -471,7 +477,7 @@ package enum DurableArtifactSecureIO {
             _ = try validateRegularFile(descriptor: descriptor, parent: parent, name: name)
             return DurableArtifactDescriptor(descriptor)
         } catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }
@@ -492,7 +498,7 @@ package enum DurableArtifactSecureIO {
             let value = try validateRegularFile(descriptor: descriptor, parent: parent, name: name)
             return (DurableArtifactDescriptor(descriptor), value)
         } catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }
@@ -540,7 +546,12 @@ package enum DurableArtifactSecureIO {
     }
 
     private static func identity(_ status: stat) -> DurableArtifactFileIdentity {
-        DurableArtifactFileIdentity(
+        #if canImport(Darwin)
+            let modificationSeconds = Int64(status.st_mtimespec.tv_sec)
+        #else
+            let modificationSeconds = Int64(status.st_mtim.tv_sec)
+        #endif
+        return DurableArtifactFileIdentity(
             device: status.st_dev,
             inode: status.st_ino,
             owner: status.st_uid,
@@ -548,7 +559,7 @@ package enum DurableArtifactSecureIO {
             permissions: status.st_mode & 0o777,
             linkCount: status.st_nlink,
             size: status.st_size,
-            modificationSeconds: Int64(status.st_mtimespec.tv_sec)
+            modificationSeconds: modificationSeconds
         )
     }
 
@@ -611,7 +622,7 @@ package enum DurableArtifactSecureIO {
             guard let base = buffer.baseAddress else { return }
             var offset = 0
             while offset < buffer.count {
-                let result = Darwin.write(descriptor, base.advanced(by: offset), buffer.count - offset)
+                let result = PlatformPOSIX.write(descriptor, base.advanced(by: offset), buffer.count - offset)
                 if result < 0, errno == EINTR {
                     continue
                 }
@@ -630,7 +641,7 @@ package enum DurableArtifactSecureIO {
             while consumed < count {
                 let (position, overflow) = offset.addingReportingOverflow(off_t(consumed))
                 guard !overflow else { throw DurableArtifactStoreError.invalidFraming }
-                let result = Darwin.pread(descriptor, base.advanced(by: consumed), count - consumed, position)
+                let result = PlatformPOSIX.pread(descriptor, base.advanced(by: consumed), count - consumed, position)
                 if result < 0, errno == EINTR {
                     continue
                 }
@@ -644,7 +655,7 @@ package enum DurableArtifactSecureIO {
     package static func hasExactEOF(_ descriptor: Int32, offset: off_t) throws -> Bool {
         var byte: UInt8 = 0
         while true {
-            let result = Darwin.pread(descriptor, &byte, 1, offset)
+            let result = PlatformPOSIX.pread(descriptor, &byte, 1, offset)
             if result < 0, errno == EINTR {
                 continue
             }
@@ -690,12 +701,11 @@ package enum DurableArtifactSecureIO {
         toParent: DurableArtifactDirectory,
         to: String
     ) throws -> Bool {
-        let result = renameatx_np(
+        let result = rpce_rename_exclusive(
             fromParent.descriptor.rawValue,
             from,
             toParent.descriptor.rawValue,
-            to,
-            UInt32(RENAME_EXCL)
+            to
         )
         if result == 0 {
             return true
@@ -718,7 +728,10 @@ package enum DurableArtifactSecureIO {
         else { throw DurableArtifactStoreError.insecureEntry }
 
         return try withDirectoryMutationAuthority(destinationParent) {
-            if fclonefileat(sourceDescriptor, destinationParent.descriptor.rawValue, destinationName, 0) != 0 {
+            let cloneResult = destinationName.withCString {
+                rpce_clone_file_fd_at(sourceDescriptor, destinationParent.descriptor.rawValue, $0, 0)
+            }
+            if cloneResult != 0 {
                 if errno == EEXIST {
                     return nil
                 }
@@ -765,12 +778,11 @@ package enum DurableArtifactSecureIO {
         secondParent: DurableArtifactDirectory,
         secondName: String
     ) throws {
-        guard renameatx_np(
+        guard rpce_rename_swap(
             firstParent.descriptor.rawValue,
             firstName,
             secondParent.descriptor.rawValue,
-            secondName,
-            UInt32(RENAME_SWAP)
+            secondName
         ) == 0 else { throw ioError("rename-swap") }
     }
 
@@ -956,7 +968,7 @@ package enum DurableArtifactSecureIO {
             O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
         )
         guard authority >= 0 else { throw ioError("directory-authority-open") }
-        defer { Darwin.close(authority) }
+        defer { PlatformPOSIX.close(authority) }
         guard try identity(authority).isSameSecureDirectory(as: directory.identity) else {
             throw DurableArtifactStoreError.insecureEntry
         }
@@ -985,18 +997,18 @@ package enum DurableArtifactSecureIO {
         guard iterationDescriptor >= 0 else { throw ioError("directory-iteration-open") }
         let iterationIdentity = try identity(iterationDescriptor)
         guard iterationIdentity.isSameSecureDirectory(as: directory.identity) else {
-            Darwin.close(iterationDescriptor)
+            PlatformPOSIX.close(iterationDescriptor)
             throw DurableArtifactStoreError.insecureEntry
         }
         guard let stream = fdopendir(iterationDescriptor) else {
-            Darwin.close(iterationDescriptor)
+            PlatformPOSIX.close(iterationDescriptor)
             throw ioError("fdopendir")
         }
         defer { closedir(stream) }
         errno = 0
         while let entry = readdir(stream) {
             let name = withUnsafePointer(to: &entry.pointee.d_name) {
-                $0.withMemoryRebound(to: CChar.self, capacity: Int(entry.pointee.d_namlen) + 1) {
+                $0.withMemoryRebound(to: CChar.self, capacity: MemoryLayout.size(ofValue: entry.pointee.d_name)) {
                     String(cString: $0)
                 }
             }
@@ -1010,11 +1022,24 @@ package enum DurableArtifactSecureIO {
     }
 
     package static func availableBytes(_ directory: DurableArtifactDirectory) throws -> UInt64 {
-        var status = statfs()
-        guard fstatfs(directory.descriptor.rawValue, &status) == 0 else { throw ioError("fstatfs") }
-        guard status.f_bavail >= 0, status.f_bsize > 0 else { return 0 }
-        let blocks = UInt64(status.f_bavail)
-        let size = UInt64(status.f_bsize)
+        let blocks: UInt64
+        let size: UInt64
+        #if canImport(Darwin)
+            var status = statfs()
+            guard fstatfs(directory.descriptor.rawValue, &status) == 0 else { throw ioError("fstatfs") }
+            guard status.f_bavail >= 0, status.f_bsize > 0 else { return 0 }
+            blocks = UInt64(status.f_bavail)
+            size = UInt64(status.f_bsize)
+        #elseif os(Linux)
+            var status = statvfs()
+            guard fstatvfs(directory.descriptor.rawValue, &status) == 0 else { throw ioError("fstatvfs") }
+            guard status.f_frsize > 0 else { return 0 }
+            blocks = UInt64(status.f_bavail)
+            size = UInt64(status.f_frsize)
+        #else
+            // Windows free-space query is not wired yet; never block on it.
+            return UInt64.max
+        #endif
         let (value, overflow) = blocks.multipliedReportingOverflow(by: size)
         return overflow ? UInt64.max : value
     }

@@ -1,5 +1,13 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptPlatform
+#if canImport(os)
+    import os
+#endif
 import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
 import RepoPromptClaudeProvider
@@ -24,6 +32,7 @@ private struct OwnerHost: ClaudeNativeSessionHosting {
     var routeWitness = false
     var approvedToolName: String?
     var launchLease: OwnerLaunchLease?
+    var onValidatedReader: (@Sendable (Int32) -> Void)?
 
     func repoPromptPermissionMatch(toolName: String, requestPayload _: [String: Any]) -> ClaudeNativePermissionMatch? {
         guard toolName == approvedToolName else { return nil }
@@ -59,7 +68,10 @@ private struct OwnerHost: ClaudeNativeSessionHosting {
     }
 
     func validateReadSourceFD(_ fd: Int32, label: String) throws {
-        guard fcntl(fd, F_GETFL) >= 0 else { throw NSError(domain: label, code: Int(errno)) }
+        #if !os(Windows)
+            guard fcntl(fd, F_GETFL) >= 0 else { throw NSError(domain: label, code: Int(errno)) }
+        #endif
+        onValidatedReader?(fd)
     }
 
     func supplementedPathHints(_ hints: [String]) -> [String] {
@@ -128,96 +140,210 @@ private func ownerConfig(
 }
 
 final class ClaudeNativeTurnCorrelationTests: XCTestCase {
-    func testShutdownJoinsOriginatingPIDRegistrationAndActualProcessExit() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let executable = root.appendingPathComponent("claude-fixture")
-        try "#!/bin/sh\nwhile IFS= read -r line; do :; done\n".write(to: executable, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-        let config = root.appendingPathComponent("mcp.json")
-        try "{}".write(to: config, atomically: true, encoding: .utf8)
-        let controller = ClaudeNativeProcessSessionController(
-            host: OwnerHost(launchLease: .init(url: config)), runID: UUID(), tabID: UUID(), windowID: 1,
-            workspacePath: root.path, config: ownerConfig(command: executable.path, toolContext: .agentRun),
-            environmentResolver: OwnerResolver()
-        )
-        let registrationGate = AsyncStream<Void>.makeStream()
-        let cleanupGate = AsyncStream<Void>.makeStream()
-        defer {
-            registrationGate.continuation.finish()
-            cleanupGate.continuation.finish()
-        }
-        let registered = expectation(description: "original PID registration entered")
-        let clearing = expectation(description: "original PID cleanup entered")
-        let journal = OwnerWrittenLines()
-        let returned = OwnerWrittenLines()
-        let registrar = ClaudeNativeProcessSessionController.ExpectedAgentPIDRegistrar(
-            register: { pid, _, _ in
-                journal.append(Data(String(pid).utf8))
-                registered.fulfill()
-                for await _ in registrationGate.stream {}
-                journal.append(Data("registered".utf8))
-            },
-            clear: { pid, _, _ in
-                XCTAssertEqual(journal.count, 2, "PID cleanup must join the original registration producer")
-                XCTAssertEqual(kill(pid, 0), -1, "Shutdown must positively reap the original process before PID cleanup")
-                XCTAssertEqual(errno, ESRCH)
-                clearing.fulfill()
-                for await _ in cleanupGate.stream {}
-                journal.append(Data("cleared".utf8))
-            }
-        )
-        let start = Task {
-            await ProviderProcessLaunchPolicy.$allowsLaunchForTesting.withValue(true) {
+    #if !os(Windows)
+        func testStdoutEOFReapsLiveChildAndRetiresBothReadersBeforeRestart() async throws {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let executable = root.appendingPathComponent("claude-eof-fixture")
+            try """
+            #!/bin/sh
+            IFS= read -r line || exit 1
+            exec 1>&-
+            while IFS= read -r line; do :; done
+            """.write(to: executable, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+            let config = root.appendingPathComponent("mcp.json")
+            let endpoints = OSAllocatedUnfairLock(initialState: [Int32: ino_t]())
+            let host = OwnerHost(launchLease: .init(url: config), onValidatedReader: { fd in
+                var info = stat()
+                XCTAssertEqual(fstat(fd, &info), 0)
+                let inode = info.st_ino
+                endpoints.withLock { $0[fd] = inode }
+            })
+            let controller = ClaudeNativeProcessSessionController(
+                host: host, runID: UUID(), tabID: UUID(), windowID: 1,
+                workspacePath: root.path, config: ownerConfig(command: executable.path, toolContext: .agentRun),
+                environmentResolver: OwnerResolver()
+            )
+            let cleared = OwnerWrittenLines()
+            let registrar = ClaudeNativeProcessSessionController.ExpectedAgentPIDRegistrar(
+                register: { _, _, _ in }, clear: { pid, _, _ in
+                    XCTAssertEqual(kill(pid, 0), -1, "EOF must not discard an unreaped process")
+                    XCTAssertEqual(errno, ESRCH)
+                    cleared.append(Data())
+                }
+            )
+            for launch in 1 ... 2 {
+                try "{}".write(to: config, atomically: true, encoding: .utf8)
+                endpoints.withLock { $0.removeAll() }
                 do {
-                    _ = try await controller.startOrResume(
-                        existingSessionID: nil,
-                        model: nil,
-                        effortLevel: nil,
-                        systemPromptOverride: nil,
-                        expectedAgentPIDRegistrar: registrar
-                    )
-                    XCTFail("A retired startup cannot initialize")
-                } catch {}
+                    _ = try await ProviderProcessLaunchPolicy.$allowsLaunchForTesting.withValue(true) {
+                        try await controller.startOrResume(
+                            existingSessionID: nil, model: nil, effortLevel: nil,
+                            systemPromptOverride: nil, expectedAgentPIDRegistrar: registrar
+                        )
+                    }
+                    XCTFail("The fixture closes stdout instead of initializing")
+                } catch {
+                    await controller.shutdown()
+                }
+                XCTAssertEqual(cleared.count, launch)
+                let descriptors = endpoints.withLock { $0 }
+                XCTAssertEqual(descriptors.count, 2)
+                func remaining() -> Int {
+                    descriptors.count(where: { fd, inode in
+                        var info = stat()
+                        return fstat(fd, &info) == 0 && info.st_ino == inode
+                    })
+                }
+                // DispatchIO owns the last read callback and closes the FD asynchronously.
+                let deadline = ContinuousClock.now + .seconds(2)
+                while remaining() > 0, ContinuousClock.now < deadline {
+                    await Task.yield()
+                }
+                XCTAssertEqual(remaining(), 0)
             }
         }
-        addTeardownBlock {
+    #endif
+
+    #if !os(Windows)
+        func testDirectExitWithInheritedStdoutSettlesPendingInitialization() async throws {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let executable = root.appendingPathComponent("claude-descendant-fixture")
+            // The descendant inherits stdout and blocks on stdin until the controller
+            // retires this launch. Waiting for EOF before noticing the direct exit deadlocks.
+            try """
+            #!/bin/sh
+            IFS= read -r line || exit 1
+            exec 3<&0
+            /bin/cat <&3 &
+            exit 7
+            """.write(to: executable, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+            let config = root.appendingPathComponent("mcp.json")
+            try "{}".write(to: config, atomically: true, encoding: .utf8)
+            let controller = ClaudeNativeProcessSessionController(
+                host: OwnerHost(launchLease: .init(url: config)), runID: UUID(), tabID: UUID(), windowID: 1,
+                workspacePath: root.path, config: ownerConfig(command: executable.path, toolContext: .agentRun),
+                environmentResolver: OwnerResolver()
+            )
+            let cleared = expectation(description: "direct child reaped and PID retired despite inherited stdout")
+            let registrar = ClaudeNativeProcessSessionController.ExpectedAgentPIDRegistrar(
+                register: { _, _, _ in }, clear: { pid, _, _ in
+                    XCTAssertEqual(kill(pid, 0), -1)
+                    XCTAssertEqual(errno, ESRCH)
+                    cleared.fulfill()
+                }
+            )
+            let start = Task {
+                try await ProviderProcessLaunchPolicy.$allowsLaunchForTesting.withValue(true) {
+                    try await controller.startOrResume(
+                        existingSessionID: nil, model: nil, effortLevel: nil,
+                        systemPromptOverride: nil, expectedAgentPIDRegistrar: registrar
+                    )
+                }
+            }
+            await fulfillment(of: [cleared], timeout: 5)
+            await controller.shutdown()
+            if case .success = await start.result { XCTFail("The exited child cannot complete initialization") }
+        }
+    #endif
+
+    #if !os(Windows)
+        func testShutdownJoinsOriginatingPIDRegistrationAndActualProcessExit() async throws {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let executable = root.appendingPathComponent("claude-fixture")
+            try "#!/bin/sh\nwhile IFS= read -r line; do :; done\n".write(to: executable, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+            let config = root.appendingPathComponent("mcp.json")
+            try "{}".write(to: config, atomically: true, encoding: .utf8)
+            let controller = ClaudeNativeProcessSessionController(
+                host: OwnerHost(launchLease: .init(url: config)), runID: UUID(), tabID: UUID(), windowID: 1,
+                workspacePath: root.path, config: ownerConfig(command: executable.path, toolContext: .agentRun),
+                environmentResolver: OwnerResolver()
+            )
+            let registrationGate = AsyncStream<Void>.makeStream()
+            let cleanupGate = AsyncStream<Void>.makeStream()
+            defer {
+                registrationGate.continuation.finish()
+                cleanupGate.continuation.finish()
+            }
+            let registered = expectation(description: "original PID registration entered")
+            let clearing = expectation(description: "original PID cleanup entered")
+            let journal = OwnerWrittenLines()
+            let returned = OwnerWrittenLines()
+            let registrar = ClaudeNativeProcessSessionController.ExpectedAgentPIDRegistrar(
+                register: { pid, _, _ in
+                    journal.append(Data(String(pid).utf8))
+                    registered.fulfill()
+                    for await _ in registrationGate.stream {}
+                    journal.append(Data("registered".utf8))
+                },
+                clear: { pid, _, _ in
+                    XCTAssertEqual(journal.count, 2, "PID cleanup must join the original registration producer")
+                    XCTAssertEqual(kill(pid, 0), -1, "Shutdown must positively reap the original process before PID cleanup")
+                    XCTAssertEqual(errno, ESRCH)
+                    clearing.fulfill()
+                    for await _ in cleanupGate.stream {}
+                    journal.append(Data("cleared".utf8))
+                }
+            )
+            let start = Task {
+                await ProviderProcessLaunchPolicy.$allowsLaunchForTesting.withValue(true) {
+                    do {
+                        _ = try await controller.startOrResume(
+                            existingSessionID: nil,
+                            model: nil,
+                            effortLevel: nil,
+                            systemPromptOverride: nil,
+                            expectedAgentPIDRegistrar: registrar
+                        )
+                        XCTFail("A retired startup cannot initialize")
+                    } catch {}
+                }
+            }
+            addTeardownBlock {
+                registrationGate.continuation.finish()
+                cleanupGate.continuation.finish()
+                start.cancel()
+                await controller.shutdown()
+                await start.value
+            }
+            await fulfillment(of: [registered], timeout: 10)
+            let pid = try XCTUnwrap(journal.line(at: 0).flatMap { String(data: $0, encoding: .utf8) }.flatMap(Int32.init))
+            let shutdown = Task {
+                await controller.shutdown()
+                returned.append(Data())
+            }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while kill(pid, 0) == 0, ContinuousClock.now < deadline {
+                await Task.yield()
+            }
+            XCTAssertEqual(kill(pid, 0), -1)
+            XCTAssertEqual(errno, ESRCH)
+            XCTAssertEqual(journal.count, 1, "Retirement cannot skip the held registration")
+            XCTAssertEqual(returned.count, 0)
             registrationGate.continuation.finish()
+            await fulfillment(of: [clearing], timeout: 10)
+            let repeated = Task {
+                await controller.shutdown()
+                XCTAssertEqual(journal.count, 3, "Even a cancelled waiter must join actual PID cleanup")
+            }
+            repeated.cancel()
             cleanupGate.continuation.finish()
-            start.cancel()
-            await controller.shutdown()
+            await repeated.value
+            await shutdown.value
             await start.value
-        }
-        await fulfillment(of: [registered], timeout: 10)
-        let pid = try XCTUnwrap(journal.line(at: 0).flatMap { String(data: $0, encoding: .utf8) }.flatMap(Int32.init))
-        let shutdown = Task {
             await controller.shutdown()
-            returned.append(Data())
+            XCTAssertEqual(journal.count, 3, "Repeated teardown must not replay registration cleanup")
+            XCTAssertEqual(returned.count, 1)
         }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-        while kill(pid, 0) == 0, ContinuousClock.now < deadline {
-            await Task.yield()
-        }
-        XCTAssertEqual(kill(pid, 0), -1)
-        XCTAssertEqual(errno, ESRCH)
-        XCTAssertEqual(journal.count, 1, "Retirement cannot skip the held registration")
-        XCTAssertEqual(returned.count, 0)
-        registrationGate.continuation.finish()
-        await fulfillment(of: [clearing], timeout: 10)
-        let repeated = Task {
-            await controller.shutdown()
-            XCTAssertEqual(journal.count, 3, "Even a cancelled waiter must join actual PID cleanup")
-        }
-        repeated.cancel()
-        cleanupGate.continuation.finish()
-        await repeated.value
-        await shutdown.value
-        await start.value
-        await controller.shutdown()
-        XCTAssertEqual(journal.count, 3, "Repeated teardown must not replay registration cleanup")
-        XCTAssertEqual(returned.count, 1)
-    }
+    #endif
 
     func testInjectedHostRoutesLaunchAndModelPoliciesWithoutApp() async throws {
         let controller = ClaudeNativeProcessSessionController(
@@ -639,41 +765,43 @@ final class ClaudeNativeTurnCorrelationTests: XCTestCase {
         XCTAssertEqual(writes.count, 2)
     }
 
-    func testRetirementWritesDoNotBlockOnFullOrClosedPipes() throws {
-        let pipe = Pipe()
-        let reader = pipe.fileHandleForReading
-        let writer = pipe.fileHandleForWriting
-        defer { try? reader.close()
-            try? writer.close()
-        }
-        let fd = writer.fileDescriptor
-        let frame = Data("denial\n".utf8)
-        try ClaudeNativeProcessSessionController.writeRetirementFrame(frame, to: fd)
-        XCTAssertEqual(try reader.read(upToCount: frame.count), frame)
-
-        let flags = fcntl(fd, F_GETFL)
-        XCTAssertNotEqual(flags & O_NONBLOCK, 0)
-        let buffer = Data(repeating: 0x61, count: 4096)
-        while buffer.withUnsafeBytes({ Darwin.write(fd, $0.baseAddress, $0.count) }) > 0 {}
-        XCTAssertEqual(errno, EAGAIN)
-        XCTAssertNotEqual(fcntl(fd, F_SETFL, flags & ~O_NONBLOCK), -1)
-        let finished = expectation(description: "Retirement does not wait for a child to drain stdin")
-        DispatchQueue.global().async {
-            do {
-                try ClaudeNativeProcessSessionController.writeRetirementFrame(frame, to: fd)
-                XCTFail("A full stdin pipe cannot accept a retirement frame")
-            } catch {
-                XCTAssertEqual(error as? FDWriteError, .system(errno: EAGAIN))
+    #if !os(Windows)
+        func testRetirementWritesDoNotBlockOnFullOrClosedPipes() throws {
+            let pipe = Pipe()
+            let reader = pipe.fileHandleForReading
+            let writer = pipe.fileHandleForWriting
+            defer { try? reader.close()
+                try? writer.close()
             }
-            finished.fulfill()
-        }
-        wait(for: [finished], timeout: 2)
+            let fd = writer.fileDescriptor
+            let frame = Data("denial\n".utf8)
+            try ClaudeNativeProcessSessionController.writeRetirementFrame(frame, to: fd)
+            XCTAssertEqual(try reader.read(upToCount: frame.count), frame)
 
-        try reader.close()
-        XCTAssertThrowsError(try ClaudeNativeProcessSessionController.writeRetirementFrame(frame, to: fd)) {
-            XCTAssertEqual($0 as? FDWriteError, .brokenPipe(errno: EPIPE))
+            let flags = fcntl(fd, F_GETFL)
+            XCTAssertNotEqual(flags & O_NONBLOCK, 0)
+            let buffer = Data(repeating: 0x61, count: 4096)
+            while buffer.withUnsafeBytes({ write(fd, $0.baseAddress, $0.count) }) > 0 {}
+            XCTAssertEqual(errno, EAGAIN)
+            XCTAssertNotEqual(fcntl(fd, F_SETFL, flags & ~O_NONBLOCK), -1)
+            let finished = expectation(description: "Retirement does not wait for a child to drain stdin")
+            DispatchQueue.global().async {
+                do {
+                    try ClaudeNativeProcessSessionController.writeRetirementFrame(frame, to: fd)
+                    XCTFail("A full stdin pipe cannot accept a retirement frame")
+                } catch {
+                    XCTAssertEqual(error as? FDWriteError, .system(errno: EAGAIN))
+                }
+                finished.fulfill()
+            }
+            wait(for: [finished], timeout: 2)
+
+            try reader.close()
+            XCTAssertThrowsError(try ClaudeNativeProcessSessionController.writeRetirementFrame(frame, to: fd)) {
+                XCTAssertEqual($0 as? FDWriteError, .brokenPipe(errno: EPIPE))
+            }
         }
-    }
+    #endif
 
     func testEOFDiscardsPermissionsBeforeLateDecisions() async throws {
         let controller = await controller()

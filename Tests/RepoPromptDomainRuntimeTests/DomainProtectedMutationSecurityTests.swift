@@ -1,6 +1,9 @@
 import Foundation
 import MCP
-import os
+import RepoPromptPlatform
+#if canImport(os)
+    import os
+#endif
 @testable import RepoPromptDomainRuntime
 import XCTest
 
@@ -892,7 +895,7 @@ final class DomainProtectedMutationSecurityTests: XCTestCase {
             let target = root.appendingPathComponent(UUID().uuidString)
             let context = fixture.context(kind: .runScoped, assurance: .hostLaunchToken, authorizedCanonicalRoots: [root.path], ephemeralGrantedToolNames: ["file_actions"])
             let expectedID = supplied == " confirmed " ? "confirmed" : context.invocationID.uuidString
-            let binding = MCPDomainToolBinding(definition: try XCTUnwrap(MCPDomainCanonicalToolDefinitions.definition(named: "file_actions"))) { args in
+            let binding = try MCPDomainToolBinding(definition: XCTUnwrap(MCPDomainCanonicalToolDefinitions.definition(named: "file_actions"))) { args in
                 XCTAssertEqual(args["operation_id"], .string(expectedID))
                 try await MCPDomainMutationCommitContext.admitPhysicalTargets([target.path], rootMappings: [.init(canonicalRoot: root.path, physicalRoot: root.path)])
                 let captured = try await MCPDomainMutationCommitContext.physicalMutationCapability()

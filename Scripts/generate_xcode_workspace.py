@@ -180,13 +180,13 @@ def validate_manifest(manifest: dict, repo_root: Path) -> None:
     }
     if (
         _by_name_dependencies(domain_runtime)
-        != ["RepoPromptAIContracts", "RepoPromptShared", "RepoPromptWorkspaceCore", "RepoPromptC", "RepoPromptCodeMapCore"]
+        != ["RepoPromptAIContracts", "RepoPromptShared", "RepoPromptWorkspaceCore", "RepoPromptC", "RepoPromptCodeMapCore", "RepoPromptPlatform"]
         or domain_runtime_products != {("Logging", "swift-log"), ("MCP", "swift-sdk")}
-        or len(domain_runtime.get("dependencies", [])) != 7
+        or len(domain_runtime.get("dependencies", [])) != 8
     ):
         raise GeneratorError(
             "RepoPromptDomainRuntime dependencies must remain RepoPromptAIContracts, RepoPromptShared, RepoPromptWorkspaceCore, RepoPromptC, "
-            "RepoPromptCodeMapCore, Logging, and pinned MCP"
+            "RepoPromptCodeMapCore, RepoPromptPlatform, Logging, and pinned MCP"
         )
 
     domain_runtime_tests = targets["RepoPromptDomainRuntimeTests"]
@@ -194,8 +194,8 @@ def validate_manifest(manifest: dict, repo_root: Path) -> None:
         raise GeneratorError("RepoPromptDomainRuntimeTests must remain a test target")
     if domain_runtime_tests.get("path") != "Tests/RepoPromptDomainRuntimeTests":
         raise GeneratorError("RepoPromptDomainRuntimeTests target path drifted")
-    if _by_name_dependencies(domain_runtime_tests) != ["RepoPromptAIContracts", "RepoPromptDomainRuntime"]:
-        raise GeneratorError("RepoPromptDomainRuntimeTests must directly own RepoPromptDomainRuntime and its AIContracts values")
+    if _by_name_dependencies(domain_runtime_tests) != ["RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptPlatform"]:
+        raise GeneratorError("RepoPromptDomainRuntimeTests must directly own RepoPromptDomainRuntime, its AIContracts values, and RepoPromptPlatform")
     if _by_name_dependencies(repo_prompt_app).count("RepoPromptDomainRuntime") != 1:
         raise GeneratorError("RepoPromptApp must depend exactly once on RepoPromptDomainRuntime")
 

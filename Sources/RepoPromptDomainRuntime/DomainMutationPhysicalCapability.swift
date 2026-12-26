@@ -1,5 +1,10 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptC
 
 package enum DomainMutationPhysicalCapabilityError: Error, Equatable, LocalizedError {
     case scopeUnavailable
@@ -45,15 +50,15 @@ package enum DomainMutationPhysicalCapabilityError: Error, Equatable, LocalizedE
     }
 }
 
-package struct DomainMutationTrashTarget: Sendable {
+package struct DomainMutationTrashTarget {
     package let url: URL
-    package let expectedDevice: dev_t
-    package let expectedInode: ino_t
+    package let expectedDevice: UInt64
+    package let expectedInode: UInt64
 
     package func verifies(_ destination: URL?) -> Bool {
         guard let destination, destination.isFileURL else { return false }
-        var result = stat()
-        return lstat(destination.path, &result) == 0
+        var result = rpce_stat_t()
+        return rpce_lstat_path(destination.path, &result) == 0
             && result.st_dev == expectedDevice && result.st_ino == expectedInode
     }
 }
@@ -86,21 +91,51 @@ package final class DomainMutationPhysicalCapability: @unchecked Sendable {
     private func checkedTrashTarget(for path: String) throws -> DomainMutationTrashTarget {
         let plan = try lease.plan(for: path)
         guard let parent = try plan.existingParent(),
-              let leaf = try lookup(parent: parent, name: plan.leaf, path: path) else {
+              let leaf = try lookup(parent: parent, name: plan.leaf, path: path)
+        else {
             throw DomainMutationPhysicalCapabilityError.sourceMissing(path)
         }
-        guard leaf.isRegular || leaf.mode == mode_t(S_IFDIR) else {
+        guard leaf.isRegular || leaf.mode == UInt32(S_IFDIR) else {
             throw DomainMutationPhysicalCapabilityError.invalidComponent(path)
         }
         guard let admitted = plan.admittedItem,
-              leaf.device == dev_t(admitted.device), leaf.inode == ino_t(admitted.inode) else {
+              leaf.device == admitted.device, leaf.inode == admitted.inode
+        else {
             throw DomainMutationPathFenceError.pathResolutionChanged(path)
         }
-        var pinned = stat()
-        guard fstat(parent.fd, &pinned) == 0 else { throw DomainMutationPhysicalCapabilityError.scopeUnavailable }
-        let directory = URL(fileURLWithPath: "/.vol/\(pinned.st_dev)/\(pinned.st_ino)", isDirectory: true)
-        var addressed = stat()
-        guard stat(directory.path, &addressed) == 0, addressed.st_dev == pinned.st_dev, addressed.st_ino == pinned.st_ino else {
+        var pinned = rpce_stat_t()
+        guard rpce_fstat_fd(parent.fd, &pinned) == 0 else { throw DomainMutationPhysicalCapabilityError.scopeUnavailable }
+        let directory: URL
+        #if canImport(Darwin)
+            directory = URL(fileURLWithPath: "/.vol/\(pinned.st_dev)/\(pinned.st_ino)", isDirectory: true)
+        #elseif os(Linux)
+            // The pinned descriptor's true path survives ancestor replacement,
+            // which is exactly the redirection /.vol addressing prevents.
+            var buffer = [CChar](repeating: 0, count: 4096)
+            let result = buffer.withUnsafeMutableBufferPointer { buffer -> Int in
+                guard let base = buffer.baseAddress else { return -1 }
+                return readlink("/proc/self/fd/\(parent.fd)", base, buffer.count - 1)
+            }
+            guard result > 0 else { throw DomainMutationPhysicalCapabilityError.scopeUnavailable }
+            buffer[result] = 0
+            directory = URL(fileURLWithPath: String(cString: buffer))
+        #elseif os(Windows)
+            // The pinned descriptor's final path survives ancestor
+            // replacement (the directory moves, it is not modified),
+            // which is the guarantee /.vol and /proc/self/fd give
+            // on Darwin and Linux.
+            var buffer = [CChar](repeating: 0, count: 4096)
+            let result = buffer.withUnsafeMutableBufferPointer { buffer -> Int32 in
+                guard let base = buffer.baseAddress else { return -1 }
+                return rpce_fd_path(parent.fd, base, buffer.count)
+            }
+            guard result > 0 else { throw DomainMutationPhysicalCapabilityError.scopeUnavailable }
+            directory = URL(fileURLWithPath: String(cString: buffer))
+        #else
+            throw DomainMutationPhysicalCapabilityError.scopeUnavailable
+        #endif
+        var addressed = rpce_stat_t()
+        guard rpce_stat_path(directory.path, &addressed) == 0, addressed.st_dev == pinned.st_dev, addressed.st_ino == pinned.st_ino else {
             throw DomainMutationPhysicalCapabilityError.scopeUnavailable
         }
         // Foundation has no atomic inode precondition. Verify its returned URL after Trash.
@@ -148,12 +183,11 @@ package final class DomainMutationPhysicalCapability: @unchecked Sendable {
             throw DomainMutationPhysicalCapabilityError.destinationExists(destination.absolutePath)
         }
 
-        let result = renameatx_np(
+        let result = rpce_rename_exclusive(
             sourceParent.fd,
             source.leaf,
             destinationParent.fd,
-            destination.leaf,
-            UInt32(RENAME_EXCL)
+            destination.leaf
         )
         guard result == 0 else {
             let code = errno
@@ -258,11 +292,11 @@ package final class DomainMutationPhysicalCapability: @unchecked Sendable {
         path: String,
         data: Data
     ) throws {
-        let descriptor = openat(
+        let descriptor = rpce_open_at(
             parent.fd,
             name,
             O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-            mode_t(0o644)
+            0o644
         )
         guard descriptor >= 0 else {
             let code = errno
@@ -305,11 +339,11 @@ package final class DomainMutationPhysicalCapability: @unchecked Sendable {
         var temporaryDescriptor: DomainMutationPhysicalDescriptor?
         for _ in 0 ..< 8 {
             let candidate = ".rpce-mutation-\(UUID().uuidString.lowercased())"
-            let descriptor = openat(
+            let descriptor = rpce_open_at(
                 parent.fd,
                 candidate,
                 O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-                mode_t(0o600)
+                0o600
             )
             if descriptor >= 0 {
                 temporaryName = candidate
@@ -330,7 +364,7 @@ package final class DomainMutationPhysicalCapability: @unchecked Sendable {
             )
         }
 
-        guard fchmod(temporaryDescriptor.fd, targetMode) == 0 else {
+        guard rpce_fchmod_fd(temporaryDescriptor.fd, targetMode) == 0 else {
             throw DomainMutationPhysicalCapabilityError.ioFailure(
                 operation: "relative-replace-temp-mode",
                 code: errno
@@ -338,7 +372,7 @@ package final class DomainMutationPhysicalCapability: @unchecked Sendable {
         }
         try write(data, to: temporaryDescriptor.fd, operation: "relative-replace-write")
         try synchronize(temporaryDescriptor.fd, operation: "relative-replace-file-sync")
-        guard renameat(parent.fd, createdName, parent.fd, name) == 0 else {
+        guard rpce_rename_at(parent.fd, createdName, parent.fd, name) == 0 else {
             // Do not attempt pathname cleanup here. The temporary entry is not an
             // authority for deletion after a failure and may have been replaced.
             throw DomainMutationPhysicalCapabilityError.ioFailure(
@@ -370,7 +404,7 @@ package final class DomainMutationPhysicalCapability: @unchecked Sendable {
         path: String
     ) throws -> DomainMutationPhysicalDescriptor {
         // Avoid blocking if a concurrent replacement turns the entry into a FIFO.
-        let descriptor = openat(parent.fd, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        let descriptor = rpce_open_at(parent.fd, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC, 0)
         guard descriptor >= 0 else {
             let code = errno
             switch code {
@@ -397,8 +431,8 @@ package final class DomainMutationPhysicalCapability: @unchecked Sendable {
         name: String,
         path: String
     ) throws -> DomainMutationPhysicalFileIdentity? {
-        var status = stat()
-        guard fstatat(parent.fd, name, &status, AT_SYMLINK_NOFOLLOW) == 0 else {
+        var status = rpce_stat_t()
+        guard rpce_fstatat_fd(parent.fd, name, 0, &status) == 0 else {
             let code = errno
             if code == ENOENT { return nil }
             if code == ELOOP {
@@ -410,25 +444,25 @@ package final class DomainMutationPhysicalCapability: @unchecked Sendable {
     }
 
     private func isRegular(_ descriptor: Int32) throws -> Bool {
-        var status = stat()
-        guard fstat(descriptor, &status) == 0 else {
+        var status = rpce_stat_t()
+        guard rpce_fstat_fd(descriptor, &status) == 0 else {
             throw DomainMutationPhysicalCapabilityError.ioFailure(
                 operation: "relative-file-descriptor-stat",
                 code: errno
             )
         }
-        return status.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG)
+        return status.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG)
     }
 
-    private func permissionMode(of descriptor: Int32) throws -> mode_t {
-        var status = stat()
-        guard fstat(descriptor, &status) == 0 else {
+    private func permissionMode(of descriptor: Int32) throws -> UInt32 {
+        var status = rpce_stat_t()
+        guard rpce_fstat_fd(descriptor, &status) == 0 else {
             throw DomainMutationPhysicalCapabilityError.ioFailure(
                 operation: "relative-file-permission-stat",
                 code: errno
             )
         }
-        return status.st_mode & mode_t(0o7777)
+        return status.st_mode & 0o7777
     }
 
     private func digest(of descriptor: Int32) throws -> String {
@@ -437,26 +471,26 @@ package final class DomainMutationPhysicalCapability: @unchecked Sendable {
     }
 
     private func read(descriptor: Int32) throws -> Data {
-        var status = stat()
-        guard fstat(descriptor, &status) == 0 else {
+        var status = rpce_stat_t()
+        guard rpce_fstat_fd(descriptor, &status) == 0 else {
             throw DomainMutationPhysicalCapabilityError.ioFailure(
                 operation: "relative-content-stat",
                 code: errno
             )
         }
-        guard status.st_size >= 0, status.st_size <= off_t(Int.max) else {
+        guard status.st_size >= 0, status.st_size <= Int64.max else {
             throw DomainMutationPhysicalCapabilityError.ioFailure(
                 operation: "relative-content-size",
                 code: EFBIG
             )
         }
         var data = Data(count: Int(status.st_size))
-        var offset: off_t = 0
+        var offset: Int64 = 0
         while offset < status.st_size {
             let remaining = Int(status.st_size - offset)
             let count = data.withUnsafeMutableBytes { buffer -> Int in
                 guard let base = buffer.baseAddress else { return 0 }
-                return pread(descriptor, base.advanced(by: Int(offset)), remaining, offset)
+                return Int(rpce_pread_fd(descriptor, base.advanced(by: Int(offset)), remaining, offset))
             }
             guard count > 0 else {
                 let code = count == 0 ? EIO : errno
@@ -465,7 +499,7 @@ package final class DomainMutationPhysicalCapability: @unchecked Sendable {
                     code: code
                 )
             }
-            offset += off_t(count)
+            offset += Int64(count)
         }
         return data
     }
@@ -479,7 +513,7 @@ package final class DomainMutationPhysicalCapability: @unchecked Sendable {
         while offset < data.count {
             let count = data.withUnsafeBytes { buffer -> Int in
                 guard let base = buffer.baseAddress else { return 0 }
-                return Darwin.write(descriptor, base.advanced(by: offset), data.count - offset)
+                return Int(rpce_write_no_sigpipe(descriptor, base.advanced(by: offset), data.count - offset))
             }
             guard count > 0 else {
                 let code = count == 0 ? EIO : errno
@@ -490,16 +524,16 @@ package final class DomainMutationPhysicalCapability: @unchecked Sendable {
     }
 
     private func synchronize(_ descriptor: Int32, operation: String) throws {
-        while fsync(descriptor) != 0 {
+        while rpce_fsync_fd(descriptor) != 0 {
             guard errno == EINTR else {
                 throw DomainMutationPhysicalCapabilityError.ioFailure(operation: operation, code: errno)
             }
         }
     }
 
-    private func device(of descriptor: DomainMutationPhysicalDescriptor) throws -> dev_t {
-        var status = stat()
-        guard fstat(descriptor.fd, &status) == 0 else {
+    private func device(of descriptor: DomainMutationPhysicalDescriptor) throws -> UInt64 {
+        var status = rpce_stat_t()
+        guard rpce_fstat_fd(descriptor.fd, &status) == 0 else {
             throw DomainMutationPhysicalCapabilityError.ioFailure(
                 operation: "relative-directory-stat",
                 code: errno
@@ -550,9 +584,7 @@ private final class DomainMutationPhysicalLease: @unchecked Sendable {
         guard !identity.originalPath.contains("\0") else {
             throw DomainMutationPhysicalCapabilityError.invalidComponent(identity.originalPath)
         }
-        let descriptor = identity.originalPath.withCString {
-            open($0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        }
+        let descriptor = rpce_open_at(AT_FDCWD, identity.originalPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0)
         guard descriptor >= 0 else {
             let code = errno
             if code == ELOOP {
@@ -561,16 +593,16 @@ private final class DomainMutationPhysicalLease: @unchecked Sendable {
             throw DomainMutationPhysicalCapabilityError.ioFailure(operation: "authorized-root-open", code: code)
         }
         let value = DomainMutationPhysicalDescriptor(descriptor)
-        var status = stat()
-        guard fstat(value.fd, &status) == 0 else {
+        var status = rpce_stat_t()
+        guard rpce_fstat_fd(value.fd, &status) == 0 else {
             throw DomainMutationPhysicalCapabilityError.ioFailure(
                 operation: "authorized-root-stat",
                 code: errno
             )
         }
-        guard status.st_dev == dev_t(identity.device),
-              status.st_ino == ino_t(identity.inode),
-              status.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR)
+        guard status.st_dev == identity.device,
+              status.st_ino == identity.inode,
+              status.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR)
         else {
             throw DomainMutationPhysicalCapabilityError.scopeUnavailable
         }
@@ -611,7 +643,7 @@ private final class DomainMutationPhysicalLease: @unchecked Sendable {
                 missingComponents.append(component)
                 continue
             }
-            let child = openat(current.fd, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            let child = rpce_open_at(current.fd, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0)
             if child >= 0 {
                 current = DomainMutationPhysicalDescriptor(child)
                 existingAncestorComponents.append(component)
@@ -641,15 +673,15 @@ private final class DomainMutationPhysicalLease: @unchecked Sendable {
             guard entry.existingAnchor.originalPath == existingAncestorPath else {
                 throw DomainMutationPhysicalCapabilityError.scopeUnavailable
             }
-            var status = stat()
-            guard fstat(current.fd, &status) == 0 else {
+            var status = rpce_stat_t()
+            guard rpce_fstat_fd(current.fd, &status) == 0 else {
                 throw DomainMutationPhysicalCapabilityError.ioFailure(
                     operation: "authorized-anchor-stat",
                     code: errno
                 )
             }
-            guard status.st_dev == dev_t(entry.existingAnchor.device),
-                  status.st_ino == ino_t(entry.existingAnchor.inode)
+            guard status.st_dev == entry.existingAnchor.device,
+                  status.st_ino == entry.existingAnchor.inode
             else {
                 throw DomainMutationPhysicalCapabilityError.scopeUnavailable
             }
@@ -693,7 +725,7 @@ private final class DomainMutationPhysicalTargetPlan: @unchecked Sendable {
     func materializedParent() throws -> DomainMutationPhysicalDescriptor {
         var current = base
         for component in missingComponents {
-            if mkdirat(current.fd, component, mode_t(0o755)) != 0 {
+            if rpce_mkdir_at(current.fd, component, 0o755) != 0 {
                 let code = errno
                 guard code == EEXIST else {
                     throw DomainMutationPhysicalCapabilityError.ioFailure(
@@ -702,10 +734,11 @@ private final class DomainMutationPhysicalTargetPlan: @unchecked Sendable {
                     )
                 }
             }
-            let descriptor = openat(
+            let descriptor = rpce_open_at(
                 current.fd,
                 component,
-                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC,
+                0
             )
             guard descriptor >= 0 else {
                 let code = errno
@@ -731,22 +764,22 @@ private final class DomainMutationPhysicalDescriptor: @unchecked Sendable {
     }
 
     deinit {
-        Darwin.close(fd)
+        _ = rpce_close_fd(fd)
     }
 }
 
 private struct DomainMutationPhysicalFileIdentity {
-    let mode: mode_t
-    let device: dev_t
-    let inode: ino_t
+    let mode: UInt32
+    let device: UInt64
+    let inode: UInt64
 
-    init(_ status: stat) {
+    init(_ status: rpce_stat_t) {
         device = status.st_dev
         inode = status.st_ino
-        mode = status.st_mode & mode_t(S_IFMT)
+        mode = status.st_mode & UInt32(S_IFMT)
     }
 
     var isRegular: Bool {
-        mode == mode_t(S_IFREG)
+        mode == UInt32(S_IFREG)
     }
 }

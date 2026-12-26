@@ -1,7 +1,7 @@
-import CryptoKit
 import Foundation
 import RepoPromptFileSystem
 import RepoPromptInstrumentation
+import RepoPromptPlatform
 import RepoPromptVCS
 
 enum WorkspaceRootSeedServingPlanningOutcome {
@@ -1085,17 +1085,17 @@ package actor WorkspaceRootSeedPlanner {
     }
 
     private static func digestFields(_ fields: [String]) -> Data {
-        var digest = SHA256()
+        var digest = PlatformSHA256Hasher()
         for field in fields {
             var count = UInt64(field.utf8.count).bigEndian
             withUnsafeBytes(of: &count) { digest.update(data: Data($0)) }
             digest.update(data: Data(field.utf8))
         }
-        return Data(digest.finalize())
+        return digest.finalizeData()
     }
 
     private static func creationCutProvenance(_ receipt: GitWorktreeCreationReceipt) -> Data {
-        var digest = SHA256()
+        var digest = PlatformSHA256Hasher()
         for value in [
             receipt.id.uuidString.lowercased(),
             receipt.mutationID.uuidString.lowercased(),
@@ -1116,7 +1116,7 @@ package actor WorkspaceRootSeedPlanner {
             withUnsafeBytes(of: &length) { digest.update(data: Data($0)) }
             digest.update(data: Data(path.utf8))
         }
-        return Data(digest.finalize())
+        return digest.finalizeData()
     }
 
     /// Join identity deliberately excludes waiter/session/correlation/receipt IDs.

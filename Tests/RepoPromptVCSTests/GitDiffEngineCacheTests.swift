@@ -431,6 +431,9 @@ import XCTest
         }
 
         func testAbsoluteWildcardIsLiteralAndRelativeAndNoPathControlsRemain() async throws {
+            #if os(Windows)
+                throw XCTSkip("NTFS forbids '*' in file names; the literal-wildcard fixture file cannot be created")
+            #endif
             let fixture = try ReviewGitRepositoryFixture(name: #function)
             let repo = try fixture.makeRepository(
                 named: "repo",
@@ -478,6 +481,9 @@ import XCTest
         }
 
         func testAbsoluteDotComponentsKeepGitMatchedSnapshotFiles() async throws {
+            #if os(Windows)
+                throw XCTSkip("NTFS forbids '*' in file names; the literal-wildcard fixture file cannot be created")
+            #endif
             let fixture = try ReviewGitRepositoryFixture(name: #function)
             let repo = try fixture.makeRepository(
                 named: "repo",

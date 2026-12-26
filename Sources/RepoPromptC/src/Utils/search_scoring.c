@@ -9,9 +9,13 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <pthread.h>
-#include <unistd.h>
 #include "search_scoring.h"
+
+#if defined(_WIN32)
+#define rpce_strtok_r strtok_s
+#else
+#define rpce_strtok_r strtok_r
+#endif
 
 /* External functions from similarity.c and wildmatch wrapper */
 extern double repo_similarity_score(const char *s1, const char *s2);
@@ -156,12 +160,12 @@ int repo_score_match(const char *file_name, const char *file_path,
     path_copy[sizeof(path_copy) - 1] = '\0';
     
     char *saveptr;
-    char *component = strtok_r(path_copy, "/", &saveptr);
+    char *component = rpce_strtok_r(path_copy, "/", &saveptr);
     while (component != NULL) {
         if (has_prefix(component, query_lower_ptr)) {
             return 850;
         }
-        component = strtok_r(NULL, "/", &saveptr);
+        component = rpce_strtok_r(NULL, "/", &saveptr);
     }
     
     /* 4. Substring matches */
@@ -217,13 +221,13 @@ int repo_score_match(const char *file_name, const char *file_path,
         strncpy(path_copy, path_lower_ptr, sizeof(path_copy) - 1);
         path_copy[sizeof(path_copy) - 1] = '\0';
         
-        component = strtok_r(path_copy, "/", &saveptr);
+        component = rpce_strtok_r(path_copy, "/", &saveptr);
         while (component != NULL) {
             score = repo_similarity_score(component, query_lower_ptr);
             if (score >= fuzzy_threshold) {
                 return 450;
             }
-            component = strtok_r(NULL, "/", &saveptr);
+            component = rpce_strtok_r(NULL, "/", &saveptr);
         }
     }
     

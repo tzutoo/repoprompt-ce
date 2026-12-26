@@ -1,5 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#endif
 import Foundation
+import RepoPromptC
 import RepoPromptWorkspaceCore
 
 package enum DomainExternalReloadActivity: Equatable {
@@ -34,7 +37,7 @@ package final class DomainWorkspacePublicationFence: @unchecked Sendable {
     #endif
 }
 
-package struct DomainWorkspaceStore: Sendable {
+package struct DomainWorkspaceStore {
     private let authority: DomainWorkspaceContextAuthority
 
     init(authority: DomainWorkspaceContextAuthority) {
@@ -49,6 +52,12 @@ package struct DomainWorkspaceStore: Sendable {
         await authority.readySnapshot()
     }
 
+    /// May run inside `createAgentWorkspace`'s `validatesOrigin`. Never call `acquireCatalogMutation()`
+    /// here or in the probe: the caller already holds that gate and would deadlock.
+    package func unavailableWorkspacesAreProvenAbsent(_ ids: Set<UUID>) async -> Bool {
+        await authority.unavailableWorkspacesAreProvenAbsent(ids)
+    }
+
     /// A stale registration with neither a workspace document nor session storage cannot
     /// contribute a carrier or a persisted child. Probe off the authority actor and only
     /// for explicit retirement checks. Permission errors and ambiguous locations block.
@@ -60,13 +69,13 @@ package struct DomainWorkspaceStore: Sendable {
             // ENOENT can also mean an ancestor is a dangling symlink. Walk to an
             // accessible directory and reconfirm the missing component under it.
             var child = url
-            var info = stat()
-            while lstat(child.path, &info) != 0, errno == ENOENT {
+            var info = rpce_stat_t()
+            while rpce_lstat_path(child.path, &info) != 0, errno == ENOENT {
                 let parent = child.deletingLastPathComponent()
                 guard parent.path != child.path else { return false }
-                if lstat(parent.path, &info) == 0 {
-                    guard access(parent.path, R_OK | X_OK) == 0 else { return false }
-                    return lstat(child.path, &info) != 0 && errno == ENOENT
+                if rpce_lstat_path(parent.path, &info) == 0 {
+                    guard rpce_access_path(parent.path, R_OK | X_OK) == 0 else { return false }
+                    return rpce_lstat_path(child.path, &info) != 0 && errno == ENOENT
                 }
                 guard errno == ENOENT else { return false }
                 child = parent
@@ -774,7 +783,9 @@ actor DomainWorkspaceContextAuthority {
     /// overlay is routing-only and must never leak into recovery health or revision baselines.
     func canonicalWorkspaceSnapshots(_ workspaceIDs: Set<UUID>) -> [UUID: DomainWorkspaceSnapshot] {
         var snapshots: [UUID: DomainWorkspaceSnapshot] = [:]
-        for id in workspaceIDs { snapshots[id] = canonicalWorkspaceSnapshot(id) }
+        for id in workspaceIDs {
+            snapshots[id] = canonicalWorkspaceSnapshot(id)
+        }
         return snapshots
     }
 
@@ -1005,13 +1016,34 @@ actor DomainWorkspaceContextAuthority {
         return registration
     }
 
+    private func unavailableDocumentCandidate(_ id: UUID) -> DomainPersistenceBootstrap.UnavailableWorkspace? {
+        guard let entry = unavailableWorkspaces[id], entry.reason == "workspace_document_unavailable",
+              records[id] == nil, !deletedWorkspaceIDs.contains(id), entry.fileURL.isFileURL,
+              entry.fileURL.lastPathComponent == "workspace.json" else { return nil }
+        return entry
+    }
+
     func unavailableDocumentURLs(for ids: Set<UUID>) -> [URL] {
-        ids.compactMap { id in
-            guard let entry = unavailableWorkspaces[id], entry.reason == "workspace_document_unavailable",
-                  records[id] == nil, !deletedWorkspaceIDs.contains(id), entry.fileURL.isFileURL,
-                  entry.fileURL.lastPathComponent == "workspace.json" else { return nil }
-            return entry.fileURL
+        ids.compactMap { unavailableDocumentCandidate($0)?.fileURL }
+    }
+
+    func unavailableWorkspacesAreProvenAbsent(_ ids: Set<UUID>) async -> Bool {
+        guard !ids.isEmpty else { return true }
+        guard didBootstrap, health.acceptsMutations, !Task.isCancelled else { return false }
+        let revision = catalogRevision
+        let candidates = ids.compactMap { unavailableDocumentCandidate($0) }
+        guard candidates.count == ids.count else { return false }
+        var registrations = records.mapValues { $0.document.fileURL }
+        for candidate in candidates {
+            registrations[candidate.workspaceID] = candidate.fileURL
         }
+        guard await persistence.unavailableDocumentsAreProvenAbsent(
+            candidates, catalogRevision: revision, registrations: registrations
+        ), !Task.isCancelled, health.acceptsMutations, revision == catalogRevision else { return false }
+        // Recovery may replace a registration without changing the durable catalog revision.
+        return candidates.allSatisfy { unavailableDocumentCandidate($0.workspaceID) == $0 }
+            && records.count + candidates.count == registrations.count
+            && records.allSatisfy { registrations[$0.key] == $0.value.document.fileURL }
     }
 
     func readySnapshot() async -> DomainWorkspaceCatalogSnapshot {
@@ -3880,7 +3912,7 @@ actor DomainWorkspaceContextAuthority {
         let code: DomainCommandErrorCode = switch error {
         case DomainPersistenceError.lockTimedOut: .lockTimedOut
         case DomainPersistenceError.cancelled: .cancelled
-        case DomainPersistenceError.recoveryBackupRequired(_, _): .recoveryBackupRequired
+        case DomainPersistenceError.recoveryBackupRequired: .recoveryBackupRequired
         default: .persistenceFailure
         }
         var location: DomainDurableReplacement.Location?

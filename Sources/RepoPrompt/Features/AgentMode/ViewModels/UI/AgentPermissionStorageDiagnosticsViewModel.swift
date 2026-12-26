@@ -7,6 +7,7 @@
 
 import Combine
 import Foundation
+import RepoPromptSettingsCore
 
 @MainActor
 final class AgentPermissionStorageDiagnosticsViewModel: ObservableObject {

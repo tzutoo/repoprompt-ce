@@ -1,0 +1,231 @@
+name: CI Windows
+
+on:
+  pull_request:
+    paths:
+      - 'Sources/**'
+      - 'Packages/**'
+      - 'Vendor/**'
+      - 'Tests/**'
+      - 'Package.swift'
+      - 'Package.resolved'
+      - 'Scripts/**'
+      - '.github/workflows/ci-windows.yml'
+  schedule:
+    - cron: '30 6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-headless-and-daemon:
+    name: Windows Core, Daemon & Headless Smoke (x64)
+    runs-on: windows-2022
+    # Advisory until external forks (repoprompt-remote, swift-sdk, SwiftOpenAI, SwiftAnthropic)
+    # publish Linux/Windows tags in Package.resolved; flip to false to promote to required gate.
+    continue-on-error: true
+    # Cap worst-case burn: the serial (-j 1) full-graph test build alone
+    # took ~237m on a slow runner in run 51243019301 (cancelled at 3099/
+    # 3102 steps). 360 is the GitHub-hosted maximum.
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stub macOS-only Iroh binary artifact
+        # repoprompt-remote declares a downloadable macOS XCFramework binary
+        # target unconditionally; SwiftPM on Windows tries to download it
+        # during resolution. Point it at a local stub: the Iroh transport is
+        # never built on Windows.
+        shell: bash
+        run: echo "REPOPROMPT_IROH_LOCAL_ARTIFACT=$(bash Scripts/iroh_stub_path.sh)" >> "$GITHUB_ENV"
+      # 6.3.3: 6.2.3/6.2.4 Windows frontends deterministically AV (0xC0000005)
+      # in the SIL coro-split pass compiling RepoPromptVCS
+      # (GitService+ProcessExecution.swift). Revisit when 6.2.x is fixed.
+      - name: Install Swift 6.3.3 toolchain
+        uses: compnerd/gha-setup-swift@main
+        with:
+          branch: swift-6.3.3-release
+          tag: 6.3.3-RELEASE
+      - name: Run Windows doctor and host tooling tests
+        shell: pwsh
+        run: |
+          & Scripts/doctor.ps1
+          python Scripts/test_platform_host.py
+      - name: Test local provider package
+        shell: pwsh
+        run: swift test --package-path Packages/RepoPromptAgentProviders
+      - name: Build and test cross-platform non-UI targets
+        shell: pwsh
+        run: |
+          # Build the whole test graph once, then run one invocation per
+          # target: swift test enumerates every matching test identifier
+          # onto the bundle command line, and the combined list exceeds
+          # the Windows command-line limit.
+          # -j 1 caps llbuild parallelism: full-graph builds deadlocked
+          # silently (orphaned swift-frontend, no output until the job
+          # timeout) at both the default job count and -j 2 (run
+          # 51160474868 stalled again at -j 2). Serial frontends trade a
+          # slower build for no stall. Two hangs constrain this loop:
+          # `swift test --skip-build` after a warm build hung in
+          # SwiftPM's '[0/1] Planning build' phase (run 51282558508),
+          # and one plain per-target run hung inside the test bundle
+          # at startup (run 51373645693, orphaned .xctest). So: no
+          # warm build, no --skip-build, and a 30m per-target timeout
+          # (GNU timeout from Git for Windows, exit 124) with one
+          # retry to absorb intermittent bundle-startup hangs. The
+          # first invocation's full-graph build is incremental for
+          # every later target. Per-target timeout must kill the whole
+          # process tree: GNU timeout only signals the swift driver,
+          # leaving an orphaned test bundle that poisons the retry
+          # (run 51499430174: first attempt and both halves hung).
+          # Start-Process + taskkill /T reaps driver and bundle alike.
+          function Invoke-TargetTestsOnce($filter) {
+            $p = Start-Process -FilePath "swift" -ArgumentList @("test", "-j", "1", "--filter", $filter) -NoNewWindow -PassThru
+            if (-not $p.WaitForExit(1800000)) {
+              taskkill /PID $p.Id /T /F 2>$null | Out-Null
+              return 124
+            }
+            $p.Refresh()
+            return $p.ExitCode
+          }
+          function Invoke-TargetTests($filter) {
+            $code = Invoke-TargetTestsOnce $filter
+            if ($code -eq 124) {
+              Write-Host "Filter $filter timed out after 1800s; retrying once"
+              $code = Invoke-TargetTestsOnce $filter
+            }
+            return $code
+          }
+          # Large targets enumerate every matching test identifier onto
+          # the bundle command line and exceed the Windows 32K limit
+          # (Win32 error 206, surfaced as NSCocoa 258) before any test
+          # runs. Two suite-alphabetical halves are not enough: suite
+          # initials are skewed (run 51567468855: the DomainRuntime A-M
+          # half alone held ~617 of 749 tests and still failed with 206).
+          # Primary retry for oversized targets: enumerate suites with
+          # --list-tests and group them so each invocation's identifier
+          # list stays well under the limit. Prefix splitting alone is
+          # not enough (run 51630633505: the .Do chunk alone -- every
+          # Domain* suite -- still exceeded 206 and the depth cap at
+          # the second character could not split it further).
+          function Invoke-ListTests($t) {
+            $out = [IO.Path]::GetTempFileName()
+            $err = [IO.Path]::GetTempFileName()
+            $p = Start-Process -FilePath "swift" -ArgumentList @("test", "-j", "1", "--list-tests") -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+            if (-not $p.WaitForExit(600000)) {
+              taskkill /PID $p.Id /T /F 2>$null | Out-Null
+              Remove-Item $out, $err -ErrorAction SilentlyContinue
+              return $null
+            }
+            $lines = @(Get-Content $out | Where-Object { $_ -like "RepoPrompt${t}Tests.*" })
+            Remove-Item $out, $err -ErrorAction SilentlyContinue
+            if ($lines.Count -eq 0) { return $null }
+            return $lines
+          }
+          function Invoke-SuiteGroup($t, $suites) {
+            $suites = @($suites)
+            $filter = "^RepoPrompt${t}Tests\.(" + (($suites | ForEach-Object { $_.Name }) -join "|") + ")/"
+            $code = Invoke-TargetTests $filter
+            if ($code -eq 0) { return 0 }
+            Write-Host "Suite group $filter failed (exit $code)"
+            if ($suites.Count -le 1) { return 1 }
+            $mid = [int][Math]::Floor($suites.Count / 2)
+            $c1 = Invoke-SuiteGroup $t @($suites[0..($mid - 1)])
+            $c2 = Invoke-SuiteGroup $t @($suites[$mid..($suites.Count - 1)])
+            if ($c1 -eq 0 -and $c2 -eq 0) { return 0 } else { return 1 }
+          }
+          function Invoke-TargetBySuites($t) {
+            $raw = Invoke-ListTests $t
+            if ($null -eq $raw) { return 2 }
+            $lines = @($raw | Where-Object { $null -ne $_ })
+            if ($lines.Count -eq 0) { return 2 }
+            $bySuite = @{}
+            $order = @()
+            foreach ($line in $lines) {
+              $id = $line.Trim()
+              $suite = (($id -replace "^RepoPrompt${t}Tests\.", "") -split "/")[0]
+              if (-not $suite -or $suite -match "\.") { return 2 }
+              if (-not $bySuite.ContainsKey($suite)) {
+                $bySuite[$suite] = [pscustomobject]@{ Name = $suite; Chars = 0 }
+                $order += $suite
+              }
+              $bySuite[$suite].Chars += $id.Length + 1
+            }
+            $groups = @()
+            $cur = @()
+            $curChars = 0
+            foreach ($name in $order) {
+              $s = $bySuite[$name]
+              if ($cur.Count -gt 0 -and ($curChars + $s.Chars) -gt 16000) {
+                $groups += , @($cur)
+                $cur = @()
+                $curChars = 0
+              }
+              $cur += $s
+              $curChars += $s.Chars
+            }
+            if ($cur.Count -gt 0) { $groups += , @($cur) }
+            Write-Host "RepoPrompt${t}Tests`: $($order.Count) suites in $($groups.Count) group(s)"
+            $all = 0
+            foreach ($g in $groups) {
+              if ((Invoke-SuiteGroup $t $g) -ne 0) { $all = 1 }
+            }
+            return $all
+          }
+          # Fallback when test listing is unavailable: split a failing
+          # chunk recursively by suite-initial ranges; a single initial
+          # that still fails splits once by second character. Depth is
+          # capped at the second character so a single oversized suite
+          # fails visibly instead of recursing into test-name matching
+          # (which could match nothing). Failed 206 attempts abort in
+          # seconds, so probing costs little, and a real test failure
+          # reappears inside its smallest chunk.
+          function Invoke-FilterChunk($base, $chars, $depth = 0) {
+            # Invocation budget: a compile failure in an unrelated module
+            # makes every chunk fail identically, and unbounded splitting
+            # burned ~4h in run 51846781355 (~4700 fast-failing invocations).
+            # Legitimate fallback work needs far fewer than this cap.
+            $script:ChunkInvocations++
+            if ($script:ChunkInvocations -gt 160) {
+              Write-Host "Filter chunk invocation budget exhausted; aborting target"
+              return 1
+            }
+            if ($chars.Length -eq 1) {
+              $pattern = "${base}${chars}"
+            } else {
+              $pattern = "${base}[$chars]"
+            }
+            $code = Invoke-TargetTests $pattern
+            if ($code -eq 0) { return 0 }
+            Write-Host "Filter $pattern failed (exit $code); splitting chunk"
+            if ($chars.Length -gt 1) {
+              $mid = [int][Math]::Floor($chars.Length / 2)
+              $code1 = Invoke-FilterChunk $base $chars.Substring(0, $mid) $depth
+              $code2 = Invoke-FilterChunk $base $chars.Substring($mid) $depth
+              if ($code1 -eq 0 -and $code2 -eq 0) { return 0 } else { return 1 }
+            }
+            if ($depth -ge 1) { return 1 }
+            $next = Invoke-FilterChunk "${base}${chars}" "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" ($depth + 1)
+            return $next
+          }
+          $targets = @("Platform","RegexCore","CodeMapCore","WorkspaceCore","ProviderQuota","AIContracts","AgentProviderContracts","Foundation","Instrumentation","Shared","Process","SettingsCore","DomainRuntime","Persistence","FileSystem","VCS","WorkspaceContext","SecureStorage","AgentRuntime","MCPServer","MCPCore","DaemonCore")
+          foreach ($t in $targets) {
+            Write-Host "=== RepoPrompt${t}Tests ==="
+            $code = Invoke-TargetTests "^RepoPrompt${t}Tests"
+            if ($code -ne 0) {
+              Write-Host "RepoPrompt${t}Tests full run failed (exit $code); retrying by suite groups"
+              $code = Invoke-TargetBySuites $t
+              if ($code -eq 2) {
+                Write-Host "RepoPrompt${t}Tests suite listing unavailable; falling back to prefix chunks"
+                $script:ChunkInvocations = 0
+                $code = Invoke-FilterChunk "^RepoPrompt${t}Tests\." "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+              }
+            }
+            if ($code -ne 0) { exit 1 }
+          }
+      - name: Build repoprompt-mcp.exe and run live daemon smoke
+        shell: pwsh
+        run: |
+          swift build --product repoprompt-mcp
+          python Scripts/daemon_headless_smoke.py --binary .build/debug/repoprompt-mcp.exe

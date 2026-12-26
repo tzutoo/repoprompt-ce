@@ -1,0 +1,287 @@
+/* ============================================================================
+ * RepoPrompt CE Desktop Design System Tokens
+ * Exact parity with Sources/RepoPrompt/Infrastructure/UI/Components/BubbleColors.swift,
+ * FontPreset.swift, and Features/Workspaces/WorkspaceColor.swift (§5.7).
+ * ============================================================================ */
+
+:root {
+  /* Font stacks */
+  --rp-font-stack-ui: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Inter", system-ui, sans-serif;
+  --rp-font-stack-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Monaco, Consolas, monospace;
+
+  /* Default FontScalePreset: Normal (14px, 1.0x) */
+  --rp-scale-factor: 1;
+  --rp-font-ui: 14px;
+  --rp-font-mono: 12px;
+  --rp-text-title: 18px;
+  --rp-text-headline: 16px;
+  --rp-text-subheadline: 15px;
+  --rp-text-caption: 12px;
+  --rp-text-micro: 11px;
+  --rp-row-height: 28px;
+
+  /* Radii & Chrome Metrics */
+  --rp-titlebar-height: 38px;
+  --rp-radius-xs: 5px;
+  --rp-radius-sm: 6px;
+  --rp-radius-md: 10px;
+  --rp-radius-card: 12px;
+  --rp-radius-pill: 16px;
+  --rp-radius-composer: 18px;
+  --rp-radius-bubble: 20px;
+
+  /* Light Mode Window & Surface Chrome (macOS Refined Translucent Palette) */
+  color-scheme: light;
+  --rp-window-bg: #f5f6f8;
+  --rp-canvas-bg: #ffffff;
+  --rp-sidebar-bg: #eff1f5;
+  --rp-titlebar-bg: rgba(246, 247, 250, 0.86);
+  --rp-elevated-card-bg: rgba(255, 255, 255, 0.88);
+  --rp-popover-bg: rgba(255, 255, 255, 0.96);
+  --rp-control-bg: rgba(0, 0, 0, 0.045);
+  --rp-control-hover-bg: rgba(0, 0, 0, 0.08);
+  --rp-control-active-bg: rgba(48, 95, 189, 0.12);
+  --rp-row-hover-bg: rgba(0, 0, 0, 0.045);
+  --rp-row-selected-bg: rgba(48, 95, 189, 0.13);
+  --rp-input-bg: #ffffff;
+  --rp-scrim-bg: rgba(15, 20, 30, 0.32);
+
+  /* Text Hierarchy */
+  --rp-text-primary: #171a21;
+  --rp-text-secondary: #535c6e;
+  --rp-text-tertiary: #7c8598;
+  --rp-accent: #2d6cdf;
+  --rp-accent-hover: #215ac6;
+  --rp-accent-fg: #ffffff;
+
+  /* Hairlines & Shadows */
+  --rp-border-hairline: rgba(15, 23, 42, 0.09);
+  --rp-border-strong: rgba(15, 23, 42, 0.16);
+  --rp-shadow-card: 0 2px 10px rgba(15, 23, 42, 0.07), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  --rp-shadow-popover: 0 12px 32px rgba(15, 23, 42, 0.16), 0 2px 8px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(15, 23, 42, 0.08);
+  --rp-shadow-composer: 0 6px 24px rgba(15, 23, 42, 0.09), 0 1px 4px rgba(15, 23, 42, 0.05);
+
+  /* Exact BubbleColors.swift:25-320 (24 Light Mode Tokens) */
+  --rp-user-bubble-bg: rgb(217, 230, 242);
+  --rp-assistant-bubble-bg: rgb(230, 230, 230);
+  --rp-light-blue: rgb(230, 242, 255);
+  --rp-medium-blue: rgb(204, 230, 255);
+  --rp-border-blue: rgb(179, 204, 230);
+  --rp-code-block-bg: rgb(247, 247, 247);
+  --rp-file-change-bg: rgb(245, 245, 245);
+  --rp-error-bg: rgb(242, 217, 217);
+  --rp-warning-bg: rgb(255, 235, 191);
+  --rp-warning-border: rgb(230, 179, 51);
+  --rp-error-red: rgb(179, 26, 26);
+  --rp-success-green: rgb(51, 179, 51);
+  --rp-warning-yellow: rgb(217, 153, 0);
+  --rp-neutral-gray: rgb(128, 128, 128);
+  --rp-tool-nav-accent: rgb(36, 102, 224);
+  --rp-tool-edit-accent: rgb(51, 179, 51);
+  --rp-tool-exec-accent: rgb(84, 74, 209);
+  --rp-tool-comm-accent: rgb(138, 71, 209);
+  --rp-tool-config-accent: rgb(0, 140, 143);
+  --rp-tool-call-bg: rgb(242, 242, 247);
+  --rp-tool-result-bg: rgb(245, 247, 250);
+  --rp-system-bg: rgb(240, 240, 245);
+  --rp-thinking-bg: rgba(240, 240, 242, 0.6);
+  --rp-copy-hover-hc: rgb(0, 102, 204);
+
+  /* Exact 14 WorkspaceColor Swatches (Light Mode) */
+  --rp-ws-color-red: #B83A3A;
+  --rp-ws-color-orange: #C8612C;
+  --rp-ws-color-yellow: #AE7D16;
+  --rp-ws-color-lime: #708D28;
+  --rp-ws-color-green: #2C7D46;
+  --rp-ws-color-teal: #177A7A;
+  --rp-ws-color-aqua: #2582B8;
+  --rp-ws-color-blue: #305FBD;
+  --rp-ws-color-indigo: #4343A2;
+  --rp-ws-color-violet: #6E49B8;
+  --rp-ws-color-magenta: #983A84;
+  --rp-ws-color-pink: #C74A6E;
+  --rp-ws-color-brown: #8A6246;
+  --rp-ws-color-grey: #70757D;
+}
+
+/* Dark Mode Palette — applied when data-theme="dark" OR system dark while data-theme="system" */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --rp-window-bg: #15171c;
+  --rp-canvas-bg: #181b21;
+  --rp-sidebar-bg: #1c1f26;
+  --rp-titlebar-bg: rgba(24, 27, 33, 0.86);
+  --rp-elevated-card-bg: rgba(34, 38, 47, 0.88);
+  --rp-popover-bg: rgba(32, 36, 45, 0.97);
+  --rp-control-bg: rgba(255, 255, 255, 0.06);
+  --rp-control-hover-bg: rgba(255, 255, 255, 0.11);
+  --rp-control-active-bg: rgba(104, 147, 230, 0.22);
+  --rp-row-hover-bg: rgba(255, 255, 255, 0.055);
+  --rp-row-selected-bg: rgba(104, 147, 230, 0.2);
+  --rp-input-bg: rgba(16, 18, 23, 0.82);
+  --rp-scrim-bg: rgba(0, 0, 0, 0.54);
+
+  --rp-text-primary: #eceff6;
+  --rp-text-secondary: #a2acc0;
+  --rp-text-tertiary: #737d91;
+  --rp-accent: #5e96ff;
+  --rp-accent-hover: #7aa8ff;
+  --rp-accent-fg: #0e131c;
+
+  --rp-border-hairline: rgba(255, 255, 255, 0.085);
+  --rp-border-strong: rgba(255, 255, 255, 0.16);
+  --rp-shadow-card: 0 4px 16px rgba(0, 0, 0, 0.34), 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --rp-shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.55), 0 2px 10px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --rp-shadow-composer: 0 8px 28px rgba(0, 0, 0, 0.4), 0 1px 4px rgba(0, 0, 0, 0.24);
+
+  /* Exact BubbleColors.swift:25-320 (24 Dark Mode Tokens) */
+  --rp-user-bubble-bg: rgb(38, 64, 89);
+  --rp-assistant-bubble-bg: rgb(64, 64, 69);
+  --rp-light-blue: rgb(51, 77, 102);
+  --rp-medium-blue: rgb(77, 102, 128);
+  --rp-border-blue: rgb(102, 128, 153);
+  --rp-code-block-bg: rgb(38, 38, 41);
+  --rp-file-change-bg: rgb(46, 46, 51);
+  --rp-error-bg: rgb(89, 38, 38);
+  --rp-warning-bg: rgb(89, 82, 46);
+  --rp-warning-border: rgb(140, 122, 71);
+  --rp-error-red: rgb(255, 89, 89);
+  --rp-success-green: rgb(102, 204, 102);
+  --rp-warning-yellow: rgb(255, 217, 77);
+  --rp-neutral-gray: rgb(153, 153, 153);
+  --rp-tool-nav-accent: rgb(107, 168, 255);
+  --rp-tool-edit-accent: rgb(102, 204, 102);
+  --rp-tool-exec-accent: rgb(161, 156, 255);
+  --rp-tool-comm-accent: rgb(209, 161, 255);
+  --rp-tool-config-accent: rgb(102, 219, 209);
+  --rp-tool-call-bg: rgb(51, 56, 64);
+  --rp-tool-result-bg: rgb(46, 51, 56);
+  --rp-system-bg: rgb(56, 56, 61);
+  --rp-thinking-bg: rgba(41, 41, 46, 0.6);
+  --rp-copy-hover-hc: rgb(102, 204, 255);
+
+  /* Exact 14 WorkspaceColor Swatches (Dark Mode) */
+  --rp-ws-color-red: #E06C6C;
+  --rp-ws-color-orange: #E38C5A;
+  --rp-ws-color-yellow: #DCB750;
+  --rp-ws-color-lime: #A6C564;
+  --rp-ws-color-green: #62B678;
+  --rp-ws-color-teal: #49B5B0;
+  --rp-ws-color-aqua: #63BCE8;
+  --rp-ws-color-blue: #6893E6;
+  --rp-ws-color-indigo: #6F76CC;
+  --rp-ws-color-violet: #A485E4;
+  --rp-ws-color-magenta: #D076BA;
+  --rp-ws-color-pink: #E8839E;
+  --rp-ws-color-brown: #BA9476;
+  --rp-ws-color-grey: #9A9FA8;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --rp-window-bg: #15171c;
+    --rp-canvas-bg: #181b21;
+    --rp-sidebar-bg: #1c1f26;
+    --rp-titlebar-bg: rgba(24, 27, 33, 0.86);
+    --rp-elevated-card-bg: rgba(34, 38, 47, 0.88);
+    --rp-popover-bg: rgba(32, 36, 45, 0.97);
+    --rp-control-bg: rgba(255, 255, 255, 0.06);
+    --rp-control-hover-bg: rgba(255, 255, 255, 0.11);
+    --rp-control-active-bg: rgba(104, 147, 230, 0.22);
+    --rp-row-hover-bg: rgba(255, 255, 255, 0.055);
+    --rp-row-selected-bg: rgba(104, 147, 230, 0.2);
+    --rp-input-bg: rgba(16, 18, 23, 0.82);
+    --rp-scrim-bg: rgba(0, 0, 0, 0.54);
+
+    --rp-text-primary: #eceff6;
+    --rp-text-secondary: #a2acc0;
+    --rp-text-tertiary: #737d91;
+    --rp-accent: #5e96ff;
+    --rp-accent-hover: #7aa8ff;
+    --rp-accent-fg: #0e131c;
+
+    --rp-border-hairline: rgba(255, 255, 255, 0.085);
+    --rp-border-strong: rgba(255, 255, 255, 0.16);
+    --rp-shadow-card: 0 4px 16px rgba(0, 0, 0, 0.34), 0 0 0 1px rgba(255, 255, 255, 0.07);
+    --rp-shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.55), 0 2px 10px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.09);
+    --rp-shadow-composer: 0 8px 28px rgba(0, 0, 0, 0.4), 0 1px 4px rgba(0, 0, 0, 0.24);
+
+    --rp-user-bubble-bg: rgb(38, 64, 89);
+    --rp-assistant-bubble-bg: rgb(64, 64, 69);
+    --rp-light-blue: rgb(51, 77, 102);
+    --rp-medium-blue: rgb(77, 102, 128);
+    --rp-border-blue: rgb(102, 128, 153);
+    --rp-code-block-bg: rgb(38, 38, 41);
+    --rp-file-change-bg: rgb(46, 46, 51);
+    --rp-error-bg: rgb(89, 38, 38);
+    --rp-warning-bg: rgb(89, 82, 46);
+    --rp-warning-border: rgb(140, 122, 71);
+    --rp-error-red: rgb(255, 89, 89);
+    --rp-success-green: rgb(102, 204, 102);
+    --rp-warning-yellow: rgb(255, 217, 77);
+    --rp-neutral-gray: rgb(153, 153, 153);
+    --rp-tool-nav-accent: rgb(107, 168, 255);
+    --rp-tool-edit-accent: rgb(102, 204, 102);
+    --rp-tool-exec-accent: rgb(161, 156, 255);
+    --rp-tool-comm-accent: rgb(209, 161, 255);
+    --rp-tool-config-accent: rgb(102, 219, 209);
+    --rp-tool-call-bg: rgb(51, 56, 64);
+    --rp-tool-result-bg: rgb(46, 51, 56);
+    --rp-system-bg: rgb(56, 56, 61);
+    --rp-thinking-bg: rgba(41, 41, 46, 0.6);
+    --rp-copy-hover-hc: rgb(102, 204, 255);
+
+    --rp-ws-color-red: #E06C6C;
+    --rp-ws-color-orange: #E38C5A;
+    --rp-ws-color-yellow: #DCB750;
+    --rp-ws-color-lime: #A6C564;
+    --rp-ws-color-green: #62B678;
+    --rp-ws-color-teal: #49B5B0;
+    --rp-ws-color-aqua: #63BCE8;
+    --rp-ws-color-blue: #6893E6;
+    --rp-ws-color-indigo: #6F76CC;
+    --rp-ws-color-violet: #A485E4;
+    --rp-ws-color-magenta: #D076BA;
+    --rp-ws-color-pink: #E8839E;
+    --rp-ws-color-brown: #BA9476;
+    --rp-ws-color-grey: #9A9FA8;
+  }
+}
+
+/* Exact FontScalePreset Scales (§5.7 A) */
+:root[data-font-scale="normal"] {
+  --rp-scale-factor: 1;
+  --rp-font-ui: 14px;
+  --rp-font-mono: 12px;
+  --rp-text-title: 18px;
+  --rp-text-headline: 16px;
+  --rp-text-subheadline: 15px;
+  --rp-text-caption: 12px;
+  --rp-text-micro: 11px;
+  --rp-row-height: 28px;
+}
+
+:root[data-font-scale="large"] {
+  --rp-scale-factor: 1.143;
+  --rp-font-ui: 16px;
+  --rp-font-mono: 14px;
+  --rp-text-title: 20px;
+  --rp-text-headline: 18px;
+  --rp-text-subheadline: 17px;
+  --rp-text-caption: 14px;
+  --rp-text-micro: 12px;
+  --rp-row-height: 32px;
+}
+
+:root[data-font-scale="extraLarge"] {
+  --rp-scale-factor: 1.286;
+  --rp-font-ui: 18px;
+  --rp-font-mono: 16px;
+  --rp-text-title: 22px;
+  --rp-text-headline: 20px;
+  --rp-text-subheadline: 19px;
+  --rp-text-caption: 16px;
+  --rp-text-micro: 13px;
+  --rp-row-height: 36px;
+}

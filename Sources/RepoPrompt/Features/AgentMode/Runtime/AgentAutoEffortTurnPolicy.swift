@@ -2,6 +2,7 @@ import Foundation
 import RepoPromptAgentProviderContracts
 import RepoPromptAgentRuntime
 import RepoPromptAIContracts
+import RepoPromptPiRuntime
 import RepoPromptSettingsCore
 
 /// The decision and feedback belong to the admitted session, not its status-pill presenter.

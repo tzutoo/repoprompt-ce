@@ -1,5 +1,5 @@
-import CryptoKit
 import Foundation
+import RepoPromptPlatform
 
 public enum JSONRPCBridgeDirection: String, Codable, Sendable {
     case clientToServer = "client_to_server"
@@ -41,14 +41,9 @@ public enum JSONRPCBridgeID: Hashable, Codable, Sendable, CustomStringConvertibl
         guard let value else { return nil }
         if value is NSNull { return .null }
         if let value = value as? String { return .string(value) }
-        guard let number = value as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID()
-        else {
+        guard let integer = PlatformJSON.integerValue(value) else {
             return nil
         }
-        let double = number.doubleValue
-        let integer = number.int64Value
-        guard double.isFinite, double == Double(integer) else { return nil }
         return .number(integer)
     }
 }
@@ -290,11 +285,19 @@ public enum MCPResponseDeliveryTracer {
 
     public static var successTracingEnabled: Bool {
         #if DEBUG
-            ProcessInfo.processInfo.environment["REPOPROMPT_MCP_RESPONSE_TRACE"] == "1"
-                || UserDefaults.standard.bool(forKey: "enableMCPResponseDeliveryTrace")
-                || UserDefaults.standard.bool(forKey: "enableAgentModePerfDiagnostics")
+            PlatformDebugFlags.bool(
+                environmentKey: "REPOPROMPT_MCP_RESPONSE_TRACE",
+                macOSDefaultsKey: "enableMCPResponseDeliveryTrace"
+            )
+                || PlatformDebugFlags.bool(
+                    environmentKey: "REPOPROMPT_AGENT_MODE_PERF_DIAGNOSTICS",
+                    macOSDefaultsKey: "enableAgentModePerfDiagnostics"
+                )
         #else
-            UserDefaults.standard.bool(forKey: "enableMCPResponseDeliveryTrace")
+            PlatformDebugFlags.bool(
+                environmentKey: "REPOPROMPT_MCP_RESPONSE_TRACE",
+                macOSDefaultsKey: "enableMCPResponseDeliveryTrace"
+            )
         #endif
     }
 
@@ -336,7 +339,7 @@ public enum MCPResponseDeliveryTracer {
     #endif
 
     public static func sha256Hex(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        PlatformCrypto.sha256Hex(data)
     }
 
     public static func emitPreparedFrame(
@@ -1475,9 +1478,8 @@ public actor JSONRPCBridgeLedger {
             }
             if hasError {
                 guard let error = dictionary["error"] as? [String: Any],
-                      let code = error["code"] as? NSNumber,
-                      CFGetTypeID(code) != CFBooleanGetTypeID(),
-                      code.doubleValue == Double(code.int64Value),
+                      let rawCode = error["code"],
+                      PlatformJSON.integerValue(rawCode) != nil,
                       error["message"] is String
                 else {
                     throw JSONRPCBridgeLedgerError.malformedBackendFrame

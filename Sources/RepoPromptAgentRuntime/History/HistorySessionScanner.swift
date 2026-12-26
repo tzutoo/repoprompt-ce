@@ -1,4 +1,6 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#endif
 import Foundation
 import RepoPromptShared
 
@@ -247,7 +249,7 @@ package actor HistorySessionScanner: HistorySessionScanning {
         case rejected(String)
     }
 
-    private struct InventoryCounters {
+    struct InventoryCounters {
         var workspaces = 0
         var indexDecodes = 0
         var indexBytes: Int64 = 0
@@ -270,6 +272,22 @@ package actor HistorySessionScanner: HistorySessionScanning {
     private struct InventoryPass {
         let scan: HistoryInventoryScan
         let completedDiscovery: Bool
+    }
+
+    /// Mutable pass state for `visitInventoryWorkspace`; a reference box so
+    /// the per-workspace step can be a plain actor method instead of a
+    /// local function with an isolated parameter (which the Windows
+    /// Swift 6.3.3 frontend asserts on).
+    final class InventoryPassState {
+        var seenIndexCacheKeys = Set<String>()
+        var counters = InventoryCounters()
+        var results: [HistoryWorkspaceScanResult] = []
+        var diagnostics: [HistoryScanDiagnostic] = []
+        var completedDiscovery = true
+    }
+
+    final class DirectLookupState {
+        var inspected = 0
     }
 
     private struct WorkspaceIdentityResolution {
@@ -607,69 +625,13 @@ package actor HistorySessionScanner: HistorySessionScanning {
             return InventoryPass(scan: HistoryInventoryScan(workspaces: []), completedDiscovery: true)
         }
 
-        var seenIndexCacheKeys = Set<String>()
-        var counters = InventoryCounters()
-        var results: [HistoryWorkspaceScanResult] = []
-        var diagnostics: [HistoryScanDiagnostic] = []
-        results.reserveCapacity(min(256, inventoryBudget.maxWorkspaces))
-        var completedDiscovery = true
-
-        func visit(_ workspaceDir: URL, isolation _: isolated (any Actor)? = #isolation) async throws -> Bool {
-            try Task.checkCancellation()
-            if let diagnostic = requestBudget.elapsedDiagnostic(phase: "workspace_discovery") {
-                diagnostics.append(diagnostic)
-                completedDiscovery = false
-                return false
-            }
-            // Match the directory-derived selector before any filesystem authorization work.
-            // The matching directory still passes the same no-symlink authority gate below.
-            if let scope, !scope.matches(workspaceDir) { return true }
-            workspaceDirectoryStatCountForTesting += 1
-            let isDirectory = historyPathSignature([], in: workspaceDir) != nil
-            let isInjectedVirtualDirectory = workspaceDirectoryProvider != nil
-                && !fileManager.fileExists(atPath: workspaceDir.path)
-            guard isDirectory || isInjectedVirtualDirectory else { return true }
-            if counters.workspaces >= inventoryBudget.maxWorkspaces {
-                diagnostics.append(HistoryScanDiagnostic(
-                    kind: .workspaceCount,
-                    limit: Int64(inventoryBudget.maxWorkspaces),
-                    consumed: Int64(counters.workspaces),
-                    unit: .workspaces,
-                    phase: "workspace_scan"
-                ))
-                completedDiscovery = false
-                return false
-            }
-
-            counters.workspaces += 1
-            workspaceInspectionCountForTesting += 1
-
-            switch try await scanWorkspace(
-                workspaceDir,
-                seenIndexCacheKeys: &seenIndexCacheKeys,
-                counters: counters,
-                requestBudget: requestBudget
-            ) {
-            case let .result(result, updatedCounters, workspaceDiagnostics):
-                counters = updatedCounters
-                results.append(result)
-                diagnostics.append(contentsOf: workspaceDiagnostics)
-            case let .stopped(diagnostic, updatedCounters):
-                counters = updatedCounters
-                diagnostics.append(diagnostic)
-                completedDiscovery = false
-                return false
-            }
-            if counters.workspaces.isMultiple(of: 16) {
-                await Task.yield()
-            }
-            return true
-        }
+        let state = InventoryPassState()
+        state.results.reserveCapacity(min(256, inventoryBudget.maxWorkspaces))
 
         do {
             if let workspaceDirectoryProvider {
                 for workspaceDir in try workspaceDirectoryProvider(workspacesRoot) {
-                    if try await visit(workspaceDir) == false { break }
+                    if try await visitInventoryWorkspace(workspaceDir, state: state, scope: scope, requestBudget: requestBudget) == false { break }
                 }
             } else if let enumerator = fileManager.enumerator(
                 at: workspacesRoot,
@@ -677,48 +639,152 @@ package actor HistorySessionScanner: HistorySessionScanning {
                 options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
             ) {
                 while let workspaceDir = enumerator.nextObject() as? URL {
-                    if try await visit(workspaceDir) == false { break }
+                    if try await visitInventoryWorkspace(workspaceDir, state: state, scope: scope, requestBudget: requestBudget) == false { break }
                 }
             } else {
-                diagnostics.append(HistoryScanDiagnostic(
+                state.diagnostics.append(HistoryScanDiagnostic(
                     kind: .workspaceDiscovery,
                     limit: 0,
-                    consumed: Int64(counters.workspaces),
+                    consumed: Int64(state.counters.workspaces),
                     unit: .workspaces,
                     phase: "workspace_discovery"
                 ))
-                completedDiscovery = false
+                state.completedDiscovery = false
             }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            diagnostics.append(HistoryScanDiagnostic(
+            state.diagnostics.append(HistoryScanDiagnostic(
                 kind: .workspaceDiscovery,
                 limit: 0,
-                consumed: Int64(counters.workspaces),
+                consumed: Int64(state.counters.workspaces),
                 unit: .workspaces,
                 phase: "workspace_discovery"
             ))
-            completedDiscovery = false
+            state.completedDiscovery = false
         }
 
         try Task.checkCancellation()
-        if diagnostics.isEmpty,
+        if state.diagnostics.isEmpty,
            let diagnostic = requestBudget.elapsedDiagnostic(phase: "workspace_discovery")
         {
-            diagnostics.append(diagnostic)
-            completedDiscovery = false
+            state.diagnostics.append(diagnostic)
+            state.completedDiscovery = false
         }
-        let completed = completedDiscovery
+        let completed = state.completedDiscovery
         if completed, cacheCompletedFullScan {
-            pruneIndexScanCache(keeping: seenIndexCacheKeys)
-            cachedScanResults = results
-            cachedScanDiagnostics = diagnostics
+            pruneIndexScanCache(keeping: state.seenIndexCacheKeys)
+            cachedScanResults = state.results
+            cachedScanDiagnostics = state.diagnostics
             cachedScanResultsAt = cacheDate
         }
         return InventoryPass(
-            scan: HistoryInventoryScan(workspaces: results, diagnostics: diagnostics),
-            completedDiscovery: completedDiscovery
+            scan: HistoryInventoryScan(workspaces: state.results, diagnostics: state.diagnostics),
+            completedDiscovery: state.completedDiscovery
+        )
+    }
+
+    private func visitInventoryWorkspace(
+        _ workspaceDir: URL,
+        state: InventoryPassState,
+        scope: ExactWorkspaceScope?,
+        requestBudget: HistoryRequestBudget
+    ) async throws -> Bool {
+        try Task.checkCancellation()
+        if let diagnostic = requestBudget.elapsedDiagnostic(phase: "workspace_discovery") {
+            state.diagnostics.append(diagnostic)
+            state.completedDiscovery = false
+            return false
+        }
+        // Match the directory-derived selector before any filesystem authorization work.
+        // The matching directory still passes the same no-symlink authority gate below.
+        if let scope, !scope.matches(workspaceDir) { return true }
+        workspaceDirectoryStatCountForTesting += 1
+        let isDirectory = historyPathSignature([], in: workspaceDir) != nil
+        let isInjectedVirtualDirectory = workspaceDirectoryProvider != nil
+            && !fileManager.fileExists(atPath: workspaceDir.path)
+        guard isDirectory || isInjectedVirtualDirectory else { return true }
+        if state.counters.workspaces >= inventoryBudget.maxWorkspaces {
+            state.diagnostics.append(HistoryScanDiagnostic(
+                kind: .workspaceCount,
+                limit: Int64(inventoryBudget.maxWorkspaces),
+                consumed: Int64(state.counters.workspaces),
+                unit: .workspaces,
+                phase: "workspace_scan"
+            ))
+            state.completedDiscovery = false
+            return false
+        }
+
+        state.counters.workspaces += 1
+        workspaceInspectionCountForTesting += 1
+
+        switch try await scanWorkspace(
+            workspaceDir,
+            seenIndexCacheKeys: &state.seenIndexCacheKeys,
+            counters: state.counters,
+            requestBudget: requestBudget
+        ) {
+        case let .result(result, updatedCounters, workspaceDiagnostics):
+            state.counters = updatedCounters
+            state.results.append(result)
+            state.diagnostics.append(contentsOf: workspaceDiagnostics)
+        case let .stopped(diagnostic, updatedCounters):
+            state.counters = updatedCounters
+            state.diagnostics.append(diagnostic)
+            state.completedDiscovery = false
+            return false
+        }
+        if state.counters.workspaces.isMultiple(of: 16) {
+            await Task.yield()
+        }
+        return true
+    }
+
+    private func inspectDirectSessionWorkspace(
+        _ workspaceDir: URL,
+        filename: String,
+        sessionID: UUID,
+        requestBudget: HistoryRequestBudget,
+        state: DirectLookupState
+    ) async throws -> HistoryDirectSessionLocation? {
+        try Task.checkCancellation()
+        if requestBudget.elapsedDiagnostic(phase: "direct_session_lookup") != nil {
+            return nil
+        }
+        state.inspected += 1
+        directSessionFileStatCountForTesting += 1
+
+        // Symlinked/non-regular components are outside history authority: skip them.
+        guard historyPathSignature(["AgentSessions", filename], in: workspaceDir) != nil else {
+            if state.inspected.isMultiple(of: 32) { await Task.yield() }
+            return nil
+        }
+
+        try Task.checkCancellation()
+        let indexFile = workspaceDir
+            .appendingPathComponent("AgentSessions", isDirectory: true)
+            .appendingPathComponent("AgentSessionIndex.json")
+        let cacheKey = indexScanCacheKey(for: indexFile)
+        let cachedEntry = indexScanCache?.entries[cacheKey]
+        let cachedRecord = cachedEntry?.records.first { $0.id == sessionID }
+        let identity: (name: String, id: UUID?)
+        // Stale-schema cache entries carry only the storage-directory identity.
+        if let cachedEntry, cachedEntry.indexSchemaVersion == nil {
+            identity = (name: cachedEntry.workspaceName, id: cachedEntry.workspaceID)
+            touchCachedIndexScan(cacheKey)
+        } else {
+            identity = try await resolveWorkspaceNameAndID(
+                from: workspaceDir,
+                dirName: workspaceDir.lastPathComponent,
+                requestBudget: requestBudget
+            ).identity
+        }
+        try Task.checkCancellation()
+        return HistoryDirectSessionLocation(
+            record: cachedRecord,
+            workspaceName: identity.name,
+            workspaceDir: workspaceDir
         )
     }
 
@@ -854,53 +920,12 @@ package actor HistorySessionScanner: HistorySessionScanning {
 
         let workspacesRoot = applicationSupportRoot.appendingPathComponent("Workspaces", isDirectory: true)
         let filename = "AgentSession-\(sessionID.uuidString).json"
-        var inspected = 0
-
-        func inspect(_ workspaceDir: URL, isolation _: isolated (any Actor)? = #isolation) async throws -> HistoryDirectSessionLocation? {
-            try Task.checkCancellation()
-            if requestBudget.elapsedDiagnostic(phase: "direct_session_lookup") != nil {
-                return nil
-            }
-            inspected += 1
-            directSessionFileStatCountForTesting += 1
-
-            // Symlinked/non-regular components are outside history authority: skip them.
-            guard historyPathSignature(["AgentSessions", filename], in: workspaceDir) != nil else {
-                if inspected.isMultiple(of: 32) { await Task.yield() }
-                return nil
-            }
-
-            try Task.checkCancellation()
-            let indexFile = workspaceDir
-                .appendingPathComponent("AgentSessions", isDirectory: true)
-                .appendingPathComponent("AgentSessionIndex.json")
-            let cacheKey = indexScanCacheKey(for: indexFile)
-            let cachedEntry = indexScanCache?.entries[cacheKey]
-            let cachedRecord = cachedEntry?.records.first { $0.id == sessionID }
-            let identity: (name: String, id: UUID?)
-            // Stale-schema cache entries carry only the storage-directory identity.
-            if let cachedEntry, cachedEntry.indexSchemaVersion == nil {
-                identity = (name: cachedEntry.workspaceName, id: cachedEntry.workspaceID)
-                touchCachedIndexScan(cacheKey)
-            } else {
-                identity = try await resolveWorkspaceNameAndID(
-                    from: workspaceDir,
-                    dirName: workspaceDir.lastPathComponent,
-                    requestBudget: requestBudget
-                ).identity
-            }
-            try Task.checkCancellation()
-            return HistoryDirectSessionLocation(
-                record: cachedRecord,
-                workspaceName: identity.name,
-                workspaceDir: workspaceDir
-            )
-        }
+        let state = DirectLookupState()
 
         do {
             if let workspaceDirectoryProvider {
                 for workspaceDir in try workspaceDirectoryProvider(workspacesRoot) {
-                    if let location = try await inspect(workspaceDir) {
+                    if let location = try await inspectDirectSessionWorkspace(workspaceDir, filename: filename, sessionID: sessionID, requestBudget: requestBudget, state: state) {
                         return HistoryDirectSessionLookup(location: location)
                     }
                     if let diagnostic = requestBudget.elapsedDiagnostic(phase: "direct_session_lookup") {
@@ -917,7 +942,7 @@ package actor HistorySessionScanner: HistorySessionScanning {
                 options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
             ) {
                 while let workspaceDir = enumerator.nextObject() as? URL {
-                    if let location = try await inspect(workspaceDir) {
+                    if let location = try await inspectDirectSessionWorkspace(workspaceDir, filename: filename, sessionID: sessionID, requestBudget: requestBudget, state: state) {
                         return HistoryDirectSessionLookup(location: location)
                     }
                     if let diagnostic = requestBudget.elapsedDiagnostic(phase: "direct_session_lookup") {
@@ -934,7 +959,7 @@ package actor HistorySessionScanner: HistorySessionScanning {
                     diagnostics: [HistoryScanDiagnostic(
                         kind: .workspaceDiscovery,
                         limit: 0,
-                        consumed: Int64(inspected),
+                        consumed: Int64(state.inspected),
                         unit: .workspaces,
                         phase: "direct_session_lookup"
                     )],
@@ -950,7 +975,7 @@ package actor HistorySessionScanner: HistorySessionScanning {
             return HistoryDirectSessionLookup(location: nil, diagnostics: [HistoryScanDiagnostic(
                 kind: .workspaceDiscovery,
                 limit: 0,
-                consumed: Int64(inspected),
+                consumed: Int64(state.inspected),
                 unit: .workspaces,
                 phase: "direct_session_lookup"
             )], isComplete: false)
@@ -960,7 +985,7 @@ package actor HistorySessionScanner: HistorySessionScanning {
                 diagnostics: [HistoryScanDiagnostic(
                     kind: .workspaceDiscovery,
                     limit: 0,
-                    consumed: Int64(inspected),
+                    consumed: Int64(state.inspected),
                     unit: .workspaces,
                     phase: "direct_session_lookup"
                 )],
@@ -1739,7 +1764,7 @@ package actor HistorySessionScanner: HistorySessionScanning {
         }
 
         var current = workspaceDir
-        var statResult = Darwin.stat()
+        var statResult = stat()
         for (offset, component) in ([""] + components).enumerated() {
             if offset > 0 { current = current.appendingPathComponent(component) }
             let isFinal = offset == components.count
@@ -1756,27 +1781,38 @@ package actor HistorySessionScanner: HistorySessionScanning {
                 return .rejected("history path component has an unexpected file type")
             }
         }
+        #if canImport(Darwin)
+            let mtimeSeconds = statResult.st_mtimespec.tv_sec
+            let mtimeNanoseconds = statResult.st_mtimespec.tv_nsec
+        #else
+            let mtimeSeconds = statResult.st_mtim.tv_sec
+            let mtimeNanoseconds = statResult.st_mtim.tv_nsec
+        #endif
         return .authorized(FileSignature(
             fileSize: Int64(statResult.st_size),
             modificationTime: Date(
-                timeIntervalSince1970: TimeInterval(statResult.st_mtimespec.tv_sec)
-                    + (TimeInterval(statResult.st_mtimespec.tv_nsec) / 1_000_000_000)
+                timeIntervalSince1970: TimeInterval(mtimeSeconds)
+                    + (TimeInterval(mtimeNanoseconds) / 1_000_000_000)
             ).timeIntervalSinceReferenceDate
         ))
     }
 
     private static func canonicalPath(_ url: URL) -> String? {
-        url.withUnsafeFileSystemRepresentation { path in
-            guard let path, let resolved = realpath(path, nil) else { return nil }
-            defer { free(resolved) }
-            return String(cString: resolved)
-        }
+        #if os(Windows)
+            return url.resolvingSymlinksInPath().path
+        #else
+            return url.withUnsafeFileSystemRepresentation { path in
+                guard let path, let resolved = realpath(path, nil) else { return nil }
+                defer { free(resolved) }
+                return String(cString: resolved)
+            }
+        #endif
     }
 
     private func directoryExists(at url: URL) -> Bool {
-        var statResult = Darwin.stat()
+        var statResult = stat()
         return url.withUnsafeFileSystemRepresentation { path in
-            guard let path, stat(path, &statResult) == 0 else { return false }
+            guard let path, statPath(path, &statResult) == 0 else { return false }
             return (statResult.st_mode & S_IFMT) == S_IFDIR
         }
     }

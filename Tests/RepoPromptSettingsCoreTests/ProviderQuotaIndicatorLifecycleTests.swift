@@ -1,13 +1,17 @@
-import Combine
+#if canImport(Combine)
+    import Combine
+#else
+    import RepoPromptPlatform
+#endif
 import Foundation
 @testable import RepoPromptProviderQuota
 @testable import RepoPromptSettingsCore
 import XCTest
 
-/// Sticky usage indicator and stale-triggered refresh, end to end through the MainActor store.
-///
-/// Contract: once the pill has a value it stays visible; aging, refreshing, failed reads and
-/// account changes change its *state*, never its presence. Only display-off / source-off hide it.
+// Sticky usage indicator and stale-triggered refresh, end to end through the MainActor store.
+//
+// Contract: once the pill has a value it stays visible; aging, refreshing, failed reads and
+// account changes change its *state*, never its presence. Only display-off / source-off hide it.
 @MainActor
 final class ProviderQuotaIndicatorLifecycleTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_700_000_000)
@@ -47,9 +51,12 @@ final class ProviderQuotaIndicatorLifecycleTests: XCTestCase {
         clock.advance(by: 90 * 60)
         store.revalidateFreshness()
 
-        XCTAssertNotNil(store.indicatorState, "a passed reset keeps the last value visible")
-        XCTAssertEqual(store.indicatorState?.usedPercent, 80)
-        XCTAssertEqual(store.indicatorState?.freshness, .resetPassed)
+        let hoistedIndicator1 = store.indicatorState
+        XCTAssertNotNil(hoistedIndicator1, "a passed reset keeps the last value visible")
+        let hoistedIndicator2 = store.indicatorState
+        XCTAssertEqual(hoistedIndicator2?.usedPercent, 80)
+        let hoistedIndicator3 = store.indicatorState
+        XCTAssertEqual(hoistedIndicator3?.freshness, .resetPassed)
         store.deactivate()
     }
 
@@ -67,7 +74,8 @@ final class ProviderQuotaIndicatorLifecycleTests: XCTestCase {
         let failed = await waitUntil { store.indicatorState?.refreshFailed == true }
 
         XCTAssertTrue(failed)
-        XCTAssertEqual(store.indicatorState?.usedPercent, 42, "a failed refresh keeps the previous figure")
+        let hoistedIndicator4 = store.indicatorState
+        XCTAssertEqual(hoistedIndicator4?.usedPercent, 42, "a failed refresh keeps the previous figure")
         store.deactivate()
     }
 
@@ -85,14 +93,18 @@ final class ProviderQuotaIndicatorLifecycleTests: XCTestCase {
         let neutral = await waitUntil { store.indicatorState?.freshness == .unavailable }
 
         XCTAssertTrue(neutral)
-        XCTAssertNotNil(store.indicatorState, "the pill stays in place")
-        XCTAssertNil(store.indicatorState?.usedPercent, "the prior account's figure is not shown")
+        let hoistedIndicator5 = store.indicatorState
+        XCTAssertNotNil(hoistedIndicator5, "the pill stays in place")
+        let hoistedIndicator6 = store.indicatorState
+        XCTAssertNil(hoistedIndicator6?.usedPercent, "the prior account's figure is not shown")
 
         // A failed read without a previous snapshot (sign-in required) is also neutral.
         await source.emit(.failed(reason: "Sign in", previous: nil))
         await settle()
-        XCTAssertEqual(store.indicatorState?.freshness, .unavailable)
-        XCTAssertNil(store.indicatorState?.usedPercent)
+        let hoistedIndicator7 = store.indicatorState
+        XCTAssertEqual(hoistedIndicator7?.freshness, .unavailable)
+        let hoistedIndicator8 = store.indicatorState
+        XCTAssertNil(hoistedIndicator8?.usedPercent)
         store.deactivate()
     }
 
@@ -104,7 +116,8 @@ final class ProviderQuotaIndicatorLifecycleTests: XCTestCase {
         await source.emit(.loading)
         await source.emit(.idle)
         try? await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertNil(store.indicatorState, "with no value ever observed there is nothing to keep")
+        let hoistedIndicator9 = store.indicatorState
+        XCTAssertNil(hoistedIndicator9, "with no value ever observed there is nothing to keep")
         store.deactivate()
     }
 
@@ -118,14 +131,16 @@ final class ProviderQuotaIndicatorLifecycleTests: XCTestCase {
         XCTAssertTrue(shown)
 
         store.setPresentationEnabled(false)
-        XCTAssertNil(store.indicatorState, "display off is a hide reason")
+        let hoistedIndicator10 = store.indicatorState
+        XCTAssertNil(hoistedIndicator10, "display off is a hide reason")
 
         store.setPresentationEnabled(true)
         await source.emit(.loaded(fiveHourSnapshot(used: 43, observedAt: start, resetsAt: nil)))
         let reshown = await waitUntil { store.indicatorState?.usedPercent == 43 }
         XCTAssertTrue(reshown, "display back on shows the current value")
         store.setEnabled(false)
-        XCTAssertNil(store.indicatorState, "source off is a hide reason")
+        let hoistedIndicator11 = store.indicatorState
+        XCTAssertNil(hoistedIndicator11, "source off is a hide reason")
         store.deactivate()
     }
 
@@ -190,7 +205,8 @@ final class ProviderQuotaIndicatorLifecycleTests: XCTestCase {
         XCTAssertTrue(failedRead)
         let failedState = await waitUntil { store.indicatorState?.refreshFailed == true }
         XCTAssertTrue(failedState)
-        XCTAssertEqual(store.indicatorState?.usedPercent, 42, "a failed refresh keeps the figure")
+        let hoistedIndicator12 = store.indicatorState
+        XCTAssertEqual(hoistedIndicator12?.usedPercent, 42, "a failed refresh keeps the figure")
         await settleAutomaticRefresh(store)
 
         // First failure backs off 60s; the 30s gap alone would admit a read.
@@ -280,7 +296,8 @@ final class ProviderQuotaIndicatorLifecycleTests: XCTestCase {
         }
 
         XCTAssertTrue(refreshed, "the stale reading is replaced in place")
-        XCTAssertEqual(store.indicatorState?.freshness, .fresh, "a successful refresh clears stale")
+        let hoistedIndicator13 = store.indicatorState
+        XCTAssertEqual(hoistedIndicator13?.freshness, .fresh, "a successful refresh clears stale")
         XCTAssertFalse(publications.contains { $0 == nil }, "the pill never disappears during a refresh cycle")
         await settleAutomaticRefresh(store)
         store.deactivate()
@@ -314,14 +331,16 @@ final class ProviderQuotaIndicatorLifecycleTests: XCTestCase {
         await reader.setMode(.hold)
         clock.advance(by: 2 * 60)
         store.refresh()
-        XCTAssertEqual(store.indicatorState?.isUpdating, true, "manual refresh shows updating in place")
+        let hoistedIndicator14 = store.indicatorState
+        XCTAssertEqual(hoistedIndicator14?.isUpdating, true, "manual refresh shows updating in place")
         store.refresh()
         store.revalidateFreshness()
         let direct = Task { await service.refreshNow() }
         await settle()
         count = await reader.count
         XCTAssertEqual(count, 3, "one read at a time")
-        XCTAssertNotNil(store.indicatorState)
+        let hoistedIndicator15 = store.indicatorState
+        XCTAssertNotNil(hoistedIndicator15)
         await reader.release()
         await direct.value
         let released = await waitUntil { !store.isRefreshing }
@@ -345,11 +364,14 @@ final class ProviderQuotaIndicatorLifecycleTests: XCTestCase {
 
         clock.advance(by: 2 * 3600)
         try store.applyDisplayOverlay(sdkSnapshot(utilization: 0.61, observedAt: clock.now, profile: "profile"))
-        XCTAssertEqual(store.indicatorState?.usedPercent, 61, "a newer same-profile SDK reading updates the pill")
-        XCTAssertEqual(store.indicatorState?.freshness, .fresh)
+        let hoistedIndicator16 = store.indicatorState
+        XCTAssertEqual(hoistedIndicator16?.usedPercent, 61, "a newer same-profile SDK reading updates the pill")
+        let hoistedIndicator17 = store.indicatorState
+        XCTAssertEqual(hoistedIndicator17?.freshness, .fresh)
 
         store.revalidateFreshness()
-        XCTAssertFalse(store.isAutomaticRefreshPending, "a display kept current by telemetry requests no refresh")
+        let hoistedProp1 = store.isAutomaticRefreshPending
+        XCTAssertFalse(hoistedProp1, "a display kept current by telemetry requests no refresh")
         await settle()
         let count = await reader.count
         XCTAssertEqual(count, 1, "telemetry kept the display current, so no CLI read is spent")
@@ -359,14 +381,17 @@ final class ProviderQuotaIndicatorLifecycleTests: XCTestCase {
         XCTAssertFalse(ProviderUsageBalancePolicy.reading(latest, now: clock.now).known, "balancing still sees a stale, unknown reading")
 
         try store.applyDisplayOverlay(sdkSnapshot(utilization: 0.99, observedAt: clock.now.addingTimeInterval(60), profile: "/other/.claude"))
-        XCTAssertNotEqual(store.indicatorState?.usedPercent, 99, "another profile's run never reaches the pill")
-        XCTAssertNotNil(store.indicatorState)
+        let hoistedIndicator18 = store.indicatorState
+        XCTAssertNotEqual(hoistedIndicator18?.usedPercent, 99, "another profile's run never reaches the pill")
+        let hoistedIndicator19 = store.indicatorState
+        XCTAssertNotNil(hoistedIndicator19)
         store.deactivate()
         await service.shutdown()
     }
 
     // MARK: - Helpers
 
+    @MainActor
     private func sdkSnapshot(utilization: Double, observedAt: Date, profile: String) throws -> ProviderQuotaSnapshot {
         let delta = try XCTUnwrap(ClaudeProviderQuotaMapper.delta(
             from: .init(status: .allowed, rateLimitType: "five_hour", utilization: utilization),
@@ -379,6 +404,7 @@ final class ProviderQuotaIndicatorLifecycleTests: XCTestCase {
         )
     }
 
+    @MainActor
     private func fiveHourSnapshot(used: Double, observedAt: Date, resetsAt: Date?, profile: String = "profile") -> ProviderQuotaSnapshot {
         Self.snapshot(used: used, observedAt: observedAt, resetsAt: resetsAt, profile: profile)
     }
@@ -414,10 +440,12 @@ final class ProviderQuotaIndicatorLifecycleTests: XCTestCase {
         )
     }
 
+    @MainActor
     private func makeStore(source: ScriptedSource, clock: MutableClock) -> ProviderQuotaUIStore {
         ProviderQuotaUIStore(service: source, settingsProvider: { true }, now: { clock.now }, freshnessInterval: 0)
     }
 
+    @MainActor
     private func makeLiveStore(
         reader: Reader,
         clock: MutableClock,
@@ -434,17 +462,20 @@ final class ProviderQuotaIndicatorLifecycleTests: XCTestCase {
         return (store, service)
     }
 
+    @MainActor
     private func settle() async {
         try? await Task.sleep(nanoseconds: 100_000_000)
     }
 
     /// Waits until the store's automatic refresh request (admitted or rejected) has returned,
     /// so the next tick is a fresh admission attempt rather than coalesced into this one.
+    @MainActor
     private func settleAutomaticRefresh(_ store: ProviderQuotaUIStore, file: StaticString = #filePath, line: UInt = #line) async {
         let idle = await waitUntil { !store.isAutomaticRefreshPending }
         XCTAssertTrue(idle, "automatic refresh did not settle", file: file, line: line)
     }
 
+    @MainActor
     private func waitUntil(timeout: TimeInterval = 3, _ condition: @MainActor () async -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
@@ -467,6 +498,7 @@ final class ProviderQuotaIndicatorLifecycleTests: XCTestCase {
             return current
         }
 
+        @MainActor
         func advance(by interval: TimeInterval) {
             lock.lock()
             current = current.addingTimeInterval(interval)

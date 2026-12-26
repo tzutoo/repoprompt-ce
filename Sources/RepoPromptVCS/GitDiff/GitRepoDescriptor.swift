@@ -1,5 +1,5 @@
-import CryptoKit
 import Foundation
+import RepoPromptPlatform
 
 /// Describes a git repository root for multi-root workspace operations.
 /// Used to identify, namespace, and display repo roots consistently.
@@ -104,9 +104,7 @@ public struct GitRepoDescriptor: Codable, Sendable, Equatable, Hashable {
     /// - Returns: First 8 characters of SHA256 hash (hex)
     private static func hashPath(_ path: String) -> String {
         let canonicalized = path.lowercased()
-        let data = Data(canonicalized.utf8)
-        let hash = SHA256.hash(data: data)
-        let hex = hash.compactMap { String(format: "%02x", $0) }.joined()
+        let hex = PlatformCrypto.sha256Hex(Data(canonicalized.utf8))
         return String(hex.prefix(8))
     }
 
@@ -141,7 +139,7 @@ extension GitRepoDescriptor: Comparable {
     public static func < (lhs: GitRepoDescriptor, rhs: GitRepoDescriptor) -> Bool {
         // Sort by display name first, then by path for stability
         if lhs.displayName != rhs.displayName {
-            return lhs.displayName.localizedStandardCompare(rhs.displayName) == .orderedAscending
+            return PlatformString.naturalCompare(lhs.displayName, rhs.displayName) == .orderedAscending
         }
         return lhs.rootPath < rhs.rootPath
     }

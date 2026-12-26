@@ -6,6 +6,7 @@ import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 import RepoPromptClaudeProvider
 import RepoPromptDomainRuntime
+import RepoPromptPiRuntime
 import RepoPromptSettingsCore
 
 extension ClaudeControllerLaunchPolicy {

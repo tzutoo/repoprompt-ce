@@ -1,6 +1,9 @@
-import Combine
+#if canImport(Combine)
+    import Combine
+#endif
 import Foundation
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 
 package extension AgentTabSession {
     var persistentSessionBindingIdentity: AgentPersistentSessionBindingIdentity? {

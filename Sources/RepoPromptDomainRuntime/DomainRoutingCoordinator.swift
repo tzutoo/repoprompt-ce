@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptPlatform
 
 package struct DomainWindowDescriptor: Codable, Equatable {
     package let windowID: Int
@@ -62,7 +63,7 @@ package extension DomainBinding {
     }
 }
 
-package struct DomainConnectionBindingSnapshot: Codable, Equatable, Sendable {
+package struct DomainConnectionBindingSnapshot: Codable, Equatable {
     package let registration: DomainConnectionRegistration
     package let binding: DomainBinding
 }
@@ -147,7 +148,7 @@ package struct DomainRunLaunchReservationRequest {
     }
 }
 
-package struct DomainRunLaunchRedemption: Equatable, Sendable {
+package struct DomainRunLaunchRedemption: Equatable {
     package let binding: DomainConnectionBindingSnapshot
     package let launchID: UUID
     package let oracleGroupID: OracleGroupID?
@@ -175,7 +176,7 @@ package struct DomainRunLaunchRedemption: Equatable, Sendable {
     }
 }
 
-package enum DomainRunLaunchRedemptionResult: Equatable, Sendable {
+package enum DomainRunLaunchRedemptionResult: Equatable {
     case accepted(DomainRunLaunchRedemption)
     case unknown
     case expired
@@ -191,6 +192,7 @@ package enum DomainRunLaunchTokenError: Error, Equatable {
     case staleContextRevision(expected: UInt64, actual: UInt64)
     case runContextConflict
     case incompleteOracleIdentity
+    case randomGenerationFailed
 }
 
 package actor DomainRoutingCoordinator {
@@ -578,8 +580,7 @@ package actor DomainRoutingCoordinator {
         guard expectedBinding == nil || current.binding == expectedBinding else {
             return finish(operationID, disposition: .conflict, diagnostic: "connection_binding_mismatch")
         }
-        if current.binding.isRunScoped, current.binding != binding
-        {
+        if current.binding.isRunScoped, current.binding != binding {
             return finish(operationID, disposition: .rejected, diagnostic: "run_scoped_binding_is_immutable")
         }
         switch binding {
@@ -612,7 +613,7 @@ package actor DomainRoutingCoordinator {
         let oracleIdentityCount = [
             request.oracleGroupID != nil,
             request.oracleLaneID != nil,
-            request.oracleGroupClaimID != nil,
+            request.oracleGroupClaimID != nil
         ].count(where: { $0 })
         guard oracleIdentityCount == 0 || oracleIdentityCount == 3 else {
             throw DomainRunLaunchTokenError.incompleteOracleIdentity
@@ -634,12 +635,13 @@ package actor DomainRoutingCoordinator {
         {
             throw DomainRunLaunchTokenError.runContextConflict
         }
-        var generator = SystemRandomNumberGenerator()
-        var bytes = [UInt8](repeating: 0, count: 32)
-        for index in bytes.indices {
-            bytes[index] = UInt8.random(in: UInt8.min ... UInt8.max, using: &generator)
+        let randomData: Data
+        do {
+            randomData = try PlatformCrypto.randomBytes(count: 32)
+        } catch {
+            throw DomainRunLaunchTokenError.randomGenerationFailed
         }
-        let material = Data(bytes).base64EncodedString()
+        let material = randomData.base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")

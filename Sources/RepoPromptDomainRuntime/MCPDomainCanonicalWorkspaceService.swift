@@ -1,8 +1,8 @@
-import CryptoKit
 import Foundation
 import MCP
 import RepoPromptC
 import RepoPromptCodeMapCore
+import RepoPromptPlatform
 
 package extension DomainPhysicalToolRequest {
     func mcpArguments() throws -> [String: Value] {
@@ -292,7 +292,7 @@ package struct MCPDomainCanonicalWorkspaceService {
         return SearchFilter(
             extensions: extensions,
             paths: paths.map { path in
-                guard path.hasPrefix("/") else { return .relative(path) }
+                guard PlatformPath.isAbsoluteNativePath(path) else { return .relative(path) }
                 // Keep unresolved/unauthorized filters as nonmatches, not an empty filter list.
                 // The adapter owns canonicalization and the bound-workspace path fence.
                 let resolved = try? adapter.resolvePath(path, roots, false)
@@ -488,7 +488,7 @@ package struct MCPDomainCanonicalWorkspaceService {
         }
         let snapshot = CodeMapCoreSourceSnapshot(
             rawByteCount: data.count,
-            rawSHA256: CodeMapRawSourceDigest(bytes: Data(SHA256.hash(data: data))),
+            rawSHA256: CodeMapRawSourceDigest(bytes: PlatformCrypto.sha256(data)),
             decoderPolicy: .workspaceAutomaticV1,
             decodeResult: .decoded(
                 CodeMapDecodedSource(text: content, detectedEncodingRawValue: String.Encoding.utf8.rawValue)

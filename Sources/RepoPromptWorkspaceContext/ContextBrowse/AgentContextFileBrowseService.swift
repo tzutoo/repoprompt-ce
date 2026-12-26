@@ -1,5 +1,11 @@
 import Foundation
-import OSLog
+import RepoPromptPlatform
+
+#if canImport(OSLog)
+    #if canImport(OSLog)
+        import OSLog
+    #endif
+#endif
 import RepoPromptWorkspaceCore
 
 package func agentContextFileBrowseTreeRootTitle(_ root: AgentContextFileBrowseRoot) -> String {
@@ -313,7 +319,7 @@ package actor AgentContextFileBrowseService {
     private static let minimumIndexCandidateLimit = 64
     private static let maxCachedSearchIndexes = 8
     private static let maxCachedFolderDescendantEntriesPerRoot = 128
-    private static let logger = Logger(subsystem: "com.repoprompt.agents", category: "ContextFileBrowse")
+    private static let logger = PlatformLogger(subsystem: "com.repoprompt.agents", category: "ContextFileBrowse")
 
     private let store: WorkspaceFileContextStore
     private let indexedSearch: IndexedSearch?

@@ -1,6 +1,9 @@
-import CoreServices
+#if canImport(CoreServices)
+    import CoreServices
+#endif
 import Foundation
 import RepoPromptFoundation
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
 
 /// A position in the persistent macOS FSEvents journal.
@@ -149,7 +152,7 @@ package extension FileSystemService {
         else {
             throw FileSystemSeedReplayError.recoveryRequired
         }
-        guard fseventStreamRef == nil else {
+        guard !watcherIsActive else {
             throw FileSystemSeedReplayError.watcherAlreadyActive
         }
         guard seedInitializationState == nil else {
@@ -171,24 +174,26 @@ package extension FileSystemService {
 
         do {
             try startFSEventStream()
-            if let stream = fseventStreamRef {
-                let streamGeneration = fseventStreamGeneration
-                let deliveryGeneration = fseventDeliveryBarrier.currentGeneration
-                let flushTarget = FSEventStreamFlushAsync(stream)
-                let delivered = await fseventDeliveryBarrier.waitUntilDelivered(
-                    flushTarget,
-                    generation: deliveryGeneration
-                )
-                guard fseventStreamGeneration == streamGeneration else {
-                    seedInitializationState = nil
-                    throw FileSystemSeedReplayError.watcherNotActive
+            #if canImport(CoreServices)
+                if let stream = fseventStreamRef {
+                    let streamGeneration = fseventStreamGeneration
+                    let deliveryGeneration = fseventDeliveryBarrier.currentGeneration
+                    let flushTarget = FSEventStreamFlushAsync(stream)
+                    let delivered = await fseventDeliveryBarrier.waitUntilDelivered(
+                        flushTarget,
+                        generation: deliveryGeneration
+                    )
+                    guard fseventStreamGeneration == streamGeneration else {
+                        seedInitializationState = nil
+                        throw FileSystemSeedReplayError.watcherNotActive
+                    }
+                    guard delivered else {
+                        stopFSEventStream(expectedGeneration: streamGeneration)
+                        seedInitializationState = nil
+                        throw FileSystemSeedReplayError.watcherActivationTimedOut
+                    }
                 }
-                guard delivered else {
-                    stopFSEventStream(expectedGeneration: streamGeneration)
-                    seedInitializationState = nil
-                    throw FileSystemSeedReplayError.watcherActivationTimedOut
-                }
-            }
+            #endif
             seedInitializationState?.deliveryGeneration = fseventDeliveryBarrier.currentGeneration
             try requireCurrentSeedInitialization(initializationID)
             let initialAcceptedWatermark = captureAcceptedWatcherWatermark()
@@ -205,7 +210,7 @@ package extension FileSystemService {
             seedInitializationState = nil
             throw FileSystemSeedReplayError.watcherNotActive
         } catch {
-            if fseventStreamRef != nil {
+            if watcherIsActive {
                 stopFSEventStream()
             } else {
                 watcherIngressMailbox.stopAcceptingAndDiscardPending()
@@ -351,7 +356,7 @@ package extension FileSystemService {
               state.initializationID == initializationID,
               state.watcherIngressGeneration == watcherIngressGeneration,
               state.phase == .readyForPublication,
-              fseventStreamRef != nil,
+              watcherIsActive,
               let deliveryGeneration = state.deliveryGeneration,
               fseventDeliveryBarrier.currentGeneration == deliveryGeneration,
               !fseventRecoveryRequired,
@@ -382,7 +387,7 @@ package extension FileSystemService {
               state.watcherIngressGeneration == proof.watcherIngressGeneration,
               state.phase == .activatedForPublication(proof),
               watcherIngressGeneration == proof.watcherIngressGeneration,
-              fseventStreamRef != nil,
+              watcherIsActive,
               let deliveryGeneration = state.deliveryGeneration,
               proof.deliveryGeneration == deliveryGeneration,
               fseventDeliveryBarrier.currentGeneration == deliveryGeneration,
@@ -676,7 +681,7 @@ package extension FileSystemService {
         else {
             throw FileSystemSeedReplayError.recoveryRequired
         }
-        guard fseventStreamRef != nil else {
+        guard watcherIsActive else {
             throw FileSystemSeedReplayError.watcherNotActive
         }
         if let cut, state.phase != .replaying(cut) {

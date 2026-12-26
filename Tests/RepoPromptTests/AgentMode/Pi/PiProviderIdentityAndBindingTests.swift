@@ -3,6 +3,7 @@ import RepoPromptAgentProviderContracts
 import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 @testable import RepoPromptApp
+import RepoPromptPiRuntime
 import RepoPromptSettingsCore
 import RepoPromptShared
 import XCTest

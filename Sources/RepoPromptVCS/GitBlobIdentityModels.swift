@@ -1,6 +1,10 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptPlatform
 
 package enum GitBlobIdentityError: LocalizedError, Equatable {
     case invalidRelativePath
@@ -80,8 +84,8 @@ public struct GitBlobOID: Codable, Hashable, Sendable {
         var canonical = Data("blob \(bytes.count)\0".utf8)
         canonical.append(bytes)
         let digest = switch objectFormat {
-        case .sha1: Data(Insecure.SHA1.hash(data: canonical))
-        case .sha256: Data(SHA256.hash(data: canonical))
+        case .sha1: PlatformCrypto.sha1(canonical)
+        case .sha256: PlatformCrypto.sha256(canonical)
         }
         return try! GitBlobOID(
             objectFormat: objectFormat,

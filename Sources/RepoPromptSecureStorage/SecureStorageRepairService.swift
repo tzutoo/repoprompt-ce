@@ -53,11 +53,15 @@ package actor SecureStorageRepairService {
     }
 
     package static func makeForCurrentRuntime() -> SecureStorageRepairService? {
-        makeForRuntime(
-            decision: SecureKeyValueStorageFactory.currentDecision(),
-            legacyStore: KeychainService.legacyRepairSource(),
-            targetStore: SecureKeyValueStorageFactory.defaultBackend()
-        )
+        #if canImport(Security) && os(macOS)
+            return makeForRuntime(
+                decision: SecureKeyValueStorageFactory.currentDecision(),
+                legacyStore: KeychainService.legacyRepairSource(),
+                targetStore: SecureKeyValueStorageFactory.defaultBackend()
+            )
+        #else
+            return nil
+        #endif
     }
 
     static func makeForRuntime(

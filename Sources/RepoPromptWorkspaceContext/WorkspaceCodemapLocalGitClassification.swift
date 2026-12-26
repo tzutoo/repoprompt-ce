@@ -1,6 +1,11 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptFileSystem
+import RepoPromptPlatform
 
 enum WorkspaceCodemapLocalGitClassification: Equatable {
     case definitelyNonGit(WorkspaceCodemapNonGitFilesystemProof)
@@ -260,10 +265,15 @@ package struct WorkspaceCodemapLocalGitClassificationProbe {
     }
 
     private static func resolvedPath(_ path: String) -> String? {
-        guard let resolved = realpath(path, nil) else { return nil }
-        defer { free(resolved) }
-        let value = String(cString: resolved)
-        return value.utf8.count <= Int(PATH_MAX) ? value : nil
+        #if os(Windows)
+            let value = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+            return value.utf8.count <= Int(PATH_MAX) ? value : nil
+        #else
+            guard let resolved = realpath(path, nil) else { return nil }
+            defer { free(resolved) }
+            let value = String(cString: resolved)
+            return value.utf8.count <= Int(PATH_MAX) ? value : nil
+        #endif
     }
 
     private static func lexicalPathWitnesses(
@@ -309,12 +319,19 @@ package struct WorkspaceCodemapLocalGitClassificationProbe {
             symlinkTarget = nil
         }
 
+        #if canImport(Darwin)
+            let changeSec = Int64(info.st_ctimespec.tv_sec)
+            let changeNsec = Int64(info.st_ctimespec.tv_nsec)
+        #else
+            let changeSec = Int64(info.st_ctim.tv_sec)
+            let changeNsec = Int64(info.st_ctim.tv_nsec)
+        #endif
         return .init(
             device: safeDeviceID(info.st_dev),
             inode: UInt64(info.st_ino),
             mode: UInt32(info.st_mode),
-            changeTimeSeconds: Int64(info.st_ctimespec.tv_sec),
-            changeTimeNanoseconds: Int64(info.st_ctimespec.tv_nsec),
+            changeTimeSeconds: changeSec,
+            changeTimeNanoseconds: changeNsec,
             symlinkTarget: symlinkTarget
         )
     }
@@ -345,7 +362,7 @@ package struct WorkspaceCodemapLocalGitClassificationProbe {
         // preflight decides rather than admitting an unreadable repository as filesystem.
         guard (headIdentity.mode & UInt32(S_IFMT)) == UInt32(S_IFREG) else { return true }
         let path = (directoryPath as NSString).appendingPathComponent("HEAD")
-        let fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        let fd = PlatformPOSIX.open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         guard fd >= 0 else { return true }
         defer { close(fd) }
         var bytes = [UInt8](repeating: 0, count: 256)

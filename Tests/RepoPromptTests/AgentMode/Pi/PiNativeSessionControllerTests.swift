@@ -2,6 +2,7 @@ import Foundation
 import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
 @testable import RepoPromptApp
+import RepoPromptPiRuntime
 import XCTest
 
 final class PiNativeSessionControllerTests: XCTestCase {

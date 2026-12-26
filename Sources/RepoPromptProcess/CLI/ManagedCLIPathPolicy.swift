@@ -1,6 +1,15 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptShared
+
+#if os(Windows)
+    /// S_IFLNK value used only for equality against `fileType(atPath:)` results.
+    private let rpceWindowsSymlinkType: mode_t = 0xA000
+#endif
 
 /// Shared ownership classifier for CE-managed CLI links and wrapper scripts.
 /// Missing and dangling symlinks are inspected with lstat/readlink rather than
@@ -33,9 +42,15 @@ package enum ManagedCLIPathPolicy {
         fileManager: FileManager = .default
     ) -> SymlinkClassification {
         guard let type = fileType(atPath: path) else { return .missing }
-        guard type == mode_t(S_IFLNK),
-              let rawDestination = try? fileManager.destinationOfSymbolicLink(atPath: path)
-        else { return .unmanaged }
+        #if os(Windows)
+            guard type == rpceWindowsSymlinkType,
+                  let rawDestination = try? fileManager.destinationOfSymbolicLink(atPath: path)
+            else { return .unmanaged }
+        #else
+            guard type == mode_t(S_IFLNK),
+                  let rawDestination = try? fileManager.destinationOfSymbolicLink(atPath: path)
+            else { return .unmanaged }
+        #endif
 
         let destination = resolvedDestination(rawDestination, linkPath: path)
         let desired = standardized(desiredDestination)
@@ -116,9 +131,23 @@ package enum ManagedCLIPathPolicy {
     }
 
     private static func fileType(atPath path: String) -> mode_t? {
-        var info = stat()
-        guard lstat(path, &info) == 0 else { return nil }
-        return info.st_mode & mode_t(S_IFMT)
+        #if os(Windows)
+            if (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != nil {
+                return rpceWindowsSymlinkType
+            }
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+                  let type = attributes[.type] as? FileAttributeType
+            else { return nil }
+            switch type {
+            case .typeDirectory: return 0x4000
+            case .typeRegular: return 0x8000
+            default: return 0
+            }
+        #else
+            var info = stat()
+            guard lstat(path, &info) == 0 else { return nil }
+            return info.st_mode & mode_t(S_IFMT)
+        #endif
     }
 
     private static func resolvedDestination(_ destination: String, linkPath: String) -> String {

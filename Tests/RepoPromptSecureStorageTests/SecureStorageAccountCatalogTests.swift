@@ -37,12 +37,13 @@ final class SecureStorageAccountCatalogTests: XCTestCase {
                 "rp.agent.permissions.antigravity.v1",
                 "rp.agent.permissions.devin.v1",
                 "rp.agent.permissions.pi.v1",
+                "rp.agent.permissions.muse-code.v1",
                 "com.repoprompt.ce.remote.iroh-identity.v1",
                 "com.repoprompt.ce.remote.device",
                 "com.repoprompt.ce.remote.notifications"
             ]
         )
-        XCTAssertEqual(Set(SecureStorageAccountCatalog.allAccounts.map(\.identifier)).count, 32)
+        XCTAssertEqual(Set(SecureStorageAccountCatalog.allAccounts.map(\.identifier)).count, 33)
     }
 
     func testDecisionsAccountIsIsolatedAndIncludedInRepairInventory() {
@@ -92,6 +93,7 @@ final class SecureStorageAccountCatalogTests: XCTestCase {
         let root = try RepoRoot.url()
         let sourceRoot = root.appendingPathComponent("Sources/RepoPromptSecureStorage", isDirectory: true)
         let allowedFiles: Set = [
+            "Sources/RepoPromptSecureStorage/CrossPlatformSecureStorageBackends.swift",
             "Sources/RepoPromptSecureStorage/EphemeralSecureKeyValueStore.swift",
             "Sources/RepoPromptSecureStorage/KeychainService.swift",
             "Sources/RepoPromptSecureStorage/SecureKeyService.swift",

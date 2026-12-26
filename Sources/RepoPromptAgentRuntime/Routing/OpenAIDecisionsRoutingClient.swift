@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 
 package protocol OpenAIDecisionsHTTPTransport: Sendable {
     func send(_ request: URLRequest, maximumBodyBytes: Int) async throws -> (Data, HTTPURLResponse)

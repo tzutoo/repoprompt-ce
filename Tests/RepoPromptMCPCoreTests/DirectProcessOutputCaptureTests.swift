@@ -4,7 +4,7 @@ import XCTest
 
 #if canImport(Darwin)
     import Darwin
-#else
+#elseif canImport(Glibc)
     import Glibc
 #endif
 
@@ -145,111 +145,120 @@ final class DirectProcessOutputCaptureTests: XCTestCase {
         XCTAssertTrue(probe.groupWasAliveAtRootExit)
     }
 
-    func testRootExitSettlesWithExternalWriterOnCancellationOrDrainDeadline() async {
-        for (separate, holdStderr, cancel) in [(false, false, true), (true, false, true), (true, true, true), (false, false, false)] {
-            let exited = expectation(description: "sole observer reaped the direct child")
-            let finished = expectation(description: "invocation settled with external writer retained")
-            let gate = DirectProcessTestGate()
-            let probe = DirectProcessTestProbe()
-            let writer = DirectProcessTestRetainedWriter()
-            defer {
-                gate.release()
-                writer.close()
-                probe.forceStopIfNeeded()
-            }
-            let task = Task.detached {
+    #if !os(Windows)
+        func testRootExitSettlesWithExternalWriterOnCancellationOrDrainDeadline() async {
+            for (separate, holdStderr, cancel) in [(false, false, true), (true, false, true), (true, true, true), (false, false, false)] {
+                let exited = expectation(description: "sole observer reaped the direct child")
+                let finished = expectation(description: "invocation settled with external writer retained")
+                let gate = DirectProcessTestGate()
+                let probe = DirectProcessTestProbe()
+                let writer = DirectProcessTestRetainedWriter()
                 defer {
-                    probe.complete()
-                    finished.fulfill()
+                    gate.release()
+                    writer.close()
+                    probe.forceStopIfNeeded()
                 }
-                return await DirectProcess.lifecycleHooksTaskLocal.withValue(.init(
-                    afterSpawnBeforeRegistration: { probe.recordPID($0) },
-                    onSpawnedOutputWriters: { stdout, stderr in
-                        writer.retain(holdStderr ? stderr : stdout)
-                    },
-                    afterRootExit: {
-                        exited.fulfill()
-                        await gate.wait()
+                let task = Task.detached {
+                    defer {
+                        probe.complete()
+                        finished.fulfill()
                     }
-                )) {
-                    await Self.captureResult {
-                        let arguments = ["-c", "printf 'output\\n'; printf 'diagnostic\\n' >&2"]
-                        if separate {
-                            return try await DirectProcess.runCapturingOutput(
-                                "/bin/sh", arguments: arguments, isProvider: false
-                            ).standardOutput
+                    return await DirectProcess.lifecycleHooksTaskLocal.withValue(.init(
+                        afterSpawnBeforeRegistration: { probe.recordPID($0) },
+                        onSpawnedOutputWriters: { stdout, stderr in
+                            writer.retain(holdStderr ? stderr : stdout)
+                        },
+                        afterRootExit: {
+                            exited.fulfill()
+                            await gate.wait()
                         }
-                        return try await DirectProcess.run("/bin/sh", arguments: arguments, isProvider: false)
+                    )) {
+                        await Self.captureResult {
+                            let arguments = ["-c", "printf 'output\\n'; printf 'diagnostic\\n' >&2"]
+                            if separate {
+                                return try await DirectProcess.runCapturingOutput(
+                                    "/bin/sh", arguments: arguments, isProvider: false
+                                ).standardOutput
+                            }
+                            return try await DirectProcess.run("/bin/sh", arguments: arguments, isProvider: false)
+                        }
                     }
                 }
-            }
-            await fulfillment(of: [exited], timeout: 5)
-            // This copy belongs to XCTest, outside the child's process group.
-            // Root/family termination cannot make the observed stream reach EOF.
-            XCTAssertTrue(writer.isOpen, "Fixture must retain an actual pipe writer: errno \(writer.copyError)")
-            if cancel { task.cancel() }
-            gate.release()
-            guard await settle(finished, task: task, probe: probe, releaseFixture: {
+                await fulfillment(of: [exited], timeout: 5)
+                // This copy belongs to XCTest, outside the child's process group.
+                // Root/family termination cannot make the observed stream reach EOF.
+                XCTAssertTrue(writer.isOpen, "Fixture must retain an actual pipe writer: errno \(writer.copyError)")
+                if cancel { task.cancel() }
                 gate.release()
-                writer.close()
-            }) else { return }
-            let result = await task.value
-            if cancel {
-                assertCancelled(result)
-            } else if case let .failure(error) = result {
-                let message = String(describing: error)
-                XCTAssertTrue(message.contains("Process pipes did not finish"), message)
-                XCTAssertTrue(message.contains("output"), message)
-                XCTAssertTrue(message.contains("diagnostic"), message)
-            } else {
-                XCTFail("An unterminated output stream must fail instead of publishing incomplete successful output")
+                guard await settle(finished, task: task, probe: probe, releaseFixture: {
+                    gate.release()
+                    writer.close()
+                }) else { return }
+                let result = await task.value
+                if cancel {
+                    assertCancelled(result)
+                } else if case let .failure(error) = result {
+                    let message = String(describing: error)
+                    XCTAssertTrue(message.contains("Process pipes did not finish"), message)
+                    XCTAssertTrue(message.contains("output"), message)
+                    XCTAssertTrue(message.contains("diagnostic"), message)
+                } else {
+                    XCTFail("An unterminated output stream must fail instead of publishing incomplete successful output")
+                }
+                XCTAssertTrue(writer.isOpen, "The invocation must settle before the external writer closes")
             }
-            XCTAssertTrue(writer.isOpen, "The invocation must settle before the external writer closes")
         }
-    }
+    #endif
 
-    func testStoppedOutputDrainClosesWhileAnotherWriterRemainsOpen() async throws {
-        let pipe = Pipe()
-        defer { try? pipe.fileHandleForWriting.close() }
-        let submitted = expectation(description: "read submitted")
-        let consumed = expectation(description: "prefix consumed")
-        let closed = expectation(description: "owned reader relinquished")
-        let group = DispatchGroup()
-        let probe = DirectProcessTestProbe()
-        let operation = DirectProcessPipeIO(
-            reading: pipe.fileHandleForReading,
-            completion: group,
-            afterRead: { data in
-                if probe.appendUntilReady(data) { consumed.fulfill() }
-            },
-            onSubmitted: { submitted.fulfill() },
-            onClosed: { closed.fulfill() }
-        )
-        defer { operation.stop() }
-        try pipe.fileHandleForWriting.write(contentsOf: Data("READY\n".utf8))
-        await fulfillment(of: [submitted, consumed], timeout: 5)
-        operation.stop()
-        await fulfillment(of: [closed], timeout: 5)
-        XCTAssertEqual(group.wait(timeout: .now() + 1), .success)
-        XCTAssertEqual(operation.snapshot?.data, Data("READY\n".utf8))
-        XCTAssertNotEqual(fcntl(pipe.fileHandleForWriting.fileDescriptor, F_GETFD), -1)
-    }
+    #if !os(Windows)
+        func testStoppedOutputDrainClosesWhileAnotherWriterRemainsOpen() async throws {
+            let pipe = Pipe()
+            defer { try? pipe.fileHandleForWriting.close() }
+            let submitted = expectation(description: "read submitted")
+            let consumed = expectation(description: "prefix consumed")
+            let closed = expectation(description: "owned reader relinquished")
+            let group = DispatchGroup()
+            let probe = DirectProcessTestProbe()
+            let operation = DirectProcessPipeIO(
+                reading: pipe.fileHandleForReading,
+                descriptor: nil,
+                completion: group,
+                afterRead: { data in
+                    if probe.appendUntilReady(data) { consumed.fulfill() }
+                },
+                onSubmitted: { submitted.fulfill() },
+                onClosed: { closed.fulfill() }
+            )
+            defer { operation.stop() }
+            try pipe.fileHandleForWriting.write(contentsOf: Data("READY\n".utf8))
+            await fulfillment(of: [submitted, consumed], timeout: 5)
+            operation.stop()
+            await fulfillment(of: [closed], timeout: 5)
+            XCTAssertEqual(group.wait(timeout: .now() + 1), .success)
+            XCTAssertEqual(operation.snapshot?.data, Data("READY\n".utf8))
+            XCTAssertNotEqual(fcntl(pipe.fileHandleForWriting.fileDescriptor, F_GETFD), -1)
+        }
 
-    func testStoppedInputWriteClosesWhileAnotherReaderRemainsOpen() async {
-        let pipe = Pipe()
-        defer { try? pipe.fileHandleForReading.close() }
-        let closed = expectation(description: "owned writer relinquished")
-        let group = DispatchGroup()
-        let operation = DirectProcessPipeIO(
-            writingTo: pipe.fileHandleForWriting, completion: group, onClosed: { closed.fulfill() }
-        )
-        defer { operation.stop() }
-        operation.write(Data(repeating: 65, count: 16 * 1024 * 1024))
-        operation.stop()
-        await fulfillment(of: [closed], timeout: 5)
-        XCTAssertEqual(group.wait(timeout: .now() + 1), .success)
-        XCTAssertNotEqual(fcntl(pipe.fileHandleForReading.fileDescriptor, F_GETFD), -1)
-    }
+    #endif
+
+    #if !os(Windows)
+        func testStoppedInputWriteClosesWhileAnotherReaderRemainsOpen() async {
+            let pipe = Pipe()
+            defer { try? pipe.fileHandleForReading.close() }
+            let closed = expectation(description: "owned writer relinquished")
+            let group = DispatchGroup()
+            let operation = DirectProcessPipeIO(
+                writingTo: pipe.fileHandleForWriting, descriptor: nil, completion: group, onClosed: { closed.fulfill() }
+            )
+            defer { operation.stop() }
+            operation.write(Data(repeating: 65, count: 16 * 1024 * 1024))
+            operation.stop()
+            await fulfillment(of: [closed], timeout: 5)
+            XCTAssertEqual(group.wait(timeout: .now() + 1), .success)
+            XCTAssertNotEqual(fcntl(pipe.fileHandleForReading.fileDescriptor, F_GETFD), -1)
+        }
+
+    #endif
 
     func testLaunchFailureDoesNotRegisterAChildOrSubmitInput() async {
         let probe = DirectProcessTestProbe()
@@ -404,41 +413,43 @@ final class DirectProcessOutputCaptureTests: XCTestCase {
     }
 }
 
-private final class DirectProcessTestRetainedWriter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var handle: FileHandle?
-    private var failure: Int32 = 0
+#if !os(Windows)
+    private final class DirectProcessTestRetainedWriter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var handle: FileHandle?
+        private var failure: Int32 = 0
 
-    var copyError: Int32 {
-        lock.withLock { failure }
-    }
-
-    var isOpen: Bool {
-        lock.withLock {
-            guard let handle else { return false }
-            return fcntl(handle.fileDescriptor, F_GETFD) != -1
+        var copyError: Int32 {
+            lock.withLock { failure }
         }
-    }
 
-    func retain(_ descriptor: Int32) {
-        lock.withLock {
-            precondition(handle == nil)
-            let copied = fcntl(descriptor, F_DUPFD_CLOEXEC, 0)
-            if copied == -1 {
-                failure = errno
-            } else {
-                handle = FileHandle(fileDescriptor: copied, closeOnDealloc: true)
+        var isOpen: Bool {
+            lock.withLock {
+                guard let handle else { return false }
+                return fcntl(handle.fileDescriptor, F_GETFD) != -1
+            }
+        }
+
+        func retain(_ descriptor: Int32) {
+            lock.withLock {
+                precondition(handle == nil)
+                let copied = fcntl(descriptor, F_DUPFD_CLOEXEC, 0)
+                if copied == -1 {
+                    failure = errno
+                } else {
+                    handle = FileHandle(fileDescriptor: copied, closeOnDealloc: true)
+                }
+            }
+        }
+
+        func close() {
+            lock.withLock {
+                try? handle?.close()
+                handle = nil
             }
         }
     }
-
-    func close() {
-        lock.withLock {
-            try? handle?.close()
-            handle = nil
-        }
-    }
-}
+#endif
 
 private final class DirectProcessTestGate: @unchecked Sendable {
     private let lock = NSLock()
@@ -517,7 +528,9 @@ private final class DirectProcessTestProbe: @unchecked Sendable {
 
     func recordGroupAtRootExit() {
         lock.withLock {
-            if let processID { groupAlive = killpg(processID, 0) == 0 }
+            #if !os(Windows)
+                if let processID { groupAlive = killpg(processID, 0) == 0 }
+            #endif
         }
     }
 
@@ -525,7 +538,9 @@ private final class DirectProcessTestProbe: @unchecked Sendable {
         lock.withLock {
             // Used only by a failed fixture watchdog while its owned invocation
             // is outstanding. Successful tests never send a second cleanup signal.
-            if !completed, let processID { _ = killpg(processID, SIGKILL) }
+            #if !os(Windows)
+                if !completed, let processID { _ = killpg(processID, SIGKILL) }
+            #endif
         }
     }
 }

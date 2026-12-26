@@ -458,6 +458,7 @@ def build_candidate_manifest(
         "schemaVersion": artifact.MANIFEST_SCHEMA_VERSION,
         "version": version,
         "tag": tag,
+        "platformSupport": copy.deepcopy(baseline["platformSupport"]),
         "releaseURL": f"{artifact.OFFICIAL_REPOSITORY_URL}/releases/tag/{tag}",
         "checksums": {
             "asset": CHECKSUM_ASSET,

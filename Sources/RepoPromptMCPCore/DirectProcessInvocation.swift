@@ -3,6 +3,23 @@ import MCP
 import RepoPromptProcess
 import RepoPromptVCS
 
+// DispatchIO's fileDescriptor is Int32 on POSIX but Int (dispatch_fd_t)
+// in the Windows.Dispatch overlay. FileHandle has no fd accessor on
+// Windows, so callers pass the launcher-exposed CRT descriptor there.
+#if os(Windows)
+    private typealias DispatchFileDescriptor = Int
+#else
+    private typealias DispatchFileDescriptor = Int32
+#endif
+
+private func dispatchFileDescriptor(_ handle: FileHandle, descriptor: Int32?) -> DispatchFileDescriptor {
+    #if os(Windows)
+        Int(descriptor ?? -1)
+    #else
+        handle.fileDescriptor
+    #endif
+}
+
 /// Owns launch admission, the sole child observer, and every pipe until cleanup.
 /// Cancellation may arrive before the spawned child is registered with this owner.
 final class DirectProcessInvocation: @unchecked Sendable {
@@ -24,17 +41,22 @@ final class DirectProcessInvocation: @unchecked Sendable {
             self.process = process
             observer = .observe(pid: process.pid)
             stdout = DirectProcessPipeIO(
-                reading: process.stdout, completion: pipesClosed, afterRead: afterReadingOutput
+                reading: process.stdout, descriptor: process.stdoutDescriptor,
+                completion: pipesClosed, afterRead: afterReadingOutput
             )
             if separatesStandardError {
-                stderr = DirectProcessPipeIO(reading: process.stderr, completion: pipesClosed)
+                stderr = DirectProcessPipeIO(
+                    reading: process.stderr, descriptor: process.stderrDescriptor, completion: pipesClosed
+                )
             } else {
                 stderr = nil
                 // Combined mode routes both child writers to stdout at spawn time.
                 try? process.stderr.close()
             }
             if let input = process.stdin {
-                stdin = DirectProcessPipeIO(writingTo: input, completion: pipesClosed)
+                stdin = DirectProcessPipeIO(
+                    writingTo: input, descriptor: process.stdinDescriptor, completion: pipesClosed
+                )
             } else {
                 stdin = nil
             }
@@ -294,6 +316,7 @@ final class DirectProcessPipeIO: @unchecked Sendable {
 
     init(
         reading handle: FileHandle,
+        descriptor: Int32?,
         completion: DispatchGroup,
         afterRead: (@Sendable (Data) -> Void)? = nil,
         onSubmitted: (@Sendable () -> Void)? = nil,
@@ -301,7 +324,7 @@ final class DirectProcessPipeIO: @unchecked Sendable {
     ) {
         capture = DirectProcessOutputCapture()
         completion.enter()
-        channel = DispatchIO(type: .stream, fileDescriptor: handle.fileDescriptor, queue: queue) { _ in
+        channel = DispatchIO(type: .stream, fileDescriptor: dispatchFileDescriptor(handle, descriptor: descriptor), queue: queue) { _ in
             try? handle.close()
             onClosed?()
             completion.leave()
@@ -322,12 +345,13 @@ final class DirectProcessPipeIO: @unchecked Sendable {
 
     init(
         writingTo handle: FileHandle,
+        descriptor: Int32?,
         completion: DispatchGroup,
         onClosed: (@Sendable () -> Void)? = nil
     ) {
         capture = nil
         completion.enter()
-        channel = DispatchIO(type: .stream, fileDescriptor: handle.fileDescriptor, queue: queue) { _ in
+        channel = DispatchIO(type: .stream, fileDescriptor: dispatchFileDescriptor(handle, descriptor: descriptor), queue: queue) { _ in
             try? handle.close()
             onClosed?()
             completion.leave()

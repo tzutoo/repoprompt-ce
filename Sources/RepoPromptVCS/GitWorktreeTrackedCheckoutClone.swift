@@ -1,5 +1,10 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptC
 import RepoPromptDomainRuntime
 
 /// Carries the immutable path-fence guard into detached materialization work. The guard is a
@@ -167,9 +172,12 @@ package enum GitWorktreeTrackedCheckoutClone {
     }
 
     package static func directoryIdentity(_ url: URL) -> DirectoryIdentity? {
-        var status = stat()
-        guard lstat(url.path, &status) == 0, status.st_mode & S_IFMT == S_IFDIR else { return nil }
-        return DirectoryIdentity(device: status.st_dev, inode: status.st_ino)
+        var status = rpce_stat_t()
+        guard rpce_lstat_path(url.path, &status) == 0, status.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR) else { return nil }
+        return DirectoryIdentity(
+            device: dev_t(truncatingIfNeeded: status.st_dev),
+            inode: ino_t(truncatingIfNeeded: status.st_ino)
+        )
     }
 
     /// Environment-based config overrides keep read-only Git commands classified as reads
@@ -189,38 +197,53 @@ package enum GitWorktreeTrackedCheckoutClone {
         sourceRoot: URL,
         destination: URL
     ) -> Result<VolumeProbe, GitWorktreeTrackedCloneIneligibility> {
-        var sourceStatus = statfs()
-        guard statfs(sourceRoot.path, &sourceStatus) == 0,
-              let anchor = nearestExistingAncestor(of: destination)
-        else { return .failure(.volumeUnavailable) }
-        var destinationStatus = statfs()
-        guard statfs(anchor.path, &destinationStatus) == 0 else { return .failure(.volumeUnavailable) }
-        guard fileSystemTypeName(sourceStatus) == "apfs",
-              fileSystemTypeName(destinationStatus) == "apfs"
-        else { return .failure(.volumeNotAPFS) }
-        guard sourceStatus.f_fsid.val.0 == destinationStatus.f_fsid.val.0,
-              sourceStatus.f_fsid.val.1 == destinationStatus.f_fsid.val.1
-        else { return .failure(.differentVolume) }
-        let values = try? sourceRoot.resourceValues(forKeys: [
-            .volumeSupportsFileCloningKey,
-            .volumeSupportsCaseSensitiveNamesKey
-        ])
-        guard values?.volumeSupportsFileCloning == true else { return .failure(.volumeCloningUnsupported) }
-        return .success(VolumeProbe(caseSensitive: values?.volumeSupportsCaseSensitiveNames == true))
+        #if canImport(Darwin)
+            return probeVolumesDarwin(sourceRoot: sourceRoot, destination: destination)
+        #else
+            // APFS clonefile probing is macOS-only; tracked checkout falls
+            // back to ordinary file copies elsewhere.
+            return .failure(.volumeCloningUnsupported)
+        #endif
     }
 
-    private static func fileSystemTypeName(_ status: statfs) -> String {
-        var name = status.f_fstypename
-        return withUnsafeBytes(of: &name) { buffer in
-            String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
+    #if canImport(Darwin)
+        private static func probeVolumesDarwin(
+            sourceRoot: URL,
+            destination: URL
+        ) -> Result<VolumeProbe, GitWorktreeTrackedCloneIneligibility> {
+            var sourceStatus = statfs()
+            guard statfs(sourceRoot.path, &sourceStatus) == 0,
+                  let anchor = nearestExistingAncestor(of: destination)
+            else { return .failure(.volumeUnavailable) }
+            var destinationStatus = statfs()
+            guard statfs(anchor.path, &destinationStatus) == 0 else { return .failure(.volumeUnavailable) }
+            guard fileSystemTypeName(sourceStatus) == "apfs",
+                  fileSystemTypeName(destinationStatus) == "apfs"
+            else { return .failure(.volumeNotAPFS) }
+            guard sourceStatus.f_fsid.val.0 == destinationStatus.f_fsid.val.0,
+                  sourceStatus.f_fsid.val.1 == destinationStatus.f_fsid.val.1
+            else { return .failure(.differentVolume) }
+            let values = try? sourceRoot.resourceValues(forKeys: [
+                .volumeSupportsFileCloningKey,
+                .volumeSupportsCaseSensitiveNamesKey
+            ])
+            guard values?.volumeSupportsFileCloning == true else { return .failure(.volumeCloningUnsupported) }
+            return .success(VolumeProbe(caseSensitive: values?.volumeSupportsCaseSensitiveNames == true))
         }
-    }
+
+        private static func fileSystemTypeName(_ status: statfs) -> String {
+            var name = status.f_fstypename
+            return withUnsafeBytes(of: &name) { buffer in
+                String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
+            }
+        }
+    #endif
 
     private static func nearestExistingAncestor(of url: URL) -> URL? {
         var candidate = url.standardizedFileURL
         while true {
-            var status = stat()
-            if lstat(candidate.path, &status) == 0 {
+            var status = rpce_stat_t()
+            if rpce_lstat_path(candidate.path, &status) == 0 {
                 return candidate
             }
             let parent = candidate.deletingLastPathComponent()

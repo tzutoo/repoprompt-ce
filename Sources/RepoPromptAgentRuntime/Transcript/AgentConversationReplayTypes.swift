@@ -1,10 +1,19 @@
-import CryptoKit
 import Foundation
-import os
-import OSLog
+
+#if canImport(os)
+    #if canImport(os)
+        import os
+    #endif
+#endif
+#if canImport(OSLog)
+    #if canImport(OSLog)
+        import OSLog
+    #endif
+#endif
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
+import RepoPromptPlatform
 
 package enum AgentConversationReplayMode: String, Equatable {
     case equivalent
@@ -683,12 +692,12 @@ package struct AgentConversationReplaySerialization: Equatable {
         }
 
         package static func stableDigest(_ values: [String]) -> String {
-            var hasher = SHA256()
+            var hasher = PlatformSHA256Hasher()
             for value in values {
                 hasher.update(data: Data(value.utf8))
                 hasher.update(data: Data([0]))
             }
-            return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+            return hasher.finalizeHex()
         }
 
         package static func hashedText(_ value: String?) -> String {

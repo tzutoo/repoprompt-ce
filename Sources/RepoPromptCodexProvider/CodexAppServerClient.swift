@@ -1,9 +1,16 @@
-import Darwin
-import Darwin.POSIX.fcntl
+#if canImport(Darwin)
+    import Darwin
+    import Darwin.POSIX.fcntl
+#elseif canImport(Glibc)
+    import Glibc
+#elseif canImport(ucrt)
+    import ucrt
+#endif
 import Foundation
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptMCPCore
+import RepoPromptPlatform
 import RepoPromptProcess
 import RepoPromptProviderQuota
 import RepoPromptShared
@@ -939,15 +946,7 @@ package actor CodexAppServerClient {
             }
         }
 
-        stdoutChunkChannel?.finish()
-        stderrChunkChannel?.finish()
-        stdoutConsumerTask?.cancel()
-        stderrConsumerTask?.cancel()
-        activeTransport?.exitObservation?.stderrCapture.finish()
-        stdoutChunkChannel = nil
-        stderrChunkChannel = nil
-        stdoutConsumerTask = nil
-        stderrConsumerTask = nil
+        closeTransportPipes()
 
         for task in timeoutTasks.values {
             task.cancel()
@@ -1135,18 +1134,25 @@ package actor CodexAppServerClient {
         transportTerminationTask = nil
     }
 
-    private func emergencyTerminateTransportForDeinit() {
-        startupAuthorityEpoch &+= 1
-        startupTask?.task.cancel()
-        startupTask = nil
-        stdoutChunkChannel?.finish()
-        stderrChunkChannel?.finish()
+    private func closeTransportPipes() {
         stdoutConsumerTask?.cancel()
         stderrConsumerTask?.cancel()
+        // A preflight failure can leave one or both handles unadopted.
+        if let stdoutChunkChannel { stdoutChunkChannel.close() } else { try? activeTransport?.process.stdout.close() }
+        if let stderrChunkChannel { stderrChunkChannel.close() } else { try? activeTransport?.process.stderr.close() }
+        activeTransport?.process.stdin?.closeFile()
+        activeTransport?.exitObservation?.stderrCapture.finish()
         stdoutChunkChannel = nil
         stderrChunkChannel = nil
         stdoutConsumerTask = nil
         stderrConsumerTask = nil
+    }
+
+    private func emergencyTerminateTransportForDeinit() {
+        startupAuthorityEpoch &+= 1
+        startupTask?.task.cancel()
+        startupTask = nil
+        closeTransportPipes()
         for task in timeoutTasks.values {
             task.cancel()
         }
@@ -1179,11 +1185,7 @@ package actor CodexAppServerClient {
         }
         guard let activeTransport else { return }
         self.activeTransport = nil
-        activeTransport.exitObservation?.stderrCapture.finish()
         let process = activeTransport.process
-        process.stdout.readabilityHandler = nil
-        process.stderr.readabilityHandler = nil
-        process.stdin?.closeFile()
         Task.detached {
             if let observer = activeTransport.exitObservation?.observer {
                 await ProcessTermination.terminateObservedProcessFamily(
@@ -1211,9 +1213,6 @@ package actor CodexAppServerClient {
         }
         guard let activeTransport = terminatingTransport.activeTransport else { return }
         let process = activeTransport.process
-        process.stdout.readabilityHandler = nil
-        process.stderr.readabilityHandler = nil
-        process.stdin?.closeFile()
         let logger: (String) -> Void = config.enableDebugLogging
             ? { print("[CodexAppServer] \($0)") }
             : { _ in }
@@ -1245,16 +1244,20 @@ package actor CodexAppServerClient {
             return false
         }
 
-        let pidState = Darwin.kill(process.pid, 0)
-        if pidState == -1, errno == ESRCH {
-            return false
-        }
-        guard let stdinDescriptor = process.stdinDescriptor else { return false }
-        let descriptorFlags = fcntl(stdinDescriptor, F_GETFD)
-        if descriptorFlags == -1, errno == EBADF {
-            return false
-        }
-        return true
+        #if canImport(Darwin) || canImport(Glibc)
+            let pidState = kill(process.pid, 0)
+            if pidState == -1, errno == ESRCH {
+                return false
+            }
+            guard let stdinDescriptor = process.stdinDescriptor else { return false }
+            let descriptorFlags = fcntl(stdinDescriptor, F_GETFD)
+            if descriptorFlags == -1, errno == EBADF {
+                return false
+            }
+            return true
+        #else
+            return process.stdinDescriptor != nil
+        #endif
     }
 
     package func request(method: String, params: [String: Any]?, timeout: TimeInterval? = nil) async throws -> [String: Any] {
@@ -1752,31 +1755,15 @@ package actor CodexAppServerClient {
         }
     }
 
-    // SEARCH-HELPER: FIFO stdout, FileHandleChunkChannel, readabilityHandler, chunk ordering
-    /// Sets up a FIFO channel + single consumer task for stdout, mirroring Claude's pattern.
-    ///
-    /// Using `FileHandleChunkChannel` ensures chunks are processed in the exact order
-    /// delivered by the OS, avoiding the reordering that occurs when each
-    /// `readabilityHandler` callback spawns an independent `Task`.
-    ///
-    /// Related:
-    /// - FileHandleChunkChannel (FIFO ordering primitive)
-    /// - ClaudeNativeProcessSessionController.startStdoutReader (reference implementation)
+    /// A single consumer preserves byte order across protocol frames.
     private func startStdoutReader(_ handle: FileHandle, generation: UInt64) throws {
-        try ReadSourceFDPreflight.validateOpenFD(handle.fileDescriptor, label: "Codex app-server stdout")
+        #if !os(Windows)
+            try ReadSourceFDPreflight.validateOpenFD(handle.fileDescriptor, label: "Codex app-server stdout")
+        #endif
         stdoutConsumerTask?.cancel()
-        stdoutConsumerTask = nil
-        let channel = FileHandleChunkChannel()
+        stdoutChunkChannel?.close()
+        let channel = FileHandleChunkChannel(adopting: handle, label: "RepoPrompt.Codex.stdout")
         stdoutChunkChannel = channel
-        handle.readabilityHandler = { readable in
-            let data = readable.availableData
-            if data.isEmpty {
-                channel.finish()
-                readable.readabilityHandler = nil
-            } else {
-                channel.yield(data)
-            }
-        }
         stdoutConsumerTask = Task { [weak self] in
             for await chunk in channel.stream {
                 guard let self else { break }
@@ -1793,21 +1780,14 @@ package actor CodexAppServerClient {
 
     /// Sets up a FIFO channel + single consumer task for stderr.
     private func startStderrReader(_ handle: FileHandle, capture: CodexProcessStderrCapture) throws {
-        try ReadSourceFDPreflight.validateOpenFD(handle.fileDescriptor, label: "Codex app-server stderr")
+        #if !os(Windows)
+            try ReadSourceFDPreflight.validateOpenFD(handle.fileDescriptor, label: "Codex app-server stderr")
+        #endif
         stderrConsumerTask?.cancel()
-        stderrConsumerTask = nil
-        let channel = FileHandleChunkChannel()
+        stderrChunkChannel?.close()
+        let channel = FileHandleChunkChannel(adopting: handle, label: "RepoPrompt.Codex.stderr")
         stderrChunkChannel = channel
         let enableDebugLogging = config.enableDebugLogging
-        handle.readabilityHandler = { readable in
-            let data = readable.availableData
-            if data.isEmpty {
-                channel.finish()
-                readable.readabilityHandler = nil
-            } else {
-                channel.yield(data)
-            }
-        }
         stderrConsumerTask = Task {
             defer { capture.finish() }
             for await chunk in channel.stream {
@@ -2455,22 +2435,49 @@ package actor CodexAppServerClient {
         }
 
         package func debugInstallTestTransport(initialized: Bool = true) {
-            let stdinPipe = Pipe()
-            let stdoutPipe = Pipe()
-            let stderrPipe = Pipe()
             transportGeneration &+= 1
-            activeTransport = ActiveTransport(
-                generation: transportGeneration,
-                process: SpawnedProcess(
-                    pid: pid_t.max,
-                    processGroupID: nil,
-                    stdin: stdinPipe.fileHandleForWriting,
-                    stdinDescriptor: stdinPipe.fileHandleForWriting.fileDescriptor,
-                    stdout: stdoutPipe.fileHandleForReading,
-                    stderr: stderrPipe.fileHandleForReading
-                ),
-                exitObservation: nil
-            )
+            #if os(Windows)
+                /// Foundation Pipe exposes no CRT descriptor on Windows, so
+                /// build the fake transport from socketpair ends instead.
+                /// The peer ends stay open (leaked) to absorb writes.
+                func debugPipe(keepWriteEnd: Bool) -> (handle: FileHandle, descriptor: Int32) {
+                    var pair = [Int32](repeating: -1, count: 2)
+                    precondition(PlatformPOSIX.socketpair(1, 1, 0, &pair) == 0)
+                    let kept = keepWriteEnd ? pair[1] : pair[0]
+                    return (FileHandle(fileDescriptor: kept, closeOnDealloc: true), pair[1])
+                }
+                let stdinPipe = debugPipe(keepWriteEnd: true)
+                let stdoutPipe = debugPipe(keepWriteEnd: false)
+                let stderrPipe = debugPipe(keepWriteEnd: false)
+                activeTransport = ActiveTransport(
+                    generation: transportGeneration,
+                    process: SpawnedProcess(
+                        pid: pid_t.max,
+                        processGroupID: nil,
+                        stdin: stdinPipe.handle,
+                        stdinDescriptor: stdinPipe.descriptor,
+                        stdout: stdoutPipe.handle,
+                        stderr: stderrPipe.handle
+                    ),
+                    exitObservation: nil
+                )
+            #else
+                let stdinPipe = Pipe()
+                let stdoutPipe = Pipe()
+                let stderrPipe = Pipe()
+                activeTransport = ActiveTransport(
+                    generation: transportGeneration,
+                    process: SpawnedProcess(
+                        pid: pid_t.max,
+                        processGroupID: nil,
+                        stdin: stdinPipe.fileHandleForWriting,
+                        stdinDescriptor: stdinPipe.fileHandleForWriting.fileDescriptor,
+                        stdout: stdoutPipe.fileHandleForReading,
+                        stderr: stderrPipe.fileHandleForReading
+                    ),
+                    exitObservation: nil
+                )
+            #endif
             stdoutFramer = LineFramer(limits: Self.stdoutFrameLimits)
             isInitialized = initialized
             didTerminateTransport = false

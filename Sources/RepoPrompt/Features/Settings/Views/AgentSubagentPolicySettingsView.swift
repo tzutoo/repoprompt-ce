@@ -21,6 +21,7 @@ import RepoPromptFileSystem
 //
 
 import RepoPromptAIContracts
+import RepoPromptSettingsCore
 import SwiftUI
 
 /// Sub-agent sandbox override policy pane. Applies when another agent launches a

@@ -1,5 +1,10 @@
 import Foundation
-import OSLog
+
+#if canImport(OSLog)
+    #if canImport(OSLog)
+        import OSLog
+    #endif
+#endif
 import RepoPromptCodeMapCore
 import RepoPromptFileSystem
 import RepoPromptFoundation
@@ -150,14 +155,14 @@ extension WorkspaceCodemapBindingEngine {
             : 0
         Self.graphIndexLogger.info(
             """
-            graph index complete: candidates=\(job.progress.counts.processedCandidateCount, privacy: .public) \
-            batches=\(timing.batchCount, privacy: .public) \
-            published_slots=\(timing.publishedSlotCount, privacy: .public) \
-            batch_total_ms=\(timing.totalBatchDurationNanoseconds / 1_000_000, privacy: .public) \
-            batch_max_ms=\(timing.maximumBatchDurationNanoseconds / 1_000_000, privacy: .public) \
-            batch_last_ms=\(timing.lastBatchDurationNanoseconds / 1_000_000, privacy: .public) \
-            publish_total_ms=\(timing.totalPublishDurationNanoseconds / 1_000_000, privacy: .public) \
-            elapsed_ms=\(elapsedMilliseconds, privacy: .public)
+            graph index complete: candidates=\(job.progress.counts.processedCandidateCount) \
+            batches=\(timing.batchCount) \
+            published_slots=\(timing.publishedSlotCount) \
+            batch_total_ms=\(timing.totalBatchDurationNanoseconds / 1_000_000) \
+            batch_max_ms=\(timing.maximumBatchDurationNanoseconds / 1_000_000) \
+            batch_last_ms=\(timing.lastBatchDurationNanoseconds / 1_000_000) \
+            publish_total_ms=\(timing.totalPublishDurationNanoseconds / 1_000_000) \
+            elapsed_ms=\(elapsedMilliseconds)
             """
         )
     }

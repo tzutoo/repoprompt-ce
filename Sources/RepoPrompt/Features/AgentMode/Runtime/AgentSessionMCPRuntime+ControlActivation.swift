@@ -6,6 +6,7 @@ import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
 import RepoPromptMCPServer
+import RepoPromptSettingsCore
 
 extension AgentSessionMCPRuntime {
     /// Authorized status and transcript reads do not require subscription account admission.

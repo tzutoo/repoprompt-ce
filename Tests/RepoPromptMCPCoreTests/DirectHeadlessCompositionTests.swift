@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import MCP
 import RepoPromptDomainRuntime
@@ -177,6 +181,59 @@ final class DirectHeadlessCompositionTests: XCTestCase {
         let runProperties = try XCTUnwrap(runSchema["properties"]?.objectValue)
         let steerTimeoutDescription = try XCTUnwrap(runProperties["timeout_seconds"]?.objectValue?["description"]?.stringValue)
         XCTAssertEqual(steerTimeoutDescription, MCPTimeoutPolicy.agentControlSteerTimeoutPropertyDescription)
+        let waitDescription = try XCTUnwrap(runProperties["wait"]?.objectValue?["description"]?.stringValue)
+        XCTAssertTrue(waitDescription.contains("[steer, respond]"))
+        let sessionIDsDescription = try XCTUnwrap(runProperties["session_ids"]?.objectValue?["description"]?.stringValue)
+        XCTAssertTrue(sessionIDsDescription.contains("current snapshots for all requested sessions"))
+        XCTAssertTrue(runDefinition.description.contains("Pass `wait: true` (or `timeout_seconds`) to block until the run finishes or requests further input."))
+        let schemaDescription = try XCTUnwrap(runSchema["description"]?.stringValue)
+        XCTAssertTrue(schemaDescription.contains("**respond**:"))
+        XCTAssertTrue(schemaDescription.contains("meta?, wait?, timeout_seconds?"))
+    }
+
+    func testCLIInteractiveTimeoutExtendsForAgentRunRespondWithWait() async {
+        let session = InteractiveMCPClientSession(sessionToken: "test", clientName: "respond-wait-timeout")
+        let defaultTimeout = await session.test_resolvedToolCallTimeout(
+            toolName: "agent_run",
+            arguments: ["op": .string("respond")]
+        )
+        XCTAssertEqual(defaultTimeout, MCPTimeoutPolicy.cliDefaultToolCallTimeoutSeconds)
+        let implicitNone = await session.test_implicitBlockingLifecycleIntent(
+            toolName: "agent_run",
+            arguments: ["op": .string("respond")]
+        )
+        XCTAssertNil(implicitNone)
+
+        let implicitWait = await session.test_implicitBlockingLifecycleIntent(
+            toolName: "agent_run",
+            arguments: ["op": .string("respond"), "wait": .bool(true)]
+        )
+        XCTAssertEqual(implicitWait, "timeout_seconds")
+
+        let explicitWait = await session.test_resolvedToolCallTimeout(
+            toolName: "agent_run",
+            arguments: ["op": .string("respond"), "wait": .bool(true), "timeout_seconds": .int(600)]
+        )
+        XCTAssertEqual(
+            explicitWait,
+            600 + MCPTimeoutPolicy.agentLifecycleSetupAllowanceSeconds + MCPTimeoutPolicy.cliSemanticWaitResponseMarginSeconds
+        )
+        let inferredWait = await session.test_resolvedToolCallTimeout(
+            toolName: "agent_run",
+            arguments: ["op": .string("respond"), "timeout_seconds": .int(600)]
+        )
+        XCTAssertEqual(inferredWait, explicitWait)
+        let immediate = await session.test_resolvedToolCallTimeout(
+            toolName: "agent_run",
+            arguments: ["op": .string("respond"), "wait": .bool(true), "timeout_seconds": .int(0)]
+        )
+        XCTAssertEqual(immediate, MCPTimeoutPolicy.cliDefaultToolCallTimeoutSeconds)
+
+        let ignoredTimeout = await session.test_resolvedToolCallTimeout(
+            toolName: "agent_run",
+            arguments: ["op": .string("respond"), "wait": .bool(false), "timeout_seconds": .int(600)]
+        )
+        XCTAssertEqual(ignoredTimeout, MCPTimeoutPolicy.cliDefaultToolCallTimeoutSeconds)
     }
 
     func testCanonicalizeAgentControlWaitSemanticsIsIdempotent() throws {
@@ -407,30 +464,33 @@ final class DirectHeadlessCompositionTests: XCTestCase {
         )
     }
 
-    func testChildBridgeWriteTimeoutIsBoundedWhenDestinationStalls() throws {
-        var descriptors = [Int32](repeating: -1, count: 2)
-        XCTAssertEqual(Darwin.pipe(&descriptors), 0)
-        defer {
-            if descriptors[0] >= 0 { Darwin.close(descriptors[0]) }
-            if descriptors[1] >= 0 { Darwin.close(descriptors[1]) }
+    #if !os(Windows)
+        func testChildBridgeWriteTimeoutIsBoundedWhenDestinationStalls() throws {
+            var descriptors = [Int32](repeating: -1, count: 2)
+            XCTAssertEqual(pipe(&descriptors), 0)
+            defer {
+                if descriptors[0] >= 0 { close(descriptors[0]) }
+                if descriptors[1] >= 0 { close(descriptors[1]) }
+            }
+
+            let payload = Data(repeating: 0x41, count: 1_000_000)
+            let clock = ContinuousClock()
+            let started = clock.now
+            XCTAssertThrowsError(
+                try DirectHeadlessChildBridge.writeAll(
+                    payload,
+                    to: descriptors[1],
+                    stallTimeout: 0.05
+                )
+            ) { error in
+                guard case DirectHeadlessChildBridge.BridgeError.writeTimeout = error else {
+                    return XCTFail("Expected writeTimeout, got \(error)")
+                }
+            }
+            XCTAssertTrue(started.duration(to: clock.now) < .seconds(2))
         }
 
-        let payload = Data(repeating: 0x41, count: 1_000_000)
-        let clock = ContinuousClock()
-        let started = clock.now
-        XCTAssertThrowsError(
-            try DirectHeadlessChildBridge.writeAll(
-                payload,
-                to: descriptors[1],
-                stallTimeout: 0.05
-            )
-        ) { error in
-            guard case DirectHeadlessChildBridge.BridgeError.writeTimeout = error else {
-                return XCTFail("Expected writeTimeout, got \(error)")
-            }
-        }
-        XCTAssertTrue(started.duration(to: clock.now) < .seconds(2))
-    }
+    #endif
 
     func testManageWorktreeFencesAbsoluteSelectorsToBoundWorkspaceRoots() throws {
         let root = FileManager.default.temporaryDirectory

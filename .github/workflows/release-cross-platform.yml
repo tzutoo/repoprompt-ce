@@ -1,0 +1,107 @@
+name: Release Cross-Platform (Linux & Windows)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag or version label'
+        required: false
+        default: '0.1.0-dev'
+
+permissions:
+  contents: read
+
+jobs:
+  tier1-linux-cli:
+    name: Tier 1 Linux CLI & Daemon (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: swift:6.2.3-noble
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stub macOS-only Iroh binary artifact
+        run: echo "REPOPROMPT_IROH_LOCAL_ARTIFACT=$(bash Scripts/iroh_stub_path.sh)" >> "$GITHUB_ENV"
+      - name: Install build prerequisites
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends libsqlite3-dev python3 git
+      - name: Build & package Linux Tier 1 tarball
+        run: bash Scripts/build_linux.sh --release
+      - name: Upload Linux Tier 1 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: repoprompt-ce-cli-linux-${{ matrix.arch }}
+          path: |
+            dist/repoprompt-ce-cli-linux-*.tar.gz
+            dist/repoprompt-ce-cli-linux-*.tar.gz.sha256
+
+  tier1-windows-cli:
+    name: Tier 1 Windows CLI & Daemon (x64)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stub macOS-only Iroh binary artifact
+        shell: bash
+        run: echo "REPOPROMPT_IROH_LOCAL_ARTIFACT=$(bash Scripts/iroh_stub_path.sh)" >> "$GITHUB_ENV"
+      - name: Install Swift 6.2.3 toolchain
+        uses: compnerd/gha-setup-swift@main
+        with:
+          branch: swift-6.2.3-release
+          tag: 6.2.3-RELEASE
+      - name: Build & package Windows Tier 1 portable zip
+        shell: pwsh
+        run: '& Scripts/build_windows.ps1 -Configuration release'
+      - name: Upload Windows Tier 1 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: repoprompt-ce-cli-windows-x64
+          path: |
+            dist/repoprompt-ce-cli-windows-*.zip
+            dist/repoprompt-ce-cli-windows-*.zip.sha256
+
+  tier2-desktop-installers:
+    name: Tier 2 Desktop Installers (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Linux Tauri bundler prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
+      - name: Build Desktop frontend and verify Rust host
+        working-directory: Apps/RepoPromptDesktop
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+      - name: Build Tauri desktop bundle
+        working-directory: Apps/RepoPromptDesktop/src-tauri
+        run: cargo test && cargo build --release
+      - name: Upload Desktop release binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: repoprompt-ce-desktop-${{ matrix.os }}
+          path: |
+            Apps/RepoPromptDesktop/src-tauri/target/release/repoprompt-desktop*

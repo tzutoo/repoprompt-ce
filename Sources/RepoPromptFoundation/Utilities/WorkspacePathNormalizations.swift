@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptPlatform
 @_exported import RepoPromptWorkspaceCore
 
 package enum StoredSelectionPathNormalization {
@@ -127,7 +128,7 @@ package enum GitDiffPathNormalization {
 
         for rawPath in paths {
             guard !rawPath.isEmpty, !StandardizedPath.containsNUL(rawPath) else { continue }
-            guard rawPath.hasPrefix("/") else {
+            guard PlatformPath.isAbsoluteNativePath(rawPath) else {
                 results.append(NormalizedGitPathspec(plain: rawPath, requiresLiteralMagic: false))
                 continue
             }

@@ -1,10 +1,20 @@
-import CoreServices
+#if canImport(CoreServices)
+    import CoreServices
+#else
+    import RepoPromptPlatform
+#endif
 import Foundation
 @testable import RepoPromptVCS
 import XCTest
 
 final class WorkspaceRootCreationReceiptCoordinatorTests: XCTestCase {
-    func testReceiptProductionCallbackRejectsWrappedLowCutAfterOldHighWatermark() async {
+    func testReceiptProductionCallbackRejectsWrappedLowCutAfterOldHighWatermark() async throws {
+        #if !canImport(CoreServices)
+            // The production callback seam drives the Darwin FSEvents stream;
+            // off Darwin there is no journal to witness (recorder logic is
+            // covered by the sibling tests below).
+            throw XCTSkip("FSEvents production callback seam is Darwin-only")
+        #endif
         let result = await WorkspaceRootCreationReceiptCoordinator.wrappedCallbackCutForTesting()
 
         XCTAssertFalse(result.cutDelivered)

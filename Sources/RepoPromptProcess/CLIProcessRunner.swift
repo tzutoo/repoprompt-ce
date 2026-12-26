@@ -1,6 +1,13 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import os
+import RepoPromptPlatform
+#if canImport(os)
+    import os
+#endif
 import RepoPromptFoundation
 
 /// Separate diagnostic logger for deadlock debugging (independent of config.enableDebugLogging)
@@ -98,27 +105,40 @@ private final class ProcessDescriptorCleanup: @unchecked Sendable {
 
 /// Owns stdin until DispatchIO closes it, including after a bounded caller return.
 /// DispatchIO serializes channel operations; its cleanup callback alone closes the handle.
-private final class ProcessInputWriter: @unchecked Sendable {
-    private let channel: DispatchIO
+package final class ProcessInputWriter: @unchecked Sendable {
+    private let channel: DispatchIO?
     private let queue = DispatchQueue(label: "RepoPromptProcess.bufferedInput")
 
-    init(fileHandle: FileHandle, data: Data?) {
-        channel = DispatchIO(type: .stream, fileDescriptor: fileHandle.fileDescriptor, queue: queue) { _ in
-            try? fileHandle.close()
-        }
-        if let data, !data.isEmpty {
-            let bytes = data.withUnsafeBytes { DispatchData(bytes: $0) }
-            let channel = channel
-            channel.write(offset: 0, data: bytes, queue: queue) { done, _, _ in
-                if done { channel.close() }
+    package init(fileHandle: FileHandle, data: Data?) {
+        #if os(Windows)
+            // FileHandle.fileDescriptor is unavailable on Windows; write
+            // synchronously on the dedicated queue instead of via DispatchIO.
+            channel = nil
+            queue.async {
+                if let data, !data.isEmpty {
+                    try? fileHandle.write(contentsOf: data)
+                }
+                try? fileHandle.close()
             }
-        } else {
-            channel.close()
-        }
+        #else
+            channel = DispatchIO(type: .stream, fileDescriptor: fileHandle.fileDescriptor, queue: queue) { _ in
+                try? fileHandle.close()
+            }
+            if let data, !data.isEmpty {
+                let bytes = data.withUnsafeBytes { DispatchData(bytes: $0) }
+                if let channel {
+                    channel.write(offset: 0, data: bytes, queue: queue) { done, _, _ in
+                        if done { channel.close() }
+                    }
+                }
+            } else {
+                channel?.close()
+            }
+        #endif
     }
 
-    func stop() {
-        channel.close(flags: .stop)
+    package func stop() {
+        channel?.close(flags: .stop)
     }
 }
 
@@ -254,7 +274,11 @@ package final class CLIProcessRunner: Sendable {
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue else {
             return false
         }
-        return access(path, X_OK) == 0
+        #if os(Windows)
+            return true
+        #else
+            return access(path, X_OK) == 0
+        #endif
     }
 
     /// Runs the command to completion with buffered output.

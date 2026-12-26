@@ -16,8 +16,21 @@ package enum ProviderProcessLaunchPolicy {
 
     package static func check(allowsLaunchInTests: Bool = false) throws {
         // Check at the launch boundary: XCTest can load after an earlier non-test lookup.
-        if NSClassFromString("XCTestCase") != nil, !allowsLaunchInTests, !allowsLaunchForTesting {
+        if isTestHost, !allowsLaunchInTests, !allowsLaunchForTesting {
             throw Refusal()
         }
+    }
+
+    /// Test-host identity must come from the running executable itself, never
+    /// from inherited environment (a non-XCTest child inherits the test env).
+    /// Objective-C class lookup needs the ObjC runtime; elsewhere the test
+    /// bundle executable (`.xctest`) is the host marker.
+    private static var isTestHost: Bool {
+        #if canImport(Darwin)
+            NSClassFromString("XCTestCase") != nil
+        #else
+            let executable = CommandLine.arguments.first ?? ""
+            return executable.contains(".xctest") || executable.contains("PackageTests")
+        #endif
     }
 }

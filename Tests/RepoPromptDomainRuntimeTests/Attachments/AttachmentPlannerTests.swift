@@ -106,29 +106,33 @@ final class AttachmentPlannerTests: XCTestCase {
         }
     }
 
-    func testImageIsRefusedOnGrokBuildAndNativeElsewhere() throws {
-        let png = try AttachmentTestFixtures.requireEncodedImage(.png)
-        let attachment = AttachmentTestFixtures.attachment(.image(.png, png), fileName: "shot.png")
+    #if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+        func testImageIsRefusedOnGrokBuildAndNativeElsewhere() throws {
+            let png = try AttachmentTestFixtures.requireEncodedImage(.png)
+            let attachment = AttachmentTestFixtures.attachment(.image(.png, png), fileName: "shot.png")
 
-        guard case let .failure(error) = plan([attachment], route: .grokBuild) else {
-            return XCTFail("Grok Build cannot carry images")
+            guard case let .failure(error) = plan([attachment], route: .grokBuild) else {
+                return XCTFail("Grok Build cannot carry images")
+            }
+            XCTAssertTrue(error.localizedDescription.contains("shot.png"))
+            for route in AttachmentRoute.allCases where route != .grokBuild {
+                XCTAssertEqual(try plan([attachment], route: route).get().map(\.delivery), [.nativeImage(.png, png)], "\(route)")
+            }
         }
-        XCTAssertTrue(error.localizedDescription.contains("shot.png"))
-        for route in AttachmentRoute.allCases where route != .grokBuild {
-            XCTAssertEqual(try plan([attachment], route: route).get().map(\.delivery), [.nativeImage(.png, png)], "\(route)")
+    #endif
+
+    #if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+        func testPlanPreservesRequestOrder() throws {
+            let png = try AttachmentTestFixtures.requireEncodedImage(.png)
+            let planned = try plan([
+                AttachmentTestFixtures.textAttachment("first", fileName: "1.txt"),
+                AttachmentTestFixtures.attachment(.image(.png, png), fileName: "2.png"),
+                AttachmentTestFixtures.attachment(.pdf(AttachmentTestFixtures.pdfBytes()), fileName: "3.pdf")
+            ], route: .anthropicMessages).get()
+
+            XCTAssertEqual(planned.map(\.attachment.fileName), ["1.txt", "2.png", "3.pdf"])
         }
-    }
-
-    func testPlanPreservesRequestOrder() throws {
-        let png = try AttachmentTestFixtures.requireEncodedImage(.png)
-        let planned = try plan([
-            AttachmentTestFixtures.textAttachment("first", fileName: "1.txt"),
-            AttachmentTestFixtures.attachment(.image(.png, png), fileName: "2.png"),
-            AttachmentTestFixtures.attachment(.pdf(AttachmentTestFixtures.pdfBytes()), fileName: "3.pdf")
-        ], route: .anthropicMessages).get()
-
-        XCTAssertEqual(planned.map(\.attachment.fileName), ["1.txt", "2.png", "3.pdf"])
-    }
+    #endif
 
     func testAnthropicRefusesRequestsOverItsEncodedSizeLimit() throws {
         let pdf = AttachmentTestFixtures.pdfBytes(extra: 14_000_000)

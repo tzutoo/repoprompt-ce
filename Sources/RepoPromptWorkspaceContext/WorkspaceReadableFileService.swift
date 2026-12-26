@@ -1,9 +1,14 @@
 import Foundation
 import RepoPromptDomainRuntime
 import RepoPromptFileSystem
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
 #if os(macOS)
     import Darwin
+    import RepoPromptC
+#elseif os(Linux)
+    import Glibc
+#elseif os(Windows)
     import RepoPromptC
 #endif
 
@@ -351,16 +356,16 @@ package struct WorkspaceReadableFileService {
                 try beforeExternalReadOpenHook(canonicalPath)
             }
 
-            let handle = try FileContentFingerprintReader.openReadOnlyFileHandle(atPath: canonicalPath)
-            defer { try? handle.close() }
-            let openedPath = try Self.openedFilePath(fileDescriptor: handle.fileDescriptor)
+            let descriptor = try FileContentFingerprintReader.openReadOnlyDescriptor(atPath: canonicalPath)
+            defer { _ = PlatformPOSIX.close(descriptor) }
+            let openedPath = try Self.openedFilePath(fileDescriptor: descriptor)
             let canonicalOpenedPath = Self.canonicalizedExternalReadPath(openedPath)
             guard canonicalOpenedPath.hasPrefix("/"), canonicalAllowlist.contains(where: {
                 Self.isWithinCanonicalDirectory(canonicalOpenedPath, directoryPath: $0)
             }) else {
                 throw FileSystemError.invalidRelativePath
             }
-            let fingerprint = try FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor)
+            let fingerprint = try FileContentFingerprintReader.fingerprint(fileDescriptor: descriptor)
             try Task.checkCancellation()
             if fingerprint.byteSize > Int64(byteLimit) {
                 return "[File too large: \(fingerprint.byteSize) bytes]"
@@ -368,20 +373,27 @@ package struct WorkspaceReadableFileService {
 
             var data = Data()
             data.reserveCapacity(Int(fingerprint.byteSize))
+            var chunk = [UInt8](repeating: 0, count: chunkSize)
             while true {
                 try Task.checkCancellation()
                 let remaining = byteLimit - data.count
-                let next = try handle.read(upToCount: min(chunkSize, remaining + 1)) ?? Data()
+                let count = chunk.withUnsafeMutableBufferPointer { buffer in
+                    PlatformPOSIX.read(descriptor, buffer.baseAddress, min(chunkSize, remaining + 1))
+                }
                 try Task.checkCancellation()
-                if next.isEmpty { break }
-                let observedByteCount = data.count + next.count
+                if count == 0 { break }
+                if count < 0 {
+                    if errno == EINTR { continue }
+                    throw FileSystemError.failedToReadFile
+                }
+                let observedByteCount = data.count + count
                 if observedByteCount > byteLimit {
                     return "[File too large: \(observedByteCount) bytes]"
                 }
-                data.append(next)
+                data.append(contentsOf: chunk[..<count])
             }
 
-            guard try FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor) == fingerprint else {
+            guard try FileContentFingerprintReader.fingerprint(fileDescriptor: descriptor) == fingerprint else {
                 throw FileContentValidationError.fingerprintChanged
             }
             let decodeStart = DispatchTime.now().uptimeNanoseconds
@@ -414,6 +426,27 @@ package struct WorkspaceReadableFileService {
     private static func openedFilePath(fileDescriptor: Int32) throws -> String {
         #if os(macOS)
             var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            let result = buffer.withUnsafeMutableBufferPointer { buffer in
+                repo_get_file_descriptor_path(fileDescriptor, buffer.baseAddress, buffer.count)
+            }
+            guard result == 0 else {
+                throw FileSystemError.failedToReadFile
+            }
+            return String(cString: buffer)
+        #elseif os(Linux)
+            var buffer = [CChar](repeating: 0, count: 4096)
+            let linkPath = "/proc/self/fd/\(fileDescriptor)"
+            let result = buffer.withUnsafeMutableBufferPointer { buffer -> Int in
+                guard let base = buffer.baseAddress else { return -1 }
+                return readlink(linkPath, base, buffer.count - 1)
+            }
+            guard result > 0 else {
+                throw FileSystemError.failedToReadFile
+            }
+            buffer[result] = 0
+            return String(cString: buffer)
+        #elseif os(Windows)
+            var buffer = [CChar](repeating: 0, count: 4096)
             let result = buffer.withUnsafeMutableBufferPointer { buffer in
                 repo_get_file_descriptor_path(fileDescriptor, buffer.baseAddress, buffer.count)
             }

@@ -1,6 +1,6 @@
-import CoreFoundation
 import Foundation
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 
 /// Native command evidence. The legacy stream permits FIFO only while this is the sole
 /// outstanding input; keyed mode additionally requires an exact answering input identity.
@@ -56,7 +56,7 @@ package struct ClaudeNativeCompactReceipt {
     }
 
     private static func positiveInteger(_ raw: Any?) -> Int? {
-        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+        guard let number = raw as? NSNumber, !PlatformJSON.isBoolean(number),
               let value = raw as? Int, value > 0 else { return nil }
         return value
     }

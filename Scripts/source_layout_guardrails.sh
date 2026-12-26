@@ -319,8 +319,8 @@ else:
         for dependency in domain_runtime.get("dependencies", [])
         if "product" in dependency
     }
-    if runtime_by_name != ["RepoPromptAIContracts", "RepoPromptShared", "RepoPromptWorkspaceCore", "RepoPromptC", "RepoPromptCodeMapCore"] or runtime_products != {("Logging", "swift-log"), ("MCP", "swift-sdk")} or len(domain_runtime.get("dependencies", [])) != 7:
-        errors.append("RepoPromptDomainRuntime dependencies must remain RepoPromptAIContracts, RepoPromptShared, RepoPromptWorkspaceCore, RepoPromptC, RepoPromptCodeMapCore, Logging, and pinned MCP")
+    if runtime_by_name != ["RepoPromptAIContracts", "RepoPromptShared", "RepoPromptWorkspaceCore", "RepoPromptC", "RepoPromptCodeMapCore", "RepoPromptPlatform"] or runtime_products != {("Logging", "swift-log"), ("MCP", "swift-sdk")} or len(domain_runtime.get("dependencies", [])) != 8:
+        errors.append("RepoPromptDomainRuntime dependencies must remain RepoPromptAIContracts, RepoPromptShared, RepoPromptWorkspaceCore, RepoPromptC, RepoPromptCodeMapCore, RepoPromptPlatform, Logging, and pinned MCP")
 if domain_runtime_tests is None:
     errors.append("RepoPromptDomainRuntimeTests target missing")
 else:
@@ -332,8 +332,8 @@ else:
     }
     if domain_runtime_tests.get("type") != "test": errors.append("RepoPromptDomainRuntimeTests must remain a test target")
     if domain_runtime_tests.get("path") != "Tests/RepoPromptDomainRuntimeTests": errors.append("RepoPromptDomainRuntimeTests target path drifted")
-    if owner_by_name != ["RepoPromptAIContracts", "RepoPromptDomainRuntime"] or owner_products != {("MCP", "swift-sdk")} or len(domain_runtime_tests.get("dependencies", [])) != 3:
-        errors.append("RepoPromptDomainRuntimeTests must depend only on RepoPromptAIContracts, RepoPromptDomainRuntime, and MCP")
+    if owner_by_name != ["RepoPromptAIContracts", "RepoPromptDomainRuntime", "RepoPromptPlatform"] or owner_products != {("MCP", "swift-sdk")} or len(domain_runtime_tests.get("dependencies", [])) != 4:
+        errors.append("RepoPromptDomainRuntimeTests must depend only on RepoPromptAIContracts, RepoPromptDomainRuntime, RepoPromptPlatform, and MCP")
 
 def swift_language_modes(target):
     return [
@@ -993,7 +993,6 @@ print_matches \
 bundle_main_allowed_roots=(
   "Sources/RepoPrompt/"
   "Sources/RepoPromptSecureStorage/"
-  "Sources/RepoPromptSettingsCore/"
 )
 bundle_main_hits="$(grep -R -n -E '(^|[^A-Za-z0-9_])(Bundle\.main|NSImage\(named:)' Sources --include='*.swift' || true)"
 for allowed_root in "${bundle_main_allowed_roots[@]}"; do
@@ -1014,7 +1013,8 @@ if ! python3 Scripts/swift_imports.py --forbid-ui \
   Sources/RepoPromptPersistence Sources/RepoPromptSettingsCore \
   Sources/RepoPromptAIContracts Sources/RepoPromptAgentProviderContracts \
   Sources/RepoPromptClaudeProvider Sources/RepoPromptCodexProvider \
-  Sources/RepoPromptACPProviders Sources/RepoPromptHTTPProviders; then
+  Sources/RepoPromptACPProviders Sources/RepoPromptHTTPProviders \
+  Sources/RepoPromptPiRuntime Sources/RepoPromptDaemonCore; then
   fail "UI framework import in app-free target"
 fi
 if [[ -d Tests/RepoPromptCodeMapPublicAPITests ]]; then
@@ -1037,10 +1037,17 @@ print_matches "ambient UserDefaults.standard in an M8 provider or contract targe
   grep -R -n -E 'UserDefaults[.]standard' \
     Sources/RepoPromptAIContracts Sources/RepoPromptAgentProviderContracts \
     Sources/RepoPromptClaudeProvider Sources/RepoPromptCodexProvider \
-    Sources/RepoPromptACPProviders Sources/RepoPromptHTTPProviders --include='*.swift'
+    Sources/RepoPromptACPProviders Sources/RepoPromptHTTPProviders \
+    Sources/RepoPromptPiRuntime --include='*.swift'
+# RepoPromptPiProvider stays behind the single PiProviderRuntimeBridge import boundary.
+pi_provider_imports="$(grep -R -n -E '^[[:space:]]*(@testable[[:space:]]+)?import[[:space:]]+((typealias|struct|class|enum|protocol|let|var|func)[[:space:]]+)?RepoPromptPiProvider([[:space:].;]|$)' Sources --include='*.swift' | grep -v -E '^Sources/RepoPromptPiRuntime/PiProviderRuntimeBridge\.swift:' || true)"
+if [[ -n "$pi_provider_imports" ]]; then
+  fail "RepoPromptPiProvider imported outside Sources/RepoPromptPiRuntime/PiProviderRuntimeBridge.swift"
+  printf '%s\n' "$pi_provider_imports" >&2
+fi
 # These consumers use NativeAgentRuntimeControlling; construction stays elsewhere.
 print_matches "concrete provider import in a neutral native runtime consumer" \
-  grep -n -E 'import[[:space:]]+((typealias|struct|class|enum|protocol|let|var|func)[[:space:]]+)?RepoPrompt(ClaudeProvider|ClaudeCompatibleProvider|CodexProvider|ACPProviders|HTTPProviders)([[:space:].;]|$)' \
+  grep -n -E 'import[[:space:]]+((typealias|struct|class|enum|protocol|let|var|func)[[:space:]]+)?RepoPrompt(ClaudeProvider|ClaudeCompatibleProvider|CodexProvider|ACPProviders|HTTPProviders|PiRuntime|PiProvider)([[:space:].;]|$)' \
     Sources/RepoPrompt/Features/AgentMode/Runtime/Runners/ClaudeIntegratedAgentModeRunner.swift \
     Sources/RepoPromptAgentRuntime/Claude/ClaudeControllerEventListener.swift
 

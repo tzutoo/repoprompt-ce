@@ -1,6 +1,14 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import os
+#if canImport(os)
+    import os
+#endif
+import RepoPromptC
+import RepoPromptPlatform
 
 struct DomainPendingSave: Codable {
     let operationID: UUID
@@ -129,7 +137,7 @@ struct DomainDeletionTombstone: Codable {
     }
 }
 
-struct DomainFileMetadata: Codable, Equatable, Sendable {
+struct DomainFileMetadata: Codable, Equatable {
     let exists: Bool
     let byteCount: UInt64
     let modificationNanoseconds: Int64
@@ -153,7 +161,7 @@ enum DomainExternalDocumentProbe {
     case cancelled
 }
 
-enum DomainSavedConsolidationMarkerStatus: Sendable {
+enum DomainSavedConsolidationMarkerStatus {
     case unmarked
     case marked
     case unreadable
@@ -171,7 +179,7 @@ struct DomainPersistenceBootstrap {
         let fileMetadata: DomainFileMetadata
     }
 
-    struct UnavailableWorkspace {
+    struct UnavailableWorkspace: Equatable {
         let workspaceID: UUID
         let fileURL: URL
         let reason: String
@@ -186,7 +194,7 @@ struct DomainPersistenceBootstrap {
     let catalogRevision: UInt64
 }
 
-struct DomainPersistenceFastCatalogSummary: Sendable {
+struct DomainPersistenceFastCatalogSummary {
     let entries: [DomainWorkspaceCatalogEntry]
     let unavailableWorkspaceIDs: Set<UUID>
     let health: DomainAuthorityHealth
@@ -229,7 +237,7 @@ enum DomainPersistenceError: Error, Equatable {
     case recoveryBackupRequired(location: String, reason: String)
 }
 
-package struct DomainPersistenceDataSnapshot: Sendable {
+package struct DomainPersistenceDataSnapshot {
     package let data: Data?
     package let digest: String?
 
@@ -240,7 +248,7 @@ package struct DomainPersistenceDataSnapshot: Sendable {
 }
 
 package final class DomainBlockingCancellation: Sendable {
-    private let state = OSAllocatedUnfairLock(initialState: false)
+    private let state = PlatformLockedState(initialState: false)
 
     func cancel() {
         state.withLock { $0 = true }
@@ -426,6 +434,10 @@ package struct DomainPersistenceCoordinator {
         try configuration.metadataPathPolicy?.validate(url)
     }
 
+    private func validateReadOnlyNonReleasePath(_ url: URL) throws {
+        try configuration.metadataPathPolicy?.validateReadOnlyNonReleasePath(url)
+    }
+
     private func withValidatedLock<T>(at url: URL, cancellation: DomainBlockingCancellation?, _ body: () throws -> T) throws -> T {
         try validateMetadata(url)
         return try DomainPersistenceLock.withLock(at: url, cancellation: cancellation, body)
@@ -512,13 +524,33 @@ package struct DomainPersistenceCoordinator {
         runtimeRoot.appendingPathComponent("oracle", isDirectory: true)
     }
 
-    private var journalDirectory: URL { runtimeRoot.appendingPathComponent("working-journals", isDirectory: true) }
-    private var revisionDirectory: URL { runtimeRoot.appendingPathComponent("revisions", isDirectory: true) }
-    private var deletionDirectory: URL { runtimeRoot.appendingPathComponent("deletion-tombstones", isDirectory: true) }
-    private var lockDirectory: URL { runtimeRoot.appendingPathComponent("locks", isDirectory: true) }
-    private var settingsDirectory: URL { runtimeRoot.appendingPathComponent("settings", isDirectory: true) }
-    private var rollbackRoot: URL { runtimeRoot.appendingPathComponent("rollback", isDirectory: true) }
-    private var policyURL: URL { settingsDirectory.appendingPathComponent("runtime-policy.json") }
+    private var journalDirectory: URL {
+        runtimeRoot.appendingPathComponent("working-journals", isDirectory: true)
+    }
+
+    private var revisionDirectory: URL {
+        runtimeRoot.appendingPathComponent("revisions", isDirectory: true)
+    }
+
+    private var deletionDirectory: URL {
+        runtimeRoot.appendingPathComponent("deletion-tombstones", isDirectory: true)
+    }
+
+    private var lockDirectory: URL {
+        runtimeRoot.appendingPathComponent("locks", isDirectory: true)
+    }
+
+    private var settingsDirectory: URL {
+        runtimeRoot.appendingPathComponent("settings", isDirectory: true)
+    }
+
+    private var rollbackRoot: URL {
+        runtimeRoot.appendingPathComponent("rollback", isDirectory: true)
+    }
+
+    private var policyURL: URL {
+        settingsDirectory.appendingPathComponent("runtime-policy.json")
+    }
 
     private var protectedMutationPolicyURL: URL {
         settingsDirectory.appendingPathComponent("protected-mutations.json")
@@ -567,9 +599,17 @@ package struct DomainPersistenceCoordinator {
             .appendingPathComponent("agent-sessions.json")
     }
 
-    private var catalogURL: URL { runtimeRoot.appendingPathComponent("workspace-catalog.json") }
-    private var catalogCacheURL: URL { runtimeRoot.appendingPathComponent("workspace-catalog-cache.json") }
-    private var indexURL: URL { workspaceRoot.appendingPathComponent("workspacesIndex.json") }
+    private var catalogURL: URL {
+        runtimeRoot.appendingPathComponent("workspace-catalog.json")
+    }
+
+    private var catalogCacheURL: URL {
+        runtimeRoot.appendingPathComponent("workspace-catalog-cache.json")
+    }
+
+    private var indexURL: URL {
+        workspaceRoot.appendingPathComponent("workspacesIndex.json")
+    }
 
     private func journalURL(_ workspaceID: UUID) -> URL {
         journalDirectory.appendingPathComponent("\(workspaceID.uuidString).json")
@@ -1030,6 +1070,183 @@ package struct DomainPersistenceCoordinator {
         }
     }
 
+    /// Read-only probe shared by workspace creation and saved-target lookup.
+    /// Never acquire persistence locks: even opening a lock can recreate a directory.
+    func unavailableDocumentsAreProvenAbsent(
+        _ candidates: [DomainPersistenceBootstrap.UnavailableWorkspace],
+        catalogRevision: UInt64 = 0,
+        registrations: [UUID: URL] = [:]
+    ) async -> Bool {
+        do {
+            return try await DomainBlockingIO.run { cancellation in
+                guard let device = try absenceProofReferenceDevice() else { return false }
+                var verifiedTemporaryRoots: [String: String] = [:]
+                // Reject an uncertain batch before reading any potentially large working journals.
+                for candidate in candidates {
+                    try cancellation.check()
+                    guard try hasMissingTemporaryParent(
+                        candidate.fileURL,
+                        device: device,
+                        verifiedRoots: &verifiedTemporaryRoots
+                    ) else { return false }
+                }
+                for candidate in candidates {
+                    try cancellation.check()
+                    let url = journalURL(candidate.workspaceID)
+                    try validateMetadata(url)
+                    var info = rpce_stat_t()
+                    if rpce_lstat_path(url.path, &info) != 0 {
+                        guard errno == ENOENT else { return false }
+                        continue
+                    }
+                    // Decode only the journal. Recovery can follow a dirty journal to a
+                    // revision record, which a read-only absence check must never consult.
+                    guard info.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG), info.st_dev == device else { return false }
+                    let journal = try decoder.decode(DomainWorkingJournal.self, from: Data(contentsOf: url))
+                    guard journal.version == DomainWorkingJournal.schemaVersion,
+                          journal.workspaceID == candidate.workspaceID,
+                          journal.fileURL.standardizedFileURL == candidate.fileURL.standardizedFileURL,
+                          journal.workingDocument == nil, journal.pendingSave == nil, journal.revisions.dirtyRevision == nil,
+                          journal.revisions.workingRevision == journal.revisions.savedRevision else { return false }
+                }
+                try cancellation.check()
+                guard try absenceProofReferenceDevice() == device else { return false }
+                return try catalogMatches(revision: catalogRevision, registrations: registrations)
+            }
+        } catch {
+            // Cancellation and metadata policy refusals are uncertainty, never evidence of absence.
+            return false
+        }
+    }
+
+    /// Another runtime can change membership while this authority's snapshot is still cached.
+    /// Match both the revision and the registered URLs, including legacy profiles at revision zero.
+    private func catalogMatches(revision: UInt64, registrations: [UUID: URL]) throws -> Bool {
+        try validateMetadata(catalogURL)
+        var info = rpce_stat_t()
+        let entries: [RuntimeWorkspaceCatalog.Entry]
+        if rpce_lstat_path(catalogURL.path, &info) == 0 {
+            guard info.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG) else { return false }
+            let catalog = try decoder.decode(RuntimeWorkspaceCatalog.self, from: Data(contentsOf: catalogURL))
+            guard catalog.version == RuntimeWorkspaceCatalog.schemaVersion, catalog.revision == revision,
+                  !(catalog.deletions ?? []).contains(where: { registrations[$0.workspaceID] != nil }) else { return false }
+            entries = catalog.entries
+        } else {
+            guard errno == ENOENT, revision == 0 else { return false }
+            try validateMetadata(indexURL)
+            guard rpce_lstat_path(indexURL.path, &info) == 0 else { return errno == ENOENT && registrations.isEmpty }
+            guard info.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG) else { return false }
+            entries = try legacyCatalogEntries()
+        }
+        try validateUniqueCatalogEntries(entries)
+        guard entries.count == registrations.count,
+              entries.allSatisfy({ registrations[$0.workspaceID] == $0.fileURL }) else { return false }
+
+        // A restored catalog may predate a deletion sidecar. Read the directory names
+        // once without following or decoding individual tombstones.
+        try validateMetadata(deletionDirectory)
+        guard rpce_lstat_path(deletionDirectory.path, &info) == 0 else { return errno == ENOENT }
+        guard info.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR) else { return false }
+        let names = try fileManager.contentsOfDirectory(atPath: deletionDirectory.path)
+        return !names.contains { name in
+            guard name.hasSuffix(".json"), let id = UUID(uuidString: String(name.dropLast(5))) else { return false }
+            return registrations[id] != nil
+        }
+    }
+
+    private func absenceProofReferenceDevice() throws -> UInt64? {
+        // Walk from the owned root down, even when the journal directory already exists.
+        var directories = [journalDirectory]
+        while let directory = directories.last, directory.path != configuration.storageDirectory.path {
+            let parent = directory.deletingLastPathComponent()
+            guard parent.path != directory.path else { return nil }
+            directories.append(parent)
+        }
+        var device: UInt64?
+        for directory in directories.reversed() {
+            try validateMetadata(directory)
+            var info = rpce_stat_t()
+            if rpce_lstat_path(directory.path, &info) != 0 {
+                return errno == ENOENT ? device : nil
+            }
+            guard info.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR), rpce_access_path(directory.path, R_OK | X_OK) == 0,
+                  device == nil || info.st_dev == device else { return nil }
+            device = info.st_dev
+        }
+        return device
+    }
+
+    private var temporaryProofRoots: [String] {
+        #if os(macOS)
+            return ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]
+        #elseif os(Windows)
+            // Proof roots are matched against URL.path spellings, which
+            // use forward slashes on Windows; normalize once here.
+            var temp = FileManager.default.temporaryDirectory.path.replacingOccurrences(of: "\\", with: "/")
+            while temp.hasSuffix("/") { temp.removeLast() }
+            return [temp]
+        #else
+            return ["/tmp"]
+        #endif
+    }
+
+    private func verifiedTemporaryRoot(_ root: String, device: UInt64) -> String? {
+        #if os(Windows)
+            let ancestor = URL(fileURLWithPath: root).resolvingSymlinksInPath().path
+        #else
+            guard let resolved = realpath(root, nil) else { return nil }
+            defer { free(resolved) }
+            let ancestor = String(cString: resolved)
+        #endif
+        var info = rpce_stat_t()
+        #if os(macOS)
+            guard ancestor == (root.hasPrefix("/private/") ? root : "/private" + root),
+                  rpce_lstat_path(ancestor, &info) == 0, info.st_dev == device, info.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR) else { return nil }
+        #else
+            guard ancestor.replacingOccurrences(of: "\\", with: "/") == root.replacingOccurrences(of: "\\", with: "/"),
+                  rpce_lstat_path(ancestor, &info) == 0, info.st_dev == device, info.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR) else { return nil }
+        #endif
+        return ancestor
+    }
+
+    /// Only local macOS temporary storage qualifies. ENOENT elsewhere can mean an offline volume.
+    /// Resolve the system alias alone; walk descendants without following even a dangling link.
+    private func hasMissingTemporaryParent(
+        _ url: URL,
+        device: UInt64,
+        verifiedRoots: inout [String: String]
+    ) throws -> Bool {
+        let path = url.path
+        guard url.isFileURL, url.baseURL == nil, PlatformPath.isAbsoluteNativePath(path), !path.utf8.contains(0),
+              url == URL(fileURLWithPath: path, isDirectory: false), path.hasSuffix("/workspace.json"),
+              let root = temporaryProofRoots.first(where: { path.hasPrefix($0 + "/") })
+        else { return false }
+        let components = path.dropFirst(root.count + 1).split(separator: "/", omittingEmptySubsequences: false)
+        guard components.count >= 2, !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return false }
+        let resolvedRoot: String
+        if let cached = verifiedRoots[root] {
+            resolvedRoot = cached
+        } else {
+            guard let verified = verifiedTemporaryRoot(root, device: device) else { return false }
+            verifiedRoots[root] = verified
+            resolvedRoot = verified
+        }
+        var ancestor = resolvedRoot
+        var info = rpce_stat_t()
+        for component in components.dropLast() {
+            let child = ancestor + "/" + component
+            if rpce_lstat_path(child, &info) != 0 {
+                guard errno == ENOENT, rpce_access_path(ancestor, R_OK | X_OK) == 0 else { return false }
+                // Canonicalization must not traverse an unchecked symlink first.
+                try validateReadOnlyNonReleasePath(url)
+                return rpce_lstat_path(path, &info) != 0 && errno == ENOENT
+            }
+            guard info.st_dev == device, info.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR) else { return false }
+            ancestor = child
+        }
+        return false // An existing parent could be mid-save, even with no document.
+    }
+
     func refreshWorkspace(
         workspaceID: UUID,
         fallbackFileURL: URL,
@@ -1193,22 +1410,21 @@ package struct DomainPersistenceCoordinator {
         )
         let loadEntry: @Sendable (Int) -> Void = { index in
             let entry = uniqueEntries[index]
-            let outcome: BootstrapEntryOutcome
-            if duplicateWorkspaceIDs.contains(entry.workspaceID) {
-                outcome = .unavailable(.init(
+            let outcome: BootstrapEntryOutcome = if duplicateWorkspaceIDs.contains(entry.workspaceID) {
+                .unavailable(.init(
                     workspaceID: entry.workspaceID,
                     fileURL: entry.fileURL,
                     reason: "duplicate_workspace_catalog_id",
-                    fileMetadata: self.fileMetadata(at: entry.fileURL)
+                    fileMetadata: fileMetadata(at: entry.fileURL)
                 ))
-            } else if let result = self.loadWorkspace(workspaceID: entry.workspaceID, fileURL: entry.fileURL) {
-                outcome = .loaded(result.workspace)
+            } else if let result = loadWorkspace(workspaceID: entry.workspaceID, fileURL: entry.fileURL) {
+                .loaded(result.workspace)
             } else {
-                outcome = .unavailable(.init(
+                .unavailable(.init(
                     workspaceID: entry.workspaceID,
                     fileURL: entry.fileURL,
                     reason: "workspace_document_unavailable",
-                    fileMetadata: self.fileMetadata(at: entry.fileURL)
+                    fileMetadata: fileMetadata(at: entry.fileURL)
                 ))
             }
             outcomes.withLock { $0[index] = outcome }
@@ -2542,18 +2758,18 @@ package struct DomainPersistenceCoordinator {
     }
 
     private func fileMetadata(at url: URL) -> DomainFileMetadata {
-        var st = Darwin.stat()
-        guard stat(url.path, &st) == 0 else {
+        var st = rpce_stat_t()
+        guard rpce_stat_path(url.path, &st) == 0 else {
             return .missing
         }
-        let modificationNanoseconds = Int64(st.st_mtimespec.tv_sec) &* 1_000_000_000
-            &+ Int64(st.st_mtimespec.tv_nsec)
+        let modificationNanoseconds = st.st_mtim.tv_sec &* 1_000_000_000
+            &+ st.st_mtim.tv_nsec
         return DomainFileMetadata(
             exists: true,
             byteCount: UInt64(max(0, st.st_size)),
             modificationNanoseconds: modificationNanoseconds,
-            fileSystemNumber: UInt64(bitPattern: Int64(st.st_dev)),
-            fileNumber: UInt64(st.st_ino)
+            fileSystemNumber: st.st_dev,
+            fileNumber: st.st_ino
         )
     }
 
@@ -2844,7 +3060,7 @@ package struct DomainPersistenceCoordinator {
 
 package enum DomainPersistenceLock {
     private static let waitTimeoutNanoseconds: UInt64 = 2_000_000_000
-    private static let retryDelayMicroseconds: useconds_t = 10000
+    private static let retryDelayMicroseconds: UInt32 = 10000
 
     static func withLock<T>(
         at url: URL,
@@ -2855,13 +3071,13 @@ package enum DomainPersistenceLock {
             at: url.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        let descriptor = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
+        let descriptor = rpce_open_at(AT_FDCWD, url.path, O_CREAT | O_RDWR | O_CLOEXEC, UInt32(S_IRUSR | S_IWUSR))
         guard descriptor >= 0 else {
             throw DomainPersistenceError.writeFailed("lock_open_failed_\(errno)")
         }
-        defer { close(descriptor) }
+        defer { _ = rpce_close_fd(descriptor) }
         let deadline = DispatchTime.now().uptimeNanoseconds &+ waitTimeoutNanoseconds
-        while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+        while rpce_flock_fd(descriptor, LOCK_EX | LOCK_NB) != 0 {
             guard errno == EWOULDBLOCK || errno == EAGAIN else {
                 throw DomainPersistenceError.writeFailed("lock_acquire_failed_\(errno)")
             }
@@ -2869,20 +3085,61 @@ package enum DomainPersistenceLock {
             guard DispatchTime.now().uptimeNanoseconds < deadline else {
                 throw DomainPersistenceError.lockTimedOut
             }
-            usleep(retryDelayMicroseconds)
+            Thread.sleep(forTimeInterval: Double(Self.retryDelayMicroseconds) / 1_000_000)
         }
-        defer { flock(descriptor, LOCK_UN) }
+        defer { _ = rpce_flock_fd(descriptor, LOCK_UN) }
         try cancellation?.check()
         return try body()
     }
 
+    /// Creates `directory` and any missing ancestors. Iterative because
+    /// corelibs Foundation's createDirectory(withIntermediateDirectories:)
+    /// may return without creating the intermediates on Windows
+    /// (observed as temp_open_failed_2 from atomicWrite, runs
+    /// 51509193956/51521846195). Ancestors are derived from the path
+    /// string: URL component math (deletingLastPathComponent) does not
+    /// reliably ascend backslash paths under corelibs.
+    static func ensureDirectoryExists(_ directory: URL) throws {
+        let fileManager = FileManager.default
+        var current = directory.path
+        if fileManager.fileExists(atPath: current) { return }
+        var chain: [String] = []
+        while !fileManager.fileExists(atPath: current) {
+            if current.range(of: "^[A-Za-z]:$", options: .regularExpression) != nil { break }
+            chain.append(current)
+            guard let cut = current.lastIndex(where: { $0 == "/" || $0 == "\\" }) else { break }
+            let parent = String(current[..<cut])
+            if parent.isEmpty { break }
+            current = parent
+        }
+        for path in chain.reversed() {
+            try fileManager.createDirectory(atPath: path, withIntermediateDirectories: false)
+        }
+    }
+
+    /// Splits a destination into its directory and a temp sibling name.
+    /// String-based on both separators: corelibs URL component math
+    /// (lastPathComponent/deletingLastPathComponent) does not reliably
+    /// split backslash paths on Windows, which produced temp paths
+    /// under a phantom subdirectory (temp_open_failed_2, run 51529519269).
+    static func temporarySibling(of destination: URL) -> (directory: URL, temporary: URL) {
+        let path = destination.path
+        guard let cut = path.lastIndex(where: { $0 == "/" || $0 == "\\" }) else {
+            let directory = destination.deletingLastPathComponent()
+            return (directory, directory.appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).tmp"))
+        }
+        let directoryPath = String(path[..<cut])
+        let fileName = String(path[path.index(after: cut)...])
+        let directory = URL(fileURLWithPath: directoryPath)
+        return (directory, directory.appendingPathComponent(".\(fileName).\(UUID().uuidString).tmp"))
+    }
+
     static func atomicWrite(_ data: Data, to destination: URL) throws {
-        let directory = destination.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let temporary = directory.appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).tmp")
-        let descriptor = open(temporary.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, S_IRUSR | S_IWUSR)
+        let (directory, temporary) = temporarySibling(of: destination)
+        try ensureDirectoryExists(directory)
+        let descriptor = rpce_open_at(AT_FDCWD, temporary.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, UInt32(S_IRUSR | S_IWUSR))
         guard descriptor >= 0 else {
-            throw DomainPersistenceError.writeFailed("temp_open_failed_\(errno)")
+            throw DomainPersistenceError.writeFailed("temp_open_failed_\(errno):\(temporary.path)")
         }
         var descriptorIsOpen = true
         do {
@@ -2890,7 +3147,7 @@ package enum DomainPersistenceLock {
                 guard let baseAddress = rawBuffer.baseAddress else { return }
                 var written = 0
                 while written < rawBuffer.count {
-                    let count = Darwin.write(
+                    let count = rpce_write_fd(
                         descriptor,
                         baseAddress.advanced(by: written),
                         rawBuffer.count - written
@@ -2898,27 +3155,27 @@ package enum DomainPersistenceLock {
                     guard count > 0 else {
                         throw DomainPersistenceError.writeFailed("write_failed_\(errno)")
                     }
-                    written += count
+                    written += Int(count)
                 }
             }
-            guard fsync(descriptor) == 0 else {
+            guard rpce_fsync_fd(descriptor) == 0 else {
                 throw DomainPersistenceError.writeFailed("fsync_failed_\(errno)")
             }
-            close(descriptor)
+            _ = rpce_close_fd(descriptor)
             descriptorIsOpen = false
-            guard rename(temporary.path, destination.path) == 0 else {
+            guard rpce_rename_path(temporary.path, destination.path) == 0 else {
                 throw DomainPersistenceError.writeFailed("rename_failed_\(errno)")
             }
-            let directoryDescriptor = open(directory.path, O_RDONLY | O_CLOEXEC)
+            let directoryDescriptor = rpce_open_at(AT_FDCWD, directory.path, O_RDONLY | O_CLOEXEC, 0)
             if directoryDescriptor >= 0 {
-                _ = fsync(directoryDescriptor)
-                close(directoryDescriptor)
+                _ = rpce_fsync_fd(directoryDescriptor)
+                _ = rpce_close_fd(directoryDescriptor)
             }
         } catch {
             if descriptorIsOpen {
-                close(descriptor)
+                _ = rpce_close_fd(descriptor)
             }
-            unlink(temporary.path)
+            _ = rpce_unlink_path(temporary.path)
             throw error
         }
     }
@@ -2928,13 +3185,13 @@ package enum DomainPersistenceLock {
     /// Injects a recovery-backup refusal at a persistence entry point, so tests can exercise the
     /// authority's handling on recovery sub-paths that rarely discard bytes in practice.
     package enum DomainPersistenceRecoveryFaultsForTesting {
-        package enum Site: String, Sendable {
+        package enum Site: String {
             case working
             case conflictRebase
             case externalReload
         }
 
-        private static let armed = OSAllocatedUnfairLock<Set<Site>>(initialState: [])
+        private static let armed = PlatformLockedState<Set<Site>>(initialState: [])
 
         package static func arm(_ sites: Set<Site>) {
             armed.withLock { $0 = sites }

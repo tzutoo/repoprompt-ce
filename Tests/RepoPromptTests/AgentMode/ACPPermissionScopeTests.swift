@@ -962,7 +962,7 @@ final class ACPApprovalAvailabilityTests: XCTestCase {
         addTeardownBlock { @MainActor in await context.cleanup() }
         let viewModel = context.window.agentModeViewModel
         let command = try XCTUnwrap(viewModel.runtimeCommand(sessionID: XCTUnwrap(context.session.activeAgentSessionID)))
-        for profile: AgentProviderPermissionProfile in [.mcpSafeDefaults, .userConfigured] {
+        for profile: RepoPromptApp.AgentProviderPermissionProfile in [.mcpSafeDefaults, .userConfigured] {
             context.session.permissionProfile = profile
             let supportsScopedApproval = profile == .userConfigured
             for available in [false, true] {
@@ -1112,7 +1112,7 @@ final class ACPApprovalAvailabilityTests: XCTestCase {
             if let label = testCase.label {
                 XCTAssertEqual(request.sessionApprovalLabel, label)
             }
-            for profile: AgentProviderPermissionProfile in [.mcpSafeDefaults, .userConfigured] {
+            for profile: RepoPromptApp.AgentProviderPermissionProfile in [.mcpSafeDefaults, .userConfigured] {
                 context.session.permissionProfile = profile
                 context.session.enqueuePendingApproval(request)
                 context.session.runState = .waitingForApproval

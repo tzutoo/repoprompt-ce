@@ -1,61 +1,9 @@
 import Foundation
+import RepoPromptAIContracts
+import RepoPromptSettingsCore
 
 enum CursorAgentToolPreferences {
-    enum PermissionLevel: String, CaseIterable {
-        case managedDefault
-        case fullAccess
-
-        var displayName: String {
-            switch self {
-            case .managedDefault:
-                "Default"
-            case .fullAccess:
-                "Full Access"
-            }
-        }
-
-        var detailText: String {
-            switch self {
-            case .managedDefault:
-                "Cursor asks before running tools that need approval. RepoPrompt MCP is injected through the ACP session."
-            case .fullAccess:
-                "RepoPrompt automatically approves Cursor ACP tool permission requests."
-            }
-        }
-
-        var iconName: String {
-            switch self {
-            case .managedDefault:
-                "shield"
-            case .fullAccess:
-                "exclamationmark.shield.fill"
-            }
-        }
-
-        var isWarning: Bool {
-            self == .fullAccess
-        }
-
-        var autoApprovesACPToolPermissions: Bool {
-            self == .fullAccess
-        }
-
-        static func from(rawValue: String?) -> PermissionLevel {
-            guard let raw = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !raw.isEmpty
-            else {
-                return .managedDefault
-            }
-            switch raw.lowercased() {
-            case PermissionLevel.fullAccess.rawValue.lowercased():
-                return .fullAccess
-            case PermissionLevel.managedDefault.rawValue.lowercased():
-                return .managedDefault
-            default:
-                return .managedDefault
-            }
-        }
-    }
+    typealias PermissionLevel = CursorPermissionLevel
 
     private static let permissionLevelKey = "cursorACPToolPermissionLevel"
 

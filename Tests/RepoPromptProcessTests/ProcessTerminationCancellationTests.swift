@@ -1,9 +1,13 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 @testable import RepoPromptProcess
 import XCTest
 
-#if DEBUG
+#if DEBUG && !os(Windows)
     /// Regression coverage for #481: cancelling a task that is waiting on a child must not turn the
     /// SIGTERM → SIGKILL escalation into a busy poll. Both tests count reaper sleeps through the
     /// DEBUG task-local seam; before the fix each count was in the thousands because `Task.sleep`
@@ -186,13 +190,34 @@ import XCTest
         ) async throws {
             let clock = ContinuousClock()
             let deadline = clock.now + timeout
-            while killpg(processGroupID, 0) == 0 || errno == EPERM {
+            while processGroupHasLiveMembers(processGroupID) {
                 guard clock.now < deadline else {
                     XCTFail("process group \(processGroupID) survived cancelled cleanup", file: file, line: line)
                     return
                 }
                 try await Task.sleep(nanoseconds: 20_000_000)
             }
+        }
+
+        /// Whether any non-zombie process remains in the group. On Linux an
+        /// orphaned descendant becomes a zombie under PID 1, which in
+        /// containers (`sleep infinity` init) never reaps it; the descendant
+        /// is dead, so zombies must not count as surviving members.
+        private static func processGroupHasLiveMembers(_ pgid: pid_t) -> Bool {
+            #if os(Linux)
+                guard let entries = try? FileManager.default.contentsOfDirectory(atPath: "/proc") else {
+                    return killpg(pgid, 0) == 0 || errno == EPERM
+                }
+                for name in entries where Int(name) != nil {
+                    guard let stat = try? String(contentsOfFile: "/proc/\(name)/stat", encoding: .utf8),
+                          let close = stat.lastIndex(of: ")") else { continue }
+                    let rest = stat[stat.index(after: close)...].split(separator: " ")
+                    if rest.count > 2, Int(rest[2]) == Int(pgid), rest[0] != "Z" { return true }
+                }
+                return false
+            #else
+                return killpg(pgid, 0) == 0 || errno == EPERM
+            #endif
         }
 
         private static func assertChildReaped(_ pid: pid_t, file: StaticString = #filePath, line: UInt = #line) {
