@@ -137,11 +137,16 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
 
             // FileHandle.fileDescriptor is unavailable on Windows, so the
             // descriptor must come from the spawner (SpawnedProcess fds).
-            guard let descriptor, descriptor >= 0 else {
-                // No descriptor to poll (e.g. Foundation-Process pipes on
-                // Windows): stay inert and leave closing to the owner.
-                return GitProcessPipeMonitorHandle {}
-            }
+            // BISECT (temporary): inert monitor — no poll thread. The
+            // previous descriptor poll-thread variant still crashed the
+            // Windows test bundle seconds into the first git-spawning
+            // test, with zero assertion output. Draining then happens
+            // only via finishReading() after reap; outputs larger than
+            // the pipe buffer will stall until the timeout path, which
+            // surfaces as a hang (CI timeout) rather than a crash and
+            // distinguishes monitor-thread faults from spawn faults.
+            _ = descriptor
+            return GitProcessPipeMonitorHandle {}
             let box = PollBox()
             let thread = Thread {
                 while !box.isStopped {
