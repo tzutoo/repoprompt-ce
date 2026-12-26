@@ -104,37 +104,6 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
             // to join; the spawner retains handle ownership and closing.
             // (On POSIX the cancel handler closes the handle, which is
             // safe there because Darwin FileHandle tracks closed state.)
-            final class PollBox: @unchecked Sendable {
-                private let lock = NSLock()
-                private var stopped = false
-                private var joined = false
-                weak var thread: Thread?
-
-                func stop() {
-                    lock.lock()
-                    stopped = true
-                    lock.unlock()
-                }
-
-                var isStopped: Bool {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    return stopped
-                }
-
-                var isJoined: Bool {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    return joined
-                }
-
-                func markJoined() {
-                    lock.lock()
-                    joined = true
-                    lock.unlock()
-                }
-            }
-
             // FileHandle.fileDescriptor is unavailable on Windows, so the
             // descriptor must come from the spawner (SpawnedProcess fds).
             // BISECT (temporary): inert monitor — no poll thread. The
@@ -146,39 +115,9 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
             // surfaces as a hang (CI timeout) rather than a crash and
             // distinguishes monitor-thread faults from spawn faults.
             _ = descriptor
+            _ = handle
+            _ = read
             return GitProcessPipeMonitorHandle {}
-            let box = PollBox()
-            let thread = Thread {
-                while !box.isStopped {
-                    var revents: Int32 = 0
-                    let ready = rpce_poll_fd(descriptor, RPCE_POLLIN, 25, &revents)
-                    if box.isStopped { break }
-                    if ready > 0 || revents != 0 {
-                        if read() { break }
-                    } else if ready < 0, read() {
-                        break
-                    }
-                }
-                box.stop()
-                // Deliberately do not close the handle here: corelibs
-                // FileHandle.close() does not reliably invalidate the fd,
-                // so the owner's dealloc would close it a second time,
-                // racing fd reuse across spawns. The spawner owns closing.
-                box.markJoined()
-            }
-            box.thread = thread
-            thread.name = "GitProcessPipeDrainPoll"
-            thread.start()
-            return GitProcessPipeMonitorHandle {
-                box.stop()
-                if Thread.current !== box.thread {
-                    // The poller wakes at least every 25ms; wait for it to
-                    // stop dispatching drain reads before proceeding.
-                    while !box.isJoined {
-                        Thread.sleep(forTimeInterval: 0.001)
-                    }
-                }
-            }
         #else
             let source = DispatchSource.makeReadSource(fileDescriptor: descriptor ?? handle.fileDescriptor, queue: .global(qos: .userInitiated))
             #if canImport(Darwin)
