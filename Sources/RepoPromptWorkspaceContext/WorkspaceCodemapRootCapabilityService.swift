@@ -1763,6 +1763,7 @@ package actor WorkspaceCodemapRootCapabilityService {
                     prefix: prefix
                 )
                 guard pre == post else {
+                    print("[diag-auth] mismatch attempt=\(attempt) layoutEq=\(pre.layout == post.layout) fmtEq=\(pre.objectFormat == post.objectFormat) saEq=\(pre.stableAuthority == post.stableAuthority) sceEq=\(pre.sourceClassificationEvidence == post.sourceClassificationEvidence) ns=\(pre.stableAuthority.repositoryNamespace == post.stableAuthority.repositoryNamespace) repoEpoch=\(pre.stableAuthority.repositoryBindingEpoch == post.stableAuthority.repositoryBindingEpoch) wtEpoch=\(pre.stableAuthority.worktreeBindingEpoch == post.stableAuthority.worktreeBindingEpoch) layoutGen=\(pre.stableAuthority.layoutGeneration == post.stableAuthority.layoutGeneration) indexGen=\(pre.stableAuthority.indexGeneration == post.stableAuthority.indexGeneration) checkoutCfg=\(pre.stableAuthority.checkoutConfigurationGeneration == post.stableAuthority.checkoutConfigurationGeneration) attrGen=\(pre.stableAuthority.attributeGeneration == post.stableAuthority.attributeGeneration) sparseGen=\(pre.stableAuthority.sparseGeneration == post.stableAuthority.sparseGeneration) metaGen=\(pre.stableAuthority.metadataGeneration == post.stableAuthority.metadataGeneration)")
                     if attempt == 0 { continue }
                     return .transient(.repositoryChanging)
                 }
@@ -1803,6 +1804,7 @@ package actor WorkspaceCodemapRootCapabilityService {
                 return .terminal(.unsupportedObjectFormat)
             }
         } catch {
+            print("[diag-auth] capture threw: \(error)")
             return .transient(Self.transientReason(for: error, gitService: gitService))
         }
     }
