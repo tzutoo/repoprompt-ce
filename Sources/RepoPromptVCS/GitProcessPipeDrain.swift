@@ -110,7 +110,11 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
                 private let lock = NSLock()
                 private var stopped = false
                 private var joined = false
-                weak var thread: Thread?
+                // Strong: the poller closure captures the box, and the box
+                // must keep the Thread object alive for the whole run —
+                // corelibs Windows threads fault if the Thread deallocates
+                // mid-execution (bundle deaths at suite transitions).
+                var thread: Thread?
 
                 func stop() {
                     lock.lock()
