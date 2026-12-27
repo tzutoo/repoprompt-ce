@@ -81,21 +81,26 @@ public final class ReviewGitRepositoryFixture: Sendable {
         // corelibs rewrites leading-space components and loses the space.
         let separator = root.path.hasSuffix("/") || root.path.hasSuffix("\\") ? "" : "/"
         let fullPath = root.path + separator + relativePath
+        Self.diagProbe("write enter \(fullPath)")
         if let lastSeparator = fullPath.lastIndex(where: { $0 == "/" || $0 == "\\" }) {
             try FileManager.default.createDirectory(
                 atPath: String(fullPath[..<lastSeparator]),
                 withIntermediateDirectories: true
             )
         }
+        Self.diagProbe("write mkdir done \(fullPath)")
         let bytes = Array(contents.utf8)
         let fd = open(fullPath, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+        Self.diagProbe("write open done fd=\(fd) errno=\(errno)")
         guard fd >= 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [
                 NSFilePathErrorKey: fullPath
             ])
         }
         defer { close(fd) }
-        guard fixtureWriteAll(fd, bytes) else {
+        let writeOK = fixtureWriteAll(fd, bytes)
+        Self.diagProbe("write fixtureWriteAll done ok=\(writeOK) bytes=\(bytes.count)")
+        guard writeOK else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [
                 NSFilePathErrorKey: fullPath
             ])
