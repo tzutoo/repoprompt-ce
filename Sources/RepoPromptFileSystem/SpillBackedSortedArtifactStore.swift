@@ -189,7 +189,10 @@ package enum SpillBackedSortedArtifactChecked {
               bounds.header <= maximumFrameByteCount,
               bounds.footer >= 0,
               bounds.footer <= maximumFrameByteCount
-        else { throw format.error(.invalidConfiguration) }
+        else {
+            print("[diag-throw] spill-bounds record=\(bounds.record) final=\(bounds.finalRecord) header=\(bounds.header) footer=\(bounds.footer) maxFrame=\(maximumFrameByteCount) maxRecordInput=\(maximumRecordByteCount)")
+            throw format.error(.invalidConfiguration)
+        }
         return bounds
     }
 
@@ -306,6 +309,7 @@ package final class SpillBackedSortedArtifactStore: @unchecked Sendable {
         resourcePolicy: SpillBackedSortedArtifactResourcePolicy
     ) throws -> SpillBackedSortedArtifactWriter<Format> {
         guard resourcePolicy.isValid else {
+            print("[diag-throw] spill-policy buffered=\(resourcePolicy.maximumBufferedRecordBytes) perBatch=\(resourcePolicy.maximumRecordsPerBatch) recordBytes=\(resourcePolicy.maximumRecordByteCount) openRuns=\(resourcePolicy.maximumOpenRuns) aggregate=\(String(describing: resourcePolicy.maximumAggregateArtifactBytes))")
             throw format.error(.invalidConfiguration)
         }
         let formatBounds = try SpillBackedSortedArtifactChecked.formatBounds(
