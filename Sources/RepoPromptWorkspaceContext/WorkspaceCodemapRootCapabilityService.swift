@@ -2022,17 +2022,25 @@ package actor WorkspaceCodemapRootCapabilityService {
     }
 
     private static func directoryState(at url: URL) -> DirectoryState {
-        guard url.isFileURL, PlatformPath.isAbsoluteNativePath(url.path) else { return .invalid }
+        guard url.isFileURL, PlatformPath.isAbsoluteNativePath(url.path) else {
+            print("[diag-dirstate] invalid-url path=\(url.path)")
+            return .invalid
+        }
         var statValue = stat()
         guard lstat(url.path, &statValue) == 0 else {
+            print("[diag-dirstate] lstat-failed path=\(url.path) errno=\(errno)")
             return switch errno {
             case ENOENT, ENOTDIR: .missing
             case EACCES, EPERM: .permissionDenied
             default: .invalid
             }
         }
-        guard (statValue.st_mode & S_IFMT) == S_IFDIR else { return .invalid }
+        guard (statValue.st_mode & S_IFMT) == S_IFDIR else {
+            print("[diag-dirstate] not-dir path=\(url.path) mode=\(statValue.st_mode)")
+            return .invalid
+        }
         guard PlatformPOSIX.access(url.path, R_OK | X_OK) == 0 else {
+            print("[diag-dirstate] access-failed path=\(url.path) errno=\(errno)")
             return errno == EACCES || errno == EPERM ? .permissionDenied : .invalid
         }
         return .valid
