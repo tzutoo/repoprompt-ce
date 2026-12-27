@@ -6,7 +6,6 @@
 
 #include <errno.h>
 #include <stdio.h>
-#include <stdarg.h>
 #include <string.h>
 
 #if defined(_WIN32)
@@ -377,23 +376,6 @@ static int rpce_dup_fd_via_handle(int fd) {
     return duplicated;
 }
 
-/* Temporary diagnostics (RPCE_DIAG_PROBES=1): appends to $RPCE_DIAG_LOG.
-   Remove once the Windows poll-loop death is root-caused. */
-static void rpce_diag_log(const char *format, ...) {
-    const char *enabled = getenv("RPCE_DIAG_PROBES");
-    if (!enabled || !enabled[0] || enabled[0] == '0') return;
-    const char *path = getenv("RPCE_DIAG_LOG");
-    if (!path || !path[0]) path = "rpce-probes.log";
-    FILE *log = fopen(path, "a");
-    if (!log) return;
-    va_list args;
-    va_start(args, format);
-    vfprintf(log, format, args);
-    va_end(args);
-    fputc('\n', log);
-    fclose(log);
-}
-
 int rpce_windows_spawn(const char *command, char *const *arguments, char *const *env_pairs,
                        const char *cwd, int merge_stderr,
                        int32_t *out_pid, int *out_stdin_fd, int *out_stdout_fd, int *out_stderr_fd) {
@@ -491,11 +473,8 @@ int rpce_windows_spawn(const char *command, char *const *arguments, char *const 
         if (process_info.hThread) CloseHandle(process_info.hThread);
         if (pid != 0 && rpce_register_child((int64_t)pid, process_info.hProcess) == 0) {
             int stdin_fd = _open_osfhandle((intptr_t)stdin_write, _O_BINARY);
-            rpce_diag_log("[rpce-probe] spawn stdin_fd=%d tid=%lu", stdin_fd, (unsigned long)GetCurrentThreadId());
             int stdout_fd = _open_osfhandle((intptr_t)stdout_read, _O_BINARY);
-            rpce_diag_log("[rpce-probe] spawn stdout_fd=%d tid=%lu", stdout_fd, (unsigned long)GetCurrentThreadId());
             int stderr_fd = merge_stderr ? rpce_dup_fd_via_handle(stdout_fd) : _open_osfhandle((intptr_t)stderr_read, _O_BINARY);
-            rpce_diag_log("[rpce-probe] spawn stderr_fd=%d pid=%lu tid=%lu", stderr_fd, (unsigned long)pid, (unsigned long)GetCurrentThreadId());
             if (stdin_fd >= 0 && stdout_fd >= 0 && stderr_fd >= 0) {
                 *out_pid = (int32_t)pid;
                 *out_stdin_fd = stdin_fd;

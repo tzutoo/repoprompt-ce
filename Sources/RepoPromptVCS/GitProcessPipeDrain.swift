@@ -99,10 +99,12 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
             // FileHandle.readabilityHandler crashes the bundle when the
             // corelibs monitor watches anonymous-pipe CRT descriptors.
             // Poll the descriptor with the shim's PeekNamedPipe-based
-            // rpce_poll_fd on a GCD worker instead of a Foundation Thread:
-            // Thread-based polling deterministically killed the Windows
-            // test bundle at suite transitions, while inert monitoring
-            // (same drains, no poller) completed thousands of spawns.
+            // rpce_poll_fd on a GCD worker (Foundation Thread executors
+            // were also tried; executor choice does not affect the path).
+            // Note: earlier bundle deaths attributed to this poller were
+            // actually the test fixture's variadic ucrt open() call —
+            // file probes proved the poller innocent (see
+            // ReviewGitRepositoryFixture.write).
             // Preserves the monitor contract: cancel stops the poller and
             // waits for it to join; the spawner retains handle ownership
             // and closing. (On POSIX the cancel handler closes the handle,
