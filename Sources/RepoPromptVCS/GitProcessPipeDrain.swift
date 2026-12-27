@@ -99,10 +99,13 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
             // FileHandle.readabilityHandler crashes the bundle when the
             // corelibs monitor watches anonymous-pipe CRT descriptors.
             // Poll the descriptor with the shim's PeekNamedPipe-based
-            // rpce_poll_fd on a dedicated thread instead, preserving the
-            // monitor contract: cancel stops the poller and waits for it
-            // to join; the spawner retains handle ownership and closing.
-            // (On POSIX the cancel handler closes the handle, which is
+            // rpce_poll_fd on a GCD worker instead of a Foundation Thread:
+            // Thread-based polling deterministically killed the Windows
+            // test bundle at suite transitions, while inert monitoring
+            // (same drains, no poller) completed thousands of spawns.
+            // Preserves the monitor contract: cancel stops the poller and
+            // waits for it to join; the spawner retains handle ownership
+            // and closing. (On POSIX the cancel handler closes the handle,
             // safe there because Darwin FileHandle tracks closed state.)
             // FileHandle.fileDescriptor is unavailable on Windows, so the
             // descriptor must come from the spawner (SpawnedProcess fds).
@@ -110,11 +113,6 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
                 private let lock = NSLock()
                 private var stopped = false
                 private var joined = false
-                // Strong: the poller closure captures the box, and the box
-                // must keep the Thread object alive for the whole run —
-                // corelibs Windows threads fault if the Thread deallocates
-                // mid-execution (bundle deaths at suite transitions).
-                var thread: Thread?
 
                 func stop() {
                     lock.lock()
@@ -147,7 +145,10 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
                 return GitProcessPipeMonitorHandle {}
             }
             let box = PollBox()
-            let thread = Thread {
+            let queue = DispatchQueue(label: "RepoPromptVCS.GitProcessPipeDrainPoll", qos: .userInitiated)
+            let specificKey = DispatchSpecificKey<UInt8>()
+            queue.setSpecific(key: specificKey, value: 1)
+            queue.async {
                 while !box.isStopped {
                     var revents: Int32 = 0
                     let ready = rpce_poll_fd(descriptor, RPCE_POLLIN, 25, &revents)
@@ -161,14 +162,12 @@ package final class GitProcessPipeDrain: @unchecked Sendable {
                 box.stop()
                 box.markJoined()
             }
-            box.thread = thread
-            thread.name = "GitProcessPipeDrainPoll"
-            thread.start()
             return GitProcessPipeMonitorHandle {
                 box.stop()
-                if Thread.current !== box.thread {
-                    // The poller wakes at least every 25ms; wait for it to
-                    // stop dispatching drain reads before proceeding.
+                // The poller wakes at least every 25ms; wait for it to
+                // stop dispatching drain reads before proceeding. Skip the
+                // wait when invoked from the poller itself (drain-limit path).
+                if DispatchQueue.getSpecific(key: specificKey) == nil {
                     while !box.isJoined {
                         Thread.sleep(forTimeInterval: 0.001)
                     }
