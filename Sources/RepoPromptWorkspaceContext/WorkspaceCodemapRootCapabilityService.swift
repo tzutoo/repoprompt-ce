@@ -2231,11 +2231,26 @@ package actor WorkspaceCodemapRootCapabilityService {
         guard PlatformPath.isAbsoluteNativePath(path), !path.utf8.contains(0) else {
             throw POSIXError(.EINVAL)
         }
-        let components = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        guard !components.isEmpty, components.count <= 1024 else {
+        let segments = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard !segments.isEmpty, segments.count <= 1024 else {
             throw POSIXError(.EINVAL)
         }
-        let rootDescriptor = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        // Open the path's own root prefix ("/", a drive root, or a UNC
+        // server root) and walk the remaining components from there.
+        // Opening "/" unconditionally fails on Windows drive paths.
+        let rootPath: String
+        let components: ArraySlice<String>
+        if path.hasPrefix("//") {
+            rootPath = "//" + segments[0]
+            components = segments.dropFirst()
+        } else if path.hasPrefix("/") {
+            rootPath = "/"
+            components = segments[...]
+        } else {
+            rootPath = segments[0] + "/"
+            components = segments.dropFirst()
+        }
+        let rootDescriptor = PlatformPOSIX.open(rootPath, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
         guard rootDescriptor >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
