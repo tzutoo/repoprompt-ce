@@ -343,14 +343,7 @@ import XCTest
             try FileManager.default.removeItem(at: marker)
             // The offline transport intentionally cannot speak Git. Its marker
             // proves that an explicitly requested fetch still reaches transport.
-            // TEMP-DIAG: surface the product fetch result for Windows diagnosis.
-            let (fetchOut, fetchErr, fetchCode) = try await GitService().runGitDataForTesting(
-                ["fetch", "--all", "--prune"], at: repo
-            )
-            print("[diag-fetch] code=\(fetchCode) stdout=\(String(decoding: fetchOut, as: UTF8.self)) stderr=\(String(decoding: fetchErr, as: UTF8.self))")
-            do { try await GitService().fetch(at: repo) } catch {
-                print("[diag-fetch] fetch() threw: \(error)")
-            }
+            do { try await GitService().fetch(at: repo) } catch {}
             XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path), "explicit fetch control")
             await status.shutdown()
         }

@@ -192,7 +192,7 @@ package actor CLIEnvironmentCache {
             return await fallbackEnv("Login shell capture failed or timed out")
         }
         if captureMode == .interactiveLoginShell,
-           pathLooksInsufficient(captured["PATH"])
+           pathLooksInsufficient(captured[pathVariableKey(in: captured)])
         {
             log("Captured PATH is minimal; retrying without interactive flag", enabled: enableLogging)
             if let retry = await captureEnvironment(
@@ -432,13 +432,22 @@ package actor CLIEnvironmentCache {
         var finalEnv = mergeEnvironments(primary: captured, fallback: baseEnv)
         let home = finalEnv["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
         finalEnv["HOME"] = home
-        let fallbackPath: String = if let existing = finalEnv["PATH"], !existing.isEmpty {
+        // Windows environment blocks are case-insensitive and carry the
+        // PATH variable as "Path". Reading only "PATH" misses it, and
+        // writing "PATH" next to the surviving "Path" creates duplicate
+        // block entries where the POSIX fallback string can shadow the
+        // real PATH for child processes (breaking git helper spawns).
+        let pathKey = Self.pathVariableKey(in: finalEnv)
+        let fallbackPath: String = if let existing = finalEnv[pathKey], !existing.isEmpty {
             existing
         } else {
             await defaultSystemPathAsync() ?? fallbackSystemPath
         }
         let enriched = enrichedPath(existing: fallbackPath, home: home, enableLogging: enableLogging)
-        finalEnv["PATH"] = enriched
+        finalEnv[pathKey] = enriched
+        for duplicateKey in ["PATH", "Path"] where duplicateKey != pathKey {
+            finalEnv[duplicateKey] = nil
+        }
         return finalEnv
     }
 
@@ -448,6 +457,18 @@ package actor CLIEnvironmentCache {
                 continuation.resume(returning: defaultSystemPath())
             }
         }
+    }
+
+    /// The spelling under which the PATH variable is present in `environment`
+    /// ("PATH" anywhere, "Path" on Windows), or the platform default.
+    private static func pathVariableKey(in environment: [String: String]) -> String {
+        if environment["PATH"] != nil { return "PATH" }
+        if environment["Path"] != nil { return "Path" }
+        #if os(Windows)
+            return "Path"
+        #else
+            return "PATH"
+        #endif
     }
 
     private static func mergeEnvironments(primary: [String: String], fallback: [String: String]) -> [String: String] {
