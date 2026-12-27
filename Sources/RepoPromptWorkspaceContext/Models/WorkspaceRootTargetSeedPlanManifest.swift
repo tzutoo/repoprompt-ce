@@ -349,7 +349,10 @@ private enum WorkspaceRootTargetSeedPlanCodec {
         payload.append(header.suppliedCreationCutProvenanceBytes == nil ? 0 : 1)
         guard payload.count <= maximumHeaderPayloadByteCount,
               let payloadCount = UInt32(exactly: payload.count)
-        else { throw WorkspaceRootTargetSeedPlanManifestError.invalidConfiguration }
+        else {
+            print("[diag-throw] seedplan-payload count=\(payload.count)")
+            throw WorkspaceRootTargetSeedPlanManifestError.invalidConfiguration
+        }
         var frame = magic
         append(header.schemaVersion, to: &frame)
         append(payloadCount, to: &frame)
@@ -754,7 +757,10 @@ final class WorkspaceRootTargetSeedPlanManifestStore: @unchecked Sendable {
         header: WorkspaceRootTargetSeedPlanManifestHeader,
         resourcePolicy: WorkspaceRootTargetSeedPlanResourcePolicy = .default
     ) throws -> WorkspaceRootTargetSeedPlanManifestWriter {
-        guard resourcePolicy.isValid else { throw WorkspaceRootTargetSeedPlanManifestError.invalidConfiguration }
+        guard resourcePolicy.isValid else {
+            print("[diag-throw] seedplan-policy buffered=\(resourcePolicy.maximumBufferedRecordBytes) perBatch=\(resourcePolicy.maximumRecordsPerBatch) recordBytes=\(resourcePolicy.maximumRecordByteCount) openRuns=\(resourcePolicy.maximumOpenRuns) maxRecord=\(WorkspaceRootTargetSeedPlanCodec.maximumRecordPayloadByteCount)")
+            throw WorkspaceRootTargetSeedPlanManifestError.invalidConfiguration
+        }
         _ = try WorkspaceRootTargetSeedPlanCodec.encodeHeader(header)
         let writer = try spillStore.makeWriter(
             format: WorkspaceRootTargetSeedPlanSpillFormat(),
