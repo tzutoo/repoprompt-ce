@@ -81,8 +81,7 @@ package struct WorkspaceRootNamespaceRootIdentity: Hashable {
             throw WorkspaceRootNamespaceManifestError.io(operation: "root-lstat", code: errno)
         }
         canonicalPathBytes = canonicalURL.withUnsafeFileSystemRepresentation { pointer in
-            print("[diag-root] representation nil=\(pointer == nil) path=\(canonicalURL.path)")
-            return pointer.map { Data(bytes: $0, count: strlen($0)) } ?? Data()
+            pointer.map { Data(bytes: $0, count: strlen($0)) } ?? Data()
         }
         device = safeDeviceID(status.st_dev)
         inode = UInt64(status.st_ino)

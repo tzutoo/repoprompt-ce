@@ -177,7 +177,7 @@ package struct WorkspaceReadableFileService {
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let expanded = (trimmed as NSString).expandingTildeInPath
-        guard expanded.hasPrefix("/") else { return nil }
+        guard PlatformPath.isAbsoluteNativePath(expanded) else { return nil }
         return expanded
     }
 
@@ -286,7 +286,7 @@ package struct WorkspaceReadableFileService {
     private func resolveExternalPath(_ path: String) async throws -> WorkspaceReadableFileResolution {
         try Task.checkCancellation()
         let normalized = normalizedInput(path)
-        guard normalized.hasPrefix("/"), isAlwaysReadableExternalPath(normalized) else { return .noCandidate }
+        guard PlatformPath.isAbsoluteNativePath(normalized), isAlwaysReadableExternalPath(normalized) else { return .noCandidate }
         let absolutePath = Self.canonicalizedExternalReadPath(normalized)
         guard isAlwaysReadableExternalPath(absolutePath) else { return .noCandidate }
         var isDirectory: ObjCBool = false
@@ -296,7 +296,7 @@ package struct WorkspaceReadableFileService {
         try Task.checkCancellation()
         let displayPath = displayPath(forExternalPath: absolutePath)
         if isDirectory.boolValue { return .folder(displayPath: displayPath) }
-        guard path.hasPrefix("/") else { return .noCandidate }
+        guard PlatformPath.isAbsoluteNativePath(path) else { return .noCandidate }
         return .external(WorkspaceExternalReadableFile(absolutePath: absolutePath, displayPath: displayPath))
     }
 
@@ -306,7 +306,7 @@ package struct WorkspaceReadableFileService {
 
     package func isAlwaysReadableExternalPath(_ userPath: String) -> Bool {
         let normalized = normalizedInput(userPath)
-        guard normalized.hasPrefix("/") else { return false }
+        guard PlatformPath.isAbsoluteNativePath(normalized) else { return false }
         let directories = AgentSupportDirectoryCatalog.effectiveAlwaysReadableDirectories(homeDirectoryURL: homeDirectoryURL)
         return directories.contains { AgentSupportDirectoryCatalog.contains(absolutePath: normalized, in: $0) }
     }
@@ -328,7 +328,7 @@ package struct WorkspaceReadableFileService {
             try Task.checkCancellation()
             let homeDirectoryURL = URL(fileURLWithPath: homeDirectoryPath)
             let normalizedPath = AgentSupportDirectoryCatalog.normalizedPath(for: path)
-            guard normalizedPath.hasPrefix("/") else {
+            guard PlatformPath.isAbsoluteNativePath(normalizedPath) else {
                 throw FileSystemError.invalidRelativePath
             }
 
@@ -360,7 +360,7 @@ package struct WorkspaceReadableFileService {
             defer { _ = PlatformPOSIX.close(descriptor) }
             let openedPath = try Self.openedFilePath(fileDescriptor: descriptor)
             let canonicalOpenedPath = Self.canonicalizedExternalReadPath(openedPath)
-            guard canonicalOpenedPath.hasPrefix("/"), canonicalAllowlist.contains(where: {
+            guard PlatformPath.isAbsoluteNativePath(canonicalOpenedPath), canonicalAllowlist.contains(where: {
                 Self.isWithinCanonicalDirectory(canonicalOpenedPath, directoryPath: $0)
             }) else {
                 throw FileSystemError.invalidRelativePath

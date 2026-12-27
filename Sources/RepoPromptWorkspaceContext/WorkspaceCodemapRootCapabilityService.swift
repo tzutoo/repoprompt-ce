@@ -227,12 +227,12 @@ struct WorkspaceCodemapSourceAuthorityToken: Hashable {
     }
 
     private static func standardizedAbsoluteRootPath(_ path: String) -> String? {
-        guard path.hasPrefix("/"), !StandardizedPath.containsNUL(path) else { return nil }
+        guard PlatformPath.isAbsoluteNativePath(path), !StandardizedPath.containsNUL(path) else { return nil }
         return StandardizedPath.absolute(path)
     }
 
     private static func standardizedSafeRelativePath(_ path: String) -> String? {
-        guard !path.isEmpty, !path.hasPrefix("/"), !StandardizedPath.containsNUL(path) else { return nil }
+        guard !path.isEmpty, !PlatformPath.isAbsoluteNativePath(path), !StandardizedPath.containsNUL(path) else { return nil }
         let standardized = StandardizedPath.relative(path)
         guard standardized != ".", standardized != "..", !standardized.hasPrefix("../") else { return nil }
         return standardized
@@ -489,7 +489,7 @@ package actor WorkspaceCodemapRootCapabilityService {
         loadedRootURL: URL
     ) async -> WorkspaceCodemapGitEligibilityPreflightResult {
         let loadedRoot = loadedRootURL.standardizedFileURL
-        guard loadedRoot.isFileURL, loadedRoot.path.hasPrefix("/") else {
+        guard loadedRoot.isFileURL, PlatformPath.isAbsoluteNativePath(loadedRoot.path) else {
             return .terminalUnavailable(.invalidLoadedRootContainment)
         }
         switch directoryState(at: loadedRoot) {
@@ -1686,7 +1686,7 @@ package actor WorkspaceCodemapRootCapabilityService {
         evidence: WorkspaceCodemapRootEligibilityEvidence?
     ) async -> Resolution {
         let loadedRoot = loadedRootURL.standardizedFileURL
-        guard loadedRoot.isFileURL, loadedRoot.path.hasPrefix("/") else {
+        guard loadedRoot.isFileURL, PlatformPath.isAbsoluteNativePath(loadedRoot.path) else {
             return .terminal(.invalidLoadedRootContainment)
         }
         switch Self.directoryState(at: loadedRoot) {
@@ -2022,7 +2022,7 @@ package actor WorkspaceCodemapRootCapabilityService {
     }
 
     private static func directoryState(at url: URL) -> DirectoryState {
-        guard url.isFileURL, url.path.hasPrefix("/") else { return .invalid }
+        guard url.isFileURL, PlatformPath.isAbsoluteNativePath(url.path) else { return .invalid }
         var statValue = stat()
         guard lstat(url.path, &statValue) == 0 else {
             return switch errno {
@@ -2099,7 +2099,7 @@ package actor WorkspaceCodemapRootCapabilityService {
         if let configuredAttributesFile {
             // `git config --path --get core.attributesFile` expands `~` to an absolute path, while
             // relative values remain relative and `git check-attr` resolves them from the worktree root.
-            let configuredURL = configuredAttributesFile.hasPrefix("/")
+            let configuredURL = PlatformPath.isAbsoluteNativePath(configuredAttributesFile)
                 ? URL(fileURLWithPath: configuredAttributesFile)
                 : layout.workTreeRoot.appendingPathComponent(configuredAttributesFile)
             urls.append(configuredURL.standardizedFileURL)
@@ -2148,7 +2148,7 @@ package actor WorkspaceCodemapRootCapabilityService {
     }
 
     private static func safeRepositoryRelativePath(_ path: String) -> String? {
-        guard !path.isEmpty, !path.hasPrefix("/"), !StandardizedPath.containsNUL(path) else { return nil }
+        guard !path.isEmpty, !PlatformPath.isAbsoluteNativePath(path), !StandardizedPath.containsNUL(path) else { return nil }
         let standardized = StandardizedPath.relative(path)
         guard standardized != ".", standardized != "..", !standardized.hasPrefix("../") else { return nil }
         return standardized
@@ -2228,7 +2228,7 @@ package actor WorkspaceCodemapRootCapabilityService {
         missingAllowed: Bool
     ) throws -> DescriptorEvidence? {
         let path = Self.normalizedSystemAliasPath(url.standardizedFileURL.path)
-        guard path.hasPrefix("/"), !path.utf8.contains(0) else {
+        guard PlatformPath.isAbsoluteNativePath(path), !path.utf8.contains(0) else {
             throw POSIXError(.EINVAL)
         }
         let components = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)

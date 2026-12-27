@@ -75,7 +75,7 @@ extension WorkspaceFileContextStore {
             setTerminalOutcome("blocked")
             return .blocked
         }
-        guard (trimmed as NSString).expandingTildeInPath.hasPrefix("/") else {
+        guard PlatformPath.isAbsoluteNativePath((trimmed as NSString).expandingTildeInPath) else {
             setTerminalOutcome("noCandidate")
             return .noCandidate
         }
@@ -722,7 +722,7 @@ extension WorkspaceFileContextStore {
             }
 
             let absolutePath = artifact.absolutePath
-            guard absolutePath.hasPrefix("/"),
+            guard PlatformPath.isAbsoluteNativePath(absolutePath),
                   !StandardizedPath.containsNUL(absolutePath),
                   StandardizedPath.isDescendant(absolutePath, of: request.root.standardizedFullPath),
                   absolutePath != request.root.standardizedFullPath
@@ -876,7 +876,7 @@ extension WorkspaceFileContextStore {
             append(root: root, relativePath: relativePath)
         }
 
-        if standardized.hasPrefix("/") {
+        if PlatformPath.isAbsoluteNativePath(standardized) {
             appendAbsolute(standardized)
             return .candidates(candidates)
         }

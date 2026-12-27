@@ -3,6 +3,7 @@ import RepoPromptDomainRuntime
 import RepoPromptFileSystem
 import RepoPromptFoundation
 import RepoPromptInstrumentation
+import RepoPromptPlatform
 import RepoPromptSettingsCore
 import RepoPromptWorkspaceCore
 
@@ -658,9 +659,9 @@ package struct WorkspaceRootBindingProjection: Equatable {
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return rawPath }
         let expanded = (trimmed as NSString).expandingTildeInPath
-        let standardized = expanded.hasPrefix("/") ? StandardizedPath.absolute(expanded) : StandardizedPath.relative(expanded)
+        let standardized = PlatformPath.isAbsoluteNativePath(expanded) ? StandardizedPath.absolute(expanded) : StandardizedPath.relative(expanded)
 
-        if standardized.hasPrefix("/") {
+        if PlatformPath.isAbsoluteNativePath(standardized) {
             if pathIsUnderAnyPhysicalRoot(standardized) {
                 return standardized
             }

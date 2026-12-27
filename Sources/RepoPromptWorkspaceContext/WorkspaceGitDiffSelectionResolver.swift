@@ -1,5 +1,6 @@
 import Foundation
 import RepoPromptFoundation
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
 
 package enum SelectedGitDiffFolderPolicy {
@@ -113,7 +114,7 @@ package enum WorkspaceGitDiffSelectionResolver {
                 continue
             }
             let normalized = normalizeUserInput(raw)
-            guard normalized.hasPrefix("/") else {
+            guard PlatformPath.isAbsoluteNativePath(normalized) else {
                 unresolved.append(raw)
                 continue
             }

@@ -122,7 +122,7 @@ package actor GitWorkspaceMetadataMonitor {
         private static func canonicalEventPathPreservingFinalComponent(_ eventPath: String) -> String? {
             let rawURL = URL(fileURLWithPath: eventPath).standardizedFileURL
             guard rawURL.isFileURL,
-                  rawURL.path.hasPrefix("/"),
+                  PlatformPath.isAbsoluteNativePath(rawURL.path),
                   !rawURL.path.contains("\0")
             else { return nil }
             guard rawURL.path != "/" else { return "/" }
@@ -617,7 +617,7 @@ package actor GitWorkspaceMetadataMonitor {
             // replace, and delete events.
             let targetURL = rawPath.resolvingSymlinksInPath().standardizedFileURL
             guard targetURL.isFileURL,
-                  targetURL.path.hasPrefix("/"),
+                  PlatformPath.isAbsoluteNativePath(targetURL.path),
                   !targetURL.path.contains("\0")
             else {
                 throw GitWorkspaceMetadataMonitorError.invalidPath
@@ -657,7 +657,7 @@ package actor GitWorkspaceMetadataMonitor {
     ) throws -> WatchTarget {
         let root = repositoryRoot.resolvingSymlinksInPath().standardizedFileURL
         guard root.isFileURL,
-              root.path.hasPrefix("/"),
+              PlatformPath.isAbsoluteNativePath(root.path),
               !root.path.contains("\0")
         else { throw GitWorkspaceMetadataMonitorError.invalidPath }
         var isDirectory: ObjCBool = false

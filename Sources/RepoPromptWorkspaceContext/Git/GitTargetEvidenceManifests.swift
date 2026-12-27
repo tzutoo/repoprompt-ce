@@ -588,7 +588,11 @@ enum GitTargetEvidenceManifestCodec {
     }
 
     private static func validAbsolutePath(_ path: Data) -> Bool {
-        !path.isEmpty && path.first == UInt8(ascii: "/") && !path.contains(0)
+        // Platform absoluteness: Windows canonical paths start with a
+        // drive letter ("C:/..."), not "/". PlatformPath is the single
+        // authority for native absoluteness.
+        !path.isEmpty && !path.contains(0)
+            && PlatformPath.isAbsoluteNativePath(String(decoding: path, as: UTF8.self))
     }
 
     private static func decodeHeader(

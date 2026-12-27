@@ -146,7 +146,7 @@ extension WorkspaceFileContextStore {
         let expanded = (trimmed as NSString).expandingTildeInPath
         let standardizedInput = (expanded as NSString).standardizingPath
         let roots = rootRefs(scope: rootScope)
-        if standardizedInput.hasPrefix("/") {
+        if PlatformPath.isAbsoluteNativePath(standardizedInput) {
             appendAbsoluteCandidate(standardizedInput)
             let pseudoAlias = standardizedInput.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             switch WorkspaceAliasResolver.resolve(userPath: pseudoAlias, roots: roots, options: RootAliasOptions(requireRemainder: true)) {
@@ -231,7 +231,7 @@ extension WorkspaceFileContextStore {
         let expanded = (trimmed as NSString).expandingTildeInPath
         let standardized = StandardizedPath.absolute(expanded)
 
-        if standardized.hasPrefix("/") {
+        if PlatformPath.isAbsoluteNativePath(standardized) {
             #if DEBUG || EDIT_FLOW_PERF
                 exactCatalogLookupRoute = "absolute"
             #endif

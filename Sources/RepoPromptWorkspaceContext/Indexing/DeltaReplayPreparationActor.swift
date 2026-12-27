@@ -1,5 +1,6 @@
 import Foundation
 import RepoPromptFileSystem
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
 #if (DEBUG || EDIT_FLOW_PERF) && canImport(os)
     import os
@@ -114,7 +115,7 @@ package enum FileSystemDeltaPreparation {
         inRoot standardizedRoot: String
     ) -> (relativePath: String, absolutePath: String)? {
         let rawRelativePath = rawRelativePath(for: delta)
-        guard !rawRelativePath.hasPrefix("/") else { return nil }
+        guard !PlatformPath.isAbsoluteNativePath(rawRelativePath) else { return nil }
         let relativePath = standardizedRelativePath(for: delta)
         let joined = StandardizedPath.join(
             standardizedRoot: standardizedRoot,

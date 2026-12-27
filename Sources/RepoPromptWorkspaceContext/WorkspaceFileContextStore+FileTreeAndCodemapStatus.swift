@@ -299,7 +299,7 @@ extension WorkspaceFileContextStore {
 
     func directAbsoluteLookup(_ userPath: String, rootScope: WorkspaceLookupRootScope) -> WorkspacePathLookupResult? {
         let expanded = (userPath as NSString).expandingTildeInPath
-        guard expanded.hasPrefix("/") else { return nil }
+        guard PlatformPath.isAbsoluteNativePath(expanded) else { return nil }
         let standardizedPath = StandardizedPath.absolute(expanded)
         guard let root = rootsForPathLookup(scope: rootScope)
             .filter({ candidate in
@@ -314,7 +314,7 @@ extension WorkspaceFileContextStore {
 
     func directUnambiguousRelativeLookup(_ userPath: String, rootScope: WorkspaceLookupRootScope) -> WorkspacePathLookupResult? {
         let expanded = (userPath as NSString).expandingTildeInPath
-        guard !expanded.hasPrefix("/") else { return nil }
+        guard !PlatformPath.isAbsoluteNativePath(expanded) else { return nil }
         let relativePath = StandardizedPath.relative(expanded)
         guard !relativePath.isEmpty else { return nil }
         let matches = rootsForPathLookup(scope: rootScope).compactMap { root in

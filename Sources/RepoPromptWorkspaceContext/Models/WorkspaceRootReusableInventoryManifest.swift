@@ -406,7 +406,6 @@ private struct WorkspaceRootReusableInventoryCanonicalFormat: SpillBackedSortedA
 
     func encodeFinalHeader(_ header: Data) throws -> Data {
         guard header.count == PlatformCrypto.sha256ByteCount else {
-            print("[diag-throw] inventory-finalheader count=\(header.count) expected=\(PlatformCrypto.sha256ByteCount)")
             throw WorkspaceRootReusableInventoryManifestError.invalidConfiguration
         }
         var data = Data("RPRINFC1".utf8)
@@ -476,7 +475,6 @@ final class WorkspaceRootReusableInventoryManifestStore: @unchecked Sendable {
         resourcePolicy: WorkspaceRootReusableInventoryResourcePolicy = .default
     ) throws -> WorkspaceRootReusableInventoryManifestWriter {
         guard resourcePolicy.isValid else {
-            print("[diag-throw] inventory-policy buffered=\(resourcePolicy.maximumBufferedRecordBytes) perBatch=\(resourcePolicy.maximumRecordsPerBatch) recordBytes=\(resourcePolicy.maximumRecordByteCount) openRuns=\(resourcePolicy.maximumOpenRuns) maxRecord=\(WorkspaceRootReusableInventoryManifestCodec.maximumRecordPayloadByteCount)")
             throw WorkspaceRootReusableInventoryManifestError.invalidConfiguration
         }
         _ = try WorkspaceRootReusableInventoryManifestCodec.encodeHeader(header)
@@ -924,10 +922,7 @@ private enum WorkspaceRootReusableInventoryManifestCodec {
               header.catalogPolicyDigest.count == PlatformCrypto.sha256ByteCount,
               !commandFormat.isEmpty, commandFormat.count <= maximumHeaderPayloadByteCount,
               header.treeOID.objectFormat == header.objectFormat
-        else {
-            print("[diag-throw] inventory-header schema=\(header.schemaVersion) compatLen=\(compatibilityDomain.count) compatDigest=\(header.compatibilityDigest.count) rawDigest=\(header.rawStandardOutputDigest.count) policyDigest=\(header.catalogPolicyDigest.count) cmdLen=\(commandFormat.count) treeFmt=\(header.treeOID.objectFormat) hdrFmt=\(header.objectFormat) shaCount=\(PlatformCrypto.sha256ByteCount) max=\(maximumHeaderPayloadByteCount)")
-            throw WorkspaceRootReusableInventoryManifestError.invalidConfiguration
-        }
+        else { throw WorkspaceRootReusableInventoryManifestError.invalidConfiguration }
         var payload = Data()
         try append(compatibilityDomain, to: &payload)
         try append(header.compatibilityDigest, to: &payload)
@@ -938,7 +933,6 @@ private enum WorkspaceRootReusableInventoryManifestCodec {
         try append(header.rawStandardOutputDigest, to: &payload)
         try append(header.catalogPolicyDigest, to: &payload)
         guard payload.count <= maximumHeaderPayloadByteCount, let count = UInt32(exactly: payload.count) else {
-            print("[diag-throw] inventory-payload count=\(payload.count)")
             throw WorkspaceRootReusableInventoryManifestError.invalidConfiguration
         }
         var frame = magic

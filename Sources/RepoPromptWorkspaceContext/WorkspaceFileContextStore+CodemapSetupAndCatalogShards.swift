@@ -1574,7 +1574,7 @@ extension WorkspaceFileContextStore {
         else { return nil }
         let standardizedRelativePath = StandardizedPath.relative(relativePath)
         guard !relativePath.isEmpty,
-              !relativePath.hasPrefix("/"),
+              !PlatformPath.isAbsoluteNativePath(relativePath),
               !StandardizedPath.containsNUL(relativePath),
               standardizedRelativePath == relativePath,
               standardizedRelativePath != "..",

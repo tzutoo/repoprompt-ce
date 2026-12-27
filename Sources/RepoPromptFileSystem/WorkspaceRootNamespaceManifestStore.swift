@@ -237,7 +237,6 @@ package final class WorkspaceRootNamespaceManifestStore: @unchecked Sendable {
         resourcePolicy: WorkspaceRootNamespaceManifestResourcePolicy = .default
     ) throws -> WorkspaceRootNamespaceManifestWriter {
         guard resourcePolicy.isValid else {
-            print("[diag-throw] namespace-policy buffered=\(resourcePolicy.maximumBufferedRecordBytes) perBatch=\(resourcePolicy.maximumRecordsPerBatch) recordBytes=\(resourcePolicy.maximumRecordByteCount) openRuns=\(resourcePolicy.maximumOpenRuns) maxPath=\(WorkspaceRootNamespaceManifestCodec.maximumPathByteCount)")
             throw WorkspaceRootNamespaceManifestError.invalidConfiguration
         }
         let policy = identity.catalogPolicy
@@ -247,10 +246,7 @@ package final class WorkspaceRootNamespaceManifestStore: @unchecked Sendable {
               policy.schemaVersion <= Int(UInt32.max),
               policy.mandatoryIgnorePolicyIdentity.utf8.count +
               policy.globalIgnoreDefaultsDigest.utf8.count <= 256 * 1024
-        else {
-            print("[diag-throw] namespace-identity canonBytes=\(identity.root.canonicalPathBytes.count) canonStr=\(String(decoding: identity.root.canonicalPathBytes, as: UTF8.self)) schema=\(policy.schemaVersion) mandatoryLen=\(policy.mandatoryIgnorePolicyIdentity.utf8.count) globalLen=\(policy.globalIgnoreDefaultsDigest.utf8.count)")
-            throw WorkspaceRootNamespaceManifestError.invalidConfiguration
-        }
+        else { throw WorkspaceRootNamespaceManifestError.invalidConfiguration }
 
         let writer = try spillStore.makeWriter(
             format: WorkspaceRootNamespaceSpillFormat(),

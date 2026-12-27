@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptPlatform
 
 package struct AlwaysReadableDirectory: Hashable {
     enum Source: Hashable {
@@ -58,7 +59,7 @@ package enum AgentSupportDirectoryCatalog {
     ) -> [AlwaysReadableDirectory] {
         let configured = additionalAbsolutePaths
             .map { normalizedPath(for: $0) }
-            .filter { $0.hasPrefix("/") }
+            .filter { PlatformPath.isAbsoluteNativePath($0) }
             .map { AlwaysReadableDirectory(url: URL(fileURLWithPath: $0, isDirectory: true), source: .userConfigured) }
         return dedupe(builtInAlwaysReadableDirectories(homeDirectoryURL: homeDirectoryURL) + configured)
     }
@@ -87,7 +88,7 @@ package enum AgentSupportDirectoryCatalog {
         fileManager: FileManager = .default
     ) -> Bool {
         let normalizedDirectory = normalizedPath(for: directoryPath)
-        guard normalizedDirectory.hasPrefix("/") else { return false }
+        guard PlatformPath.isAbsoluteNativePath(normalizedDirectory) else { return false }
         let directoryCandidates = containmentCandidates(for: normalizedDirectory, fileManager: fileManager)
         let pathCandidates = containmentCandidates(for: absolutePath, fileManager: fileManager)
         for directoryCandidate in directoryCandidates {
@@ -117,7 +118,7 @@ package enum AgentSupportDirectoryCatalog {
 
     private static func containmentCandidates(for absolutePath: String, fileManager: FileManager) -> [String] {
         let normalized = normalizedPath(for: absolutePath)
-        guard normalized.hasPrefix("/") else { return [] }
+        guard PlatformPath.isAbsoluteNativePath(normalized) else { return [] }
 
         var candidates: [String] = [normalized]
         if fileManager.fileExists(atPath: normalized) {

@@ -202,7 +202,7 @@ package struct WorkspaceCodemapLocalGitClassificationProbe {
     private static func observeProof(_ rootURL: URL) -> ProofObservation {
         let rootPath = rootURL.standardizedFileURL.path
         guard rootURL.isFileURL,
-              rootPath.hasPrefix("/"),
+              PlatformPath.isAbsoluteNativePath(rootPath),
               rootPath.utf8.count <= Int(PATH_MAX),
               let lexicalPathWitnesses = lexicalPathWitnesses(rootPath),
               lexicalPathWitnesses.count <= 512,
@@ -213,7 +213,7 @@ package struct WorkspaceCodemapLocalGitClassificationProbe {
         }
 
         guard let resolvedRootPath = resolvedPath(rootPath),
-              resolvedRootPath.hasPrefix("/"),
+              PlatformPath.isAbsoluteNativePath(resolvedRootPath),
               resolvedRootPath.utf8.count <= Int(PATH_MAX)
         else {
             return .unobservable

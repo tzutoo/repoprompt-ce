@@ -634,7 +634,7 @@ package actor GitBlobIdentityService {
     }
 
     private static func isValidRelativePath(_ path: String) -> Bool {
-        guard !path.isEmpty, !path.hasPrefix("/"), !path.utf8.contains(0) else { return false }
+        guard !path.isEmpty, !PlatformPath.isAbsoluteNativePath(path), !path.utf8.contains(0) else { return false }
         let components = path.split(separator: "/", omittingEmptySubsequences: false)
         return !components.isEmpty && components.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
     }

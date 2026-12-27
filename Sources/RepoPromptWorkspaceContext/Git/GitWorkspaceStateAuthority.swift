@@ -7,6 +7,7 @@ import Foundation
 import RepoPromptFileSystem
 import RepoPromptFoundation
 import RepoPromptPersistence
+import RepoPromptPlatform
 import RepoPromptVCS
 
 package struct GitPrefixControlEvidenceCacheLimits: Equatable {
@@ -2168,7 +2169,7 @@ package actor GitWorkspaceStateAuthority {
     ) throws -> PrefixControlRootIdentity {
         let canonicalRoot = root.resolvingSymlinksInPath().standardizedFileURL
         guard canonicalRoot.isFileURL,
-              canonicalRoot.path.hasPrefix("/"),
+              PlatformPath.isAbsoluteNativePath(canonicalRoot.path),
               !canonicalRoot.path.contains("\0")
         else { throw GitPrefixControlEvidenceCacheError.rootIdentityChanged }
         var value = stat()
