@@ -392,6 +392,9 @@ import XCTest
         }
 
         func testLeadingSpaceRelativeGlobKeepsGitMatchedSnapshotFiles() async throws {
+            #if os(Windows)
+                throw XCTSkip("Win32 path normalization strips the space-only directory component the fixture needs")
+            #endif
             let fixture = try ReviewGitRepositoryFixture(name: #function)
             let repo = try fixture.makeRepository(
                 named: "repo",

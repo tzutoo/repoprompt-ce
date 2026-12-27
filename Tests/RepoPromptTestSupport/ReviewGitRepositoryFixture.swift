@@ -93,9 +93,10 @@ public final class ReviewGitRepositoryFixture: Sendable {
             // kills the Windows test bundle (proven by file probes: death
             // between the mkdir and the first post-open statement, while
             // non-variadic _sopen_s completes and the suite passes 22/22).
-            // Use _sopen_s, which takes the fd by out-parameter.
+            // Use _sopen_s, which takes the fd by out-parameter. _O_BINARY
+            // is required: CRT text mode would translate \n to \r\n.
             var fd: Int32 = -1
-            _ = _sopen_s(&fd, fullPath, O_WRONLY | O_CREAT | O_TRUNC, _SH_DENYNO, _S_IREAD | _S_IWRITE)
+            _ = _sopen_s(&fd, fullPath, O_WRONLY | O_CREAT | O_TRUNC | _O_BINARY, _SH_DENYNO, _S_IREAD | _S_IWRITE)
         #else
             let fd = open(fullPath, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
         #endif

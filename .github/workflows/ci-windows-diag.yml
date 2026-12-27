@@ -1,0 +1,78 @@
+name: CI Windows Diag
+
+# One-off diagnostic lane: runs a single test filter on Windows with
+# RPCE_DIAG_PROBES=1 (C/Swift probes bracket spawn/poll/read) and WER
+# LocalDumps enabled, so a silent bundle death leaves both a probe tail
+# in the log and a crash dump artifact. Delete once the Windows poll-loop
+# death is root-caused.
+on:
+  # workflow_dispatch requires the workflow on the default branch, so the
+  # diag lane is normally triggered by pushing a diag-* tag (the tag ref
+  # carries this file); dispatch remains available if it ever lands there.
+  push:
+    tags:
+      - "diag-*"
+  workflow_dispatch:
+    inputs:
+      filter:
+        description: "swift test --filter value (suite or suite/test)"
+        required: true
+        default: "RepoPromptVCSTests.VCSServiceSharedWorktreeListingTests"
+      ref:
+        description: "Branch or SHA to check out"
+        required: false
+        default: "feat/cross-platform-support"
+
+jobs:
+  windows-diag:
+    name: Windows Diag (x64)
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref != '' && inputs.ref || github.ref }}
+      - name: Stub macOS-only Iroh binary artifact
+        shell: bash
+        run: echo "REPOPROMPT_IROH_LOCAL_ARTIFACT=$(bash Scripts/iroh_stub_path.sh)" >> "$GITHUB_ENV"
+      - name: Install Swift 6.3.3 toolchain
+        uses: compnerd/gha-setup-swift@main
+        with:
+          branch: swift-6.3.3-release
+          tag: 6.3.3-RELEASE
+      - name: Enable WER LocalDumps
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path D:\dumps | Out-Null
+          $key = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
+          New-ItemProperty -Path $key -Name DumpFolder -Value 'D:\dumps' -PropertyType ExpandString -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpCount -Value 5 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpType -Value 2 -PropertyType DWord -Force | Out-Null
+      - name: Restore build cache
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: windows-diag-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          restore-keys: |
+            windows-diag-${{ hashFiles('Package.resolved') }}-
+      - name: Run filtered tests with probes
+        shell: pwsh
+        env:
+          RPCE_DIAG_PROBES: "1"
+          RPCE_DIAG_LOG: "D:\\rpce-probes.log"
+        run: |
+          swift test -j 1 --filter "${{ inputs.filter != '' && inputs.filter || 'RepoPromptVCSTests.VCSServiceSharedWorktreeListingTests' }}"
+      - name: Show probe log tail
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path D:\rpce-probes.log) { Get-Content D:\rpce-probes.log -Tail 60 }
+      - name: Upload crash dumps and probe log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-diag-dumps
+          path: |
+            D:\dumps
+            D:\rpce-probes.log
+          if-no-files-found: ignore
