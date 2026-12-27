@@ -17,7 +17,7 @@ on:
       filter:
         description: "swift test --filter value (suite or suite/test)"
         required: true
-        default: "RepoPromptVCSTests.VCSServiceSharedWorktreeListingTests"
+        default: "RepoPromptVCSTests.GitReadSafetyTests.testPassivePopoverAndRemoteComparisonDoNotFetchButExplicitFetchIsUnchanged"
       ref:
         description: "Branch or SHA to check out"
         required: false
@@ -61,7 +61,7 @@ jobs:
           RPCE_DIAG_PROBES: "1"
           RPCE_DIAG_LOG: "D:\\rpce-probes.log"
         run: |
-          swift test -j 1 --filter "${{ inputs.filter != '' && inputs.filter || 'RepoPromptVCSTests.VCSServiceSharedWorktreeListingTests' }}"
+          swift test -j 1 --filter "${{ inputs.filter != '' && inputs.filter || 'RepoPromptVCSTests.GitReadSafetyTests.testPassivePopoverAndRemoteComparisonDoNotFetchButExplicitFetchIsUnchanged' }}"
       - name: Show probe log tail
         if: always()
         shell: pwsh
