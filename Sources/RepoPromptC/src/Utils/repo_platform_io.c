@@ -6,6 +6,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <string.h>
 
 #if defined(_WIN32)
@@ -1124,9 +1125,10 @@ int rpce_fd_set_nonblocking(int fd, int enabled) {
 }
 
 /* Temporary diagnostics (RPCE_DIAG_PROBES=1): bracket the fd operations
-   along the Windows poll-drain path so the last completed operation before
-   a bundle death is visible in test logs. Remove once the Windows
-   poll-loop death is root-caused. */
+   along the Windows poll-drain path by appending to $RPCE_DIAG_LOG, so the
+   last completed operation before a bundle death survives stderr capture
+   by the test driver. Remove once the Windows poll-loop death is
+   root-caused. */
 static int rpce_diag_probes(void) {
     static int enabled = -1;
     if (enabled < 0) {
@@ -1136,12 +1138,23 @@ static int rpce_diag_probes(void) {
     return enabled;
 }
 
+static void rpce_diag_log(const char *format, ...) {
+    if (!rpce_diag_probes()) return;
+    const char *path = getenv("RPCE_DIAG_LOG");
+    if (!path || !path[0]) path = "rpce-probes.log";
+    FILE *log = fopen(path, "a");
+    if (!log) return;
+    va_list args;
+    va_start(args, format);
+    vfprintf(log, format, args);
+    va_end(args);
+    fputc('\n', log);
+    fclose(log);
+}
+
 int64_t rpce_read_fd_nb(int fd, void *buffer, size_t count) {
-    if (rpce_diag_probes()) {
-        fprintf(stderr, "[rpce-probe] read_nb enter fd=%d count=%zu tid=%lu\n",
-                fd, count, (unsigned long)GetCurrentThreadId());
-        fflush(stderr);
-    }
+    rpce_diag_log("[rpce-probe] read_nb enter fd=%d count=%zu tid=%lu",
+                  fd, count, (unsigned long)GetCurrentThreadId());
     HANDLE handle = (HANDLE)_get_osfhandle(fd);
     if (handle == INVALID_HANDLE_VALUE) {
         errno = EBADF;
@@ -1170,11 +1183,8 @@ int64_t rpce_read_fd_nb(int fd, void *buffer, size_t count) {
         errno = rpce_io_map_error(GetLastError());
         return -1;
     }
-    if (rpce_diag_probes()) {
-        fprintf(stderr, "[rpce-probe] read_nb exit fd=%d read=%lu tid=%lu\n",
-                fd, (unsigned long)readCount, (unsigned long)GetCurrentThreadId());
-        fflush(stderr);
-    }
+    rpce_diag_log("[rpce-probe] read_nb exit fd=%d read=%lu tid=%lu",
+                  fd, (unsigned long)readCount, (unsigned long)GetCurrentThreadId());
     return (int64_t)readCount;
 }
 
@@ -1217,11 +1227,8 @@ int rpce_poll_fd(int fd, int events, int timeout_ms, int *out_revents) {
         }
         if (revents != 0) {
             *out_revents = revents;
-            if (rpce_diag_probes()) {
-                fprintf(stderr, "[rpce-probe] poll ready fd=%d revents=%d avail=%lu tid=%lu\n",
-                        fd, revents, (unsigned long)available, (unsigned long)GetCurrentThreadId());
-                fflush(stderr);
-            }
+            rpce_diag_log("[rpce-probe] poll ready fd=%d revents=%d avail=%lu tid=%lu",
+                          fd, revents, (unsigned long)available, (unsigned long)GetCurrentThreadId());
             return 1;
         }
         if (timeout_ms == 0) {

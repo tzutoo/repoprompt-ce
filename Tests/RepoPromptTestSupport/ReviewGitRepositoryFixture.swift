@@ -148,8 +148,25 @@ public final class ReviewGitRepositoryFixture: Sendable {
         }
     #endif
 
+    /// Temporary diagnostics (RPCE_DIAG_PROBES=1): appends to
+    /// $RPCE_DIAG_LOG. Remove with the probe set once the Windows
+    /// poll-loop bundle death is root-caused.
+    static func diagProbe(_ message: String) {
+        guard ProcessInfo.processInfo.environment["RPCE_DIAG_PROBES"] != nil else { return }
+        let path = ProcessInfo.processInfo.environment["RPCE_DIAG_LOG"] ?? "rpce-probes.log"
+        let line = "[rpce-probe] fixture \(message)\n"
+        if let handle = try? FileHandle(forWritingTo: URL(fileURLWithPath: path)) {
+            _ = try? handle.seekToEnd()
+            _ = try? handle.write(contentsOf: Data(line.utf8))
+            try? handle.close()
+        } else {
+            try? Data(line.utf8).write(to: URL(fileURLWithPath: path))
+        }
+    }
+
     @discardableResult
     public func runGit(_ arguments: [String], at root: URL) throws -> String {
+        Self.diagProbe("runGit enter \(arguments.joined(separator: " ")) at=\(root.path)")
         let process = Process()
         let standardOutput = Pipe()
         let standardError = Pipe()
@@ -169,9 +186,12 @@ public final class ReviewGitRepositoryFixture: Sendable {
         environment["LC_ALL"] = "C"
         process.environment = environment
         try process.run()
+        Self.diagProbe("runGit launched pid=\(process.processIdentifier)")
         process.waitUntilExit()
+        Self.diagProbe("runGit exited status=\(process.terminationStatus)")
         let output = standardOutput.fileHandleForReading.readDataToEndOfFile()
         let error = standardError.fileHandleForReading.readDataToEndOfFile()
+        Self.diagProbe("runGit drained out=\(output.count) err=\(error.count)")
         guard process.terminationStatus == 0 else {
             throw NSError(
                 domain: "ReviewGitRepositoryFixture.git",

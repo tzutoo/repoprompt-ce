@@ -48,16 +48,31 @@ jobs:
           New-ItemProperty -Path $key -Name DumpFolder -Value 'D:\dumps' -PropertyType ExpandString -Force | Out-Null
           New-ItemProperty -Path $key -Name DumpCount -Value 5 -PropertyType DWord -Force | Out-Null
           New-ItemProperty -Path $key -Name DumpType -Value 2 -PropertyType DWord -Force | Out-Null
+      - name: Restore build cache
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: windows-diag-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          restore-keys: |
+            windows-diag-${{ hashFiles('Package.resolved') }}-
       - name: Run filtered tests with probes
         shell: pwsh
         env:
           RPCE_DIAG_PROBES: "1"
+          RPCE_DIAG_LOG: "D:\\rpce-probes.log"
         run: |
           swift test -j 1 --filter "${{ inputs.filter != '' && inputs.filter || 'RepoPromptVCSTests.VCSServiceSharedWorktreeListingTests' }}"
-      - name: Upload crash dumps
+      - name: Show probe log tail
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path D:\rpce-probes.log) { Get-Content D:\rpce-probes.log -Tail 60 }
+      - name: Upload crash dumps and probe log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: windows-diag-dumps
-          path: D:\dumps
+          path: |
+            D:\dumps
+            D:\rpce-probes.log
           if-no-files-found: ignore

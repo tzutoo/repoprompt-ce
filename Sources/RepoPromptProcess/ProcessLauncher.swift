@@ -495,8 +495,17 @@ package enum ProcessLauncher {
         /// root-caused.
         private static func diagSpawnProbe(_ message: String) {
             #if os(Windows)
-                if ProcessInfo.processInfo.environment["RPCE_DIAG_PROBES"] != nil {
-                    FileHandle.standardError.write(Data("[rpce-probe] \(message)\n".utf8))
+                let environment = ProcessInfo.processInfo.environment
+                if environment["RPCE_DIAG_PROBES"] != nil {
+                    let path = environment["RPCE_DIAG_LOG"] ?? "rpce-probes.log"
+                    let line = Data("[rpce-probe] \(message)\n".utf8)
+                    if let handle = try? FileHandle(forWritingTo: URL(fileURLWithPath: path)) {
+                        _ = try? handle.seekToEnd()
+                        _ = try? handle.write(contentsOf: line)
+                        try? handle.close()
+                    } else {
+                        try? line.write(to: URL(fileURLWithPath: path))
+                    }
                 }
             #endif
         }
