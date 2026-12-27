@@ -296,6 +296,22 @@ private enum WorkspaceRootTargetSeedPlanCodec {
             header.authorityIdentity.snapshotDigestBytes,
             header.suppliedCreationCutProvenanceBytes ?? Data()
         ]
+        // TEMP-DIAG: name the failing guard clause on Windows.
+        let diagClauses: [(String, Bool)] = [
+            ("schema", header.schemaVersion == WorkspaceRootTargetSeedPlanManifestHeader.currentSchemaVersion),
+            ("snapshotID", !header.snapshotIdentityBytes.isEmpty),
+            ("policySchema", policy.schemaVersion >= 0 && policy.schemaVersion <= Int(UInt32.max)),
+            ("objectFormat", [Data("sha1".utf8), Data("sha256".utf8)].contains(header.objectFormatBytes)),
+            ("namespaceDigest", header.namespaceDigest.count == digestByteCount),
+            ("treeDeltaDigest", header.treeDeltaDigest.count == digestByteCount),
+            ("indexDigest", header.indexDigest.count == digestByteCount),
+            ("statusDigest", header.statusDigest.count == digestByteCount),
+            ("snapshotDigest", header.authorityIdentity.snapshotDigestBytes.count == digestByteCount),
+            ("fieldSizes", fields.allSatisfy({ $0.count <= maximumHeaderPayloadByteCount }))
+        ]
+        if let failed = diagClauses.first(where: { !$0.1 }) {
+            print("[diag-header] failed=\(failed.0) digestByteCount=\(digestByteCount) fmt=\(String(decoding: header.objectFormatBytes, as: UTF8.self)) ns=\(header.namespaceDigest.count) td=\(header.treeDeltaDigest.count) idx=\(header.indexDigest.count) st=\(header.statusDigest.count) snap=\(header.authorityIdentity.snapshotDigestBytes.count) fieldCounts=\(fields.map(\.count)) max=\(maximumHeaderPayloadByteCount) schema=\(header.schemaVersion) policySchema=\(policy.schemaVersion) snapID=\(header.snapshotIdentityBytes.count)")
+        }
         guard header.schemaVersion == WorkspaceRootTargetSeedPlanManifestHeader.currentSchemaVersion,
               !header.snapshotIdentityBytes.isEmpty,
               policy.schemaVersion >= 0,
