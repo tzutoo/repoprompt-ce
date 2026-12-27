@@ -322,7 +322,7 @@ import XCTest
             let repo = try fixture.makeRepository(named: "repo", files: ["file.txt": "before\n"])
             let (script, marker) = try makeMarkerScript(fixture)
             try fixture.runGit(["config", "protocol.ext.allow", "always"], at: repo)
-            try fixture.runGit(["remote", "add", "origin", "ext::\(script.path)"], at: repo)
+            try fixture.runGit(["remote", "add", "origin", "ext::\(script.path.replacingOccurrences(of: "\\", with: "/"))"], at: repo)
             try fixture.runGit(["update-ref", "refs/remotes/origin/main", "HEAD"], at: repo)
             let vcs = VCSService()
             let engine = GitDiffEngine(vcsService: vcs)
@@ -335,6 +335,12 @@ import XCTest
                 _ = try await engine.diffText(target: target, scope: .all, selectedAbsolutePaths: [], repoURL: repo, allowCachedResult: false)
             }
             XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+            // Positive control: the ext transport itself is reachable via a
+            // plain fixture fetch. (Forward slashes: the transport runs the
+            // helper through a shell on Windows, where backslashes escape.)
+            _ = try? fixture.runGit(["fetch", "--all"], at: repo)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path), "fixture fetch control")
+            try FileManager.default.removeItem(at: marker)
             // The offline transport intentionally cannot speak Git. Its marker
             // proves that an explicitly requested fetch still reaches transport.
             do { try await GitService().fetch(at: repo) } catch {}

@@ -1,4 +1,25 @@
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#elseif canImport(ucrt)
+    import ucrt
+#endif
 import Foundation
+
+/// Write all bytes to `fd` via C `write` (free-function scope avoids the
+/// fixture class's own `write` method shadowing the C symbol).
+private func fixtureWriteAll(_ fd: Int32, _ bytes: [UInt8]) -> Bool {
+    var offset = 0
+    while offset < bytes.count {
+        let written = bytes.withUnsafeBufferPointer { buffer in
+            write(fd, buffer.baseAddress! + offset, bytes.count - offset)
+        }
+        guard written > 0 else { return false }
+        offset += written
+    }
+    return true
+}
 
 public final class ReviewGitRepositoryFixture: Sendable {
     public let sandbox: URL
@@ -50,11 +71,9 @@ public final class ReviewGitRepositoryFixture: Sendable {
     }
 
     public func write(_ contents: String, to relativePath: String, at root: URL) throws {
-        // Join and write by raw path string: URL/NSString path APIs on
-        // Windows corelibs rewrite leading-space components (parent
-        // computation and atomic-write temp paths included), losing the
-        // space. String surgery plus a non-atomic write preserves names
-        // exactly on every platform.
+        // Join and write by raw path string through C open/write: every
+        // Foundation path API (URL components, NSString writes) on Windows
+        // corelibs rewrites leading-space components and loses the space.
         let separator = root.path.hasSuffix("/") || root.path.hasSuffix("\\") ? "" : "/"
         let fullPath = root.path + separator + relativePath
         if let lastSeparator = fullPath.lastIndex(where: { $0 == "/" || $0 == "\\" }) {
@@ -63,7 +82,19 @@ public final class ReviewGitRepositoryFixture: Sendable {
                 withIntermediateDirectories: true
             )
         }
-        try contents.write(toFile: fullPath, atomically: false, encoding: .utf8)
+        let bytes = Array(contents.utf8)
+        let fd = open(fullPath, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [
+                NSFilePathErrorKey: fullPath
+            ])
+        }
+        defer { close(fd) }
+        guard fixtureWriteAll(fd, bytes) else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [
+                NSFilePathErrorKey: fullPath
+            ])
+        }
     }
 
     public func stage(_ relativePath: String, at root: URL) throws {
