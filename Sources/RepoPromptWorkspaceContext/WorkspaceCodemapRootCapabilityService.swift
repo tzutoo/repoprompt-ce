@@ -504,10 +504,14 @@ package actor WorkspaceCodemapRootCapabilityService {
         }
 
         do {
-            if try await gitService.findGitRoot(from: loadedRoot) != nil {
+            let foundRoot = try await gitService.findGitRoot(from: loadedRoot)
+            print("[diag-preflight] findGitRoot=\(String(describing: foundRoot)) loaded=\(loadedRoot.path)")
+            if foundRoot != nil {
                 return .eligible
             }
-            return switch try await gitService.gitRepositoryKind(at: loadedRoot) {
+            let kind = try await gitService.gitRepositoryKind(at: loadedRoot)
+            print("[diag-preflight] kind=\(kind)")
+            return switch kind {
             case .nonGit:
                 .terminalUnavailable(.nonGit)
             case .bare:
@@ -516,6 +520,7 @@ package actor WorkspaceCodemapRootCapabilityService {
                 .terminalUnavailable(.invalidLayout)
             }
         } catch {
+            print("[diag-preflight] threw: \(error)")
             return .transientUnavailable(transientReason(for: error, gitService: gitService))
         }
     }
