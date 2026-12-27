@@ -504,14 +504,10 @@ package actor WorkspaceCodemapRootCapabilityService {
         }
 
         do {
-            let foundRoot = try await gitService.findGitRoot(from: loadedRoot)
-            print("[diag-preflight] findGitRoot=\(String(describing: foundRoot)) loaded=\(loadedRoot.path)")
-            if foundRoot != nil {
+            if try await gitService.findGitRoot(from: loadedRoot) != nil {
                 return .eligible
             }
-            let kind = try await gitService.gitRepositoryKind(at: loadedRoot)
-            print("[diag-preflight] kind=\(kind)")
-            return switch kind {
+            return switch try await gitService.gitRepositoryKind(at: loadedRoot) {
             case .nonGit:
                 .terminalUnavailable(.nonGit)
             case .bare:
@@ -520,7 +516,6 @@ package actor WorkspaceCodemapRootCapabilityService {
                 .terminalUnavailable(.invalidLayout)
             }
         } catch {
-            print("[diag-preflight] threw: \(error)")
             return .transientUnavailable(transientReason(for: error, gitService: gitService))
         }
     }
@@ -1715,12 +1710,8 @@ package actor WorkspaceCodemapRootCapabilityService {
 
         let repositoryRoot: URL
         do {
-            let foundRoot = try await gitService.findGitRoot(from: loadedRoot)
-            print("[diag-resolve] findGitRoot=\(String(describing: foundRoot)) loaded=\(loadedRoot.path)")
-            guard let resolved = foundRoot else {
-                let kind = try await gitService.gitRepositoryKind(at: loadedRoot)
-                print("[diag-resolve] kind=\(kind)")
-                return switch kind {
+            guard let resolved = try await gitService.findGitRoot(from: loadedRoot) else {
+                return switch try await gitService.gitRepositoryKind(at: loadedRoot) {
                 case .nonGit:
                     // `nonGit` is a negative Git preflight result, never the final answer for a
                     // provably safe filesystem root. Without that proof this stays unavailable.
@@ -1732,12 +1723,10 @@ package actor WorkspaceCodemapRootCapabilityService {
             }
             repositoryRoot = resolved.standardizedFileURL
         } catch {
-            print("[diag-resolve] findGitRoot threw: \(error)")
             return .transient(Self.transientReason(for: error, gitService: gitService))
         }
 
         guard let layout = GitRepositoryLayoutResolver.resolve(atWorkTreeRoot: repositoryRoot) else {
-            print("[diag-resolve] layout resolve nil root=\(repositoryRoot.path) dotgitExists=\(FileManager.default.fileExists(atPath: repositoryRoot.appendingPathComponent(".git").path))")
             return FileManager.default.fileExists(atPath: repositoryRoot.appendingPathComponent(".git").path)
                 ? .terminal(.invalidLayout)
                 : .transient(.repositoryChanging)
@@ -1774,7 +1763,6 @@ package actor WorkspaceCodemapRootCapabilityService {
                     prefix: prefix
                 )
                 guard pre == post else {
-                    print("[diag-auth] mismatch attempt=\(attempt) layoutEq=\(pre.layout == post.layout) fmtEq=\(pre.objectFormat == post.objectFormat) saEq=\(pre.stableAuthority == post.stableAuthority) sceEq=\(pre.sourceClassificationEvidence == post.sourceClassificationEvidence) ns=\(pre.stableAuthority.repositoryNamespace == post.stableAuthority.repositoryNamespace) repoEpoch=\(pre.stableAuthority.repositoryBindingEpoch == post.stableAuthority.repositoryBindingEpoch) wtEpoch=\(pre.stableAuthority.worktreeBindingEpoch == post.stableAuthority.worktreeBindingEpoch) layoutGen=\(pre.stableAuthority.layoutGeneration == post.stableAuthority.layoutGeneration) indexGen=\(pre.stableAuthority.indexGeneration == post.stableAuthority.indexGeneration) checkoutCfg=\(pre.stableAuthority.checkoutConfigurationGeneration == post.stableAuthority.checkoutConfigurationGeneration) attrGen=\(pre.stableAuthority.attributeGeneration == post.stableAuthority.attributeGeneration) sparseGen=\(pre.stableAuthority.sparseGeneration == post.stableAuthority.sparseGeneration) metaGen=\(pre.stableAuthority.metadataGeneration == post.stableAuthority.metadataGeneration)")
                     if attempt == 0 { continue }
                     return .transient(.repositoryChanging)
                 }
@@ -1815,7 +1803,6 @@ package actor WorkspaceCodemapRootCapabilityService {
                 return .terminal(.unsupportedObjectFormat)
             }
         } catch {
-            print("[diag-auth] capture threw: \(error)")
             return .transient(Self.transientReason(for: error, gitService: gitService))
         }
     }
@@ -2035,25 +2022,17 @@ package actor WorkspaceCodemapRootCapabilityService {
     }
 
     private static func directoryState(at url: URL) -> DirectoryState {
-        guard url.isFileURL, PlatformPath.isAbsoluteNativePath(url.path) else {
-            print("[diag-dirstate] invalid-url path=\(url.path)")
-            return .invalid
-        }
+        guard url.isFileURL, PlatformPath.isAbsoluteNativePath(url.path) else { return .invalid }
         var statValue = stat()
         guard lstat(url.path, &statValue) == 0 else {
-            print("[diag-dirstate] lstat-failed path=\(url.path) errno=\(errno)")
             return switch errno {
             case ENOENT, ENOTDIR: .missing
             case EACCES, EPERM: .permissionDenied
             default: .invalid
             }
         }
-        guard (statValue.st_mode & S_IFMT) == S_IFDIR else {
-            print("[diag-dirstate] not-dir path=\(url.path) mode=\(statValue.st_mode)")
-            return .invalid
-        }
+        guard (statValue.st_mode & S_IFMT) == S_IFDIR else { return .invalid }
         guard PlatformPOSIX.access(url.path, R_OK | X_OK) == 0 else {
-            print("[diag-dirstate] access-failed path=\(url.path) errno=\(errno)")
             return errno == EACCES || errno == EPERM ? .permissionDenied : .invalid
         }
         return .valid

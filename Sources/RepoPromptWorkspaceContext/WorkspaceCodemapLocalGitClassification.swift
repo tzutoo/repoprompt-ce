@@ -248,6 +248,9 @@ package struct WorkspaceCodemapLocalGitClassificationProbe {
                 refs: refs
             ))
 
+            if isWalkRoot(candidatePath) {
+                break
+            }
             let deleted = candidate.deletingLastPathComponent
             let parentPath = deleted.isEmpty ? "/" : deleted
             if parentPath == candidatePath {
@@ -279,25 +282,57 @@ package struct WorkspaceCodemapLocalGitClassificationProbe {
     private static func lexicalPathWitnesses(
         _ rootPath: String
     ) -> [WorkspaceCodemapNonGitFilesystemProof.PathWitness]? {
-        let components = NSString(string: rootPath).pathComponents
-        guard !components.isEmpty, components.count <= 512 else { return nil }
+        // Build candidates from the path's own root prefix: "/" on POSIX,
+        // a drive root ("C:/") or UNC prefix ("//server") on Windows.
+        // Starting from "/" unconditionally makes every Windows path fail
+        // at the first identity probe.
+        let segments = rootPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard !segments.isEmpty, segments.count <= 512 else { return nil }
+
+        let candidate: String
+        let startIndex: Int
+        if rootPath.hasPrefix("//") {
+            candidate = "//" + segments[0]
+            startIndex = 1
+        } else if rootPath.hasPrefix("/") {
+            candidate = "/"
+            startIndex = 0
+        } else {
+            candidate = segments[0] + "/"
+            startIndex = 1
+        }
 
         var witnesses: [WorkspaceCodemapNonGitFilesystemProof.PathWitness] = []
-        var candidate = "/"
-        for (index, component) in components.enumerated() {
-            if index > 0 {
-                candidate = URL(fileURLWithPath: candidate, isDirectory: true)
-                    .appendingPathComponent(component)
-                    .path
-            }
-            guard candidate.utf8.count <= Int(PATH_MAX),
-                  let identity = identity(atPath: candidate)
+        var current = candidate
+        guard current.utf8.count <= Int(PATH_MAX),
+              let rootIdentity = identity(atPath: current)
+        else {
+            return nil
+        }
+        witnesses.append(.init(path: current, identity: rootIdentity))
+        for component in segments[startIndex...] {
+            current = URL(fileURLWithPath: current, isDirectory: true)
+                .appendingPathComponent(component)
+                .path
+            guard current.utf8.count <= Int(PATH_MAX),
+                  let identity = identity(atPath: current)
             else {
                 return nil
             }
-            witnesses.append(.init(path: candidate, identity: identity))
+            witnesses.append(.init(path: current, identity: identity))
         }
         return witnesses
+    }
+
+    /// True for filesystem roots the ancestor walk must not ascend past:
+    /// "/" (POSIX/UNC) and drive roots "C:" / "C:/" (Windows).
+    private static func isWalkRoot(_ path: String) -> Bool {
+        if path == "/" { return true }
+        let chars = Array(path)
+        return (chars.count == 2 || chars.count == 3)
+            && chars[1] == ":"
+            && (chars.count == 2 || chars[2] == "/")
+            && chars[0].isLetter
     }
 
     private static func identity(
