@@ -90,7 +90,20 @@ public final class ReviewGitRepositoryFixture: Sendable {
         }
         Self.diagProbe("write mkdir done \(fullPath)")
         let bytes = Array(contents.utf8)
-        let fd = open(fullPath, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+        #if os(Windows)
+            // DIAG-4 temporary discrimination experiment (revert with probes):
+            // bracket a 2-arg ucrt open, then create via non-variadic
+            // _sopen_s. The plain variadic open() call above died here.
+            Self.diagProbe("write pre-open2arg")
+            let probeFD = open(fullPath, O_RDONLY)
+            Self.diagProbe("write open2arg done fd=\(probeFD)")
+            if probeFD >= 0 { close(probeFD) }
+            var fd: Int32 = -1
+            let sopenResult = _sopen_s(&fd, fullPath, O_WRONLY | O_CREAT | O_TRUNC, _SH_DENYNO, _S_IREAD | _S_IWRITE)
+            Self.diagProbe("write sopen done fd=\(fd) r=\(sopenResult)")
+        #else
+            let fd = open(fullPath, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+        #endif
         Self.diagProbe("write open done fd=\(fd) errno=\(errno)")
         guard fd >= 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [
