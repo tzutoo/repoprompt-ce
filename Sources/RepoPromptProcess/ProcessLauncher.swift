@@ -490,6 +490,17 @@ package enum ProcessLauncher {
     }
 
     #if os(Windows)
+        /// Temporary diagnostics (RPCE_DIAG_PROBES=1) bracketing the
+        /// Windows spawn steps; remove once the poll-loop bundle death is
+        /// root-caused.
+        private static func diagSpawnProbe(_ message: String) {
+            #if os(Windows)
+                if ProcessInfo.processInfo.environment["RPCE_DIAG_PROBES"] != nil {
+                    FileHandle.standardError.write(Data("[rpce-probe] \(message)\n".utf8))
+                }
+            #endif
+        }
+
         private static func spawnWindows(
             command: String,
             arguments: [String],
@@ -544,8 +555,11 @@ package enum ProcessLauncher {
             // wraps. Wrap a DuplicateHandle copy instead; the descriptors
             // exposed on SpawnedProcess stay the originals for CRT users.
             let stdinHandleFD = rpce_dup_cloexec(stdinFD)
+            diagSpawnProbe("dup stdin \(stdinFD)->\(stdinHandleFD)")
             let stdoutHandleFD = rpce_dup_cloexec(stdoutFD)
+            diagSpawnProbe("dup stdout \(stdoutFD)->\(stdoutHandleFD)")
             let stderrHandleFD = rpce_dup_cloexec(stderrFD)
+            diagSpawnProbe("dup stderr \(stderrFD)->\(stderrHandleFD)")
             guard stdinHandleFD >= 0, stdoutHandleFD >= 0, stderrHandleFD >= 0 else {
                 if stdinHandleFD >= 0 { _ = rpce_close_fd(stdinHandleFD) }
                 if stdoutHandleFD >= 0 { _ = rpce_close_fd(stdoutHandleFD) }
@@ -565,6 +579,7 @@ package enum ProcessLauncher {
                 stdoutDescriptor: stdoutFD,
                 stderrDescriptor: stderrFD
             )
+            diagSpawnProbe("spawned pid=\(pid) handles wrapped")
             return spawned
         }
     #endif

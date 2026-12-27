@@ -1123,7 +1123,25 @@ int rpce_fd_set_nonblocking(int fd, int enabled) {
     return 0;
 }
 
+/* Temporary diagnostics (RPCE_DIAG_PROBES=1): bracket the fd operations
+   along the Windows poll-drain path so the last completed operation before
+   a bundle death is visible in test logs. Remove once the Windows
+   poll-loop death is root-caused. */
+static int rpce_diag_probes(void) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *value = getenv("RPCE_DIAG_PROBES");
+        enabled = (value && value[0] && value[0] != '0') ? 1 : 0;
+    }
+    return enabled;
+}
+
 int64_t rpce_read_fd_nb(int fd, void *buffer, size_t count) {
+    if (rpce_diag_probes()) {
+        fprintf(stderr, "[rpce-probe] read_nb enter fd=%d count=%zu tid=%lu\n",
+                fd, count, (unsigned long)GetCurrentThreadId());
+        fflush(stderr);
+    }
     HANDLE handle = (HANDLE)_get_osfhandle(fd);
     if (handle == INVALID_HANDLE_VALUE) {
         errno = EBADF;
@@ -1151,6 +1169,11 @@ int64_t rpce_read_fd_nb(int fd, void *buffer, size_t count) {
     if (!ReadFile(handle, buffer, toRead, &readCount, NULL)) {
         errno = rpce_io_map_error(GetLastError());
         return -1;
+    }
+    if (rpce_diag_probes()) {
+        fprintf(stderr, "[rpce-probe] read_nb exit fd=%d read=%lu tid=%lu\n",
+                fd, (unsigned long)readCount, (unsigned long)GetCurrentThreadId());
+        fflush(stderr);
     }
     return (int64_t)readCount;
 }
@@ -1194,6 +1217,11 @@ int rpce_poll_fd(int fd, int events, int timeout_ms, int *out_revents) {
         }
         if (revents != 0) {
             *out_revents = revents;
+            if (rpce_diag_probes()) {
+                fprintf(stderr, "[rpce-probe] poll ready fd=%d revents=%d avail=%lu tid=%lu\n",
+                        fd, revents, (unsigned long)available, (unsigned long)GetCurrentThreadId());
+                fflush(stderr);
+            }
             return 1;
         }
         if (timeout_ms == 0) {

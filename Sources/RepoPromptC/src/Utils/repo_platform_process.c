@@ -473,8 +473,11 @@ int rpce_windows_spawn(const char *command, char *const *arguments, char *const 
         if (process_info.hThread) CloseHandle(process_info.hThread);
         if (pid != 0 && rpce_register_child((int64_t)pid, process_info.hProcess) == 0) {
             int stdin_fd = _open_osfhandle((intptr_t)stdin_write, _O_BINARY);
+            if (getenv("RPCE_DIAG_PROBES")) { fprintf(stderr, "[rpce-probe] spawn stdin_fd=%d tid=%lu\n", stdin_fd, (unsigned long)GetCurrentThreadId()); fflush(stderr); }
             int stdout_fd = _open_osfhandle((intptr_t)stdout_read, _O_BINARY);
+            if (getenv("RPCE_DIAG_PROBES")) { fprintf(stderr, "[rpce-probe] spawn stdout_fd=%d tid=%lu\n", stdout_fd, (unsigned long)GetCurrentThreadId()); fflush(stderr); }
             int stderr_fd = merge_stderr ? rpce_dup_fd_via_handle(stdout_fd) : _open_osfhandle((intptr_t)stderr_read, _O_BINARY);
+            if (getenv("RPCE_DIAG_PROBES")) { fprintf(stderr, "[rpce-probe] spawn stderr_fd=%d pid=%lu tid=%lu\n", stderr_fd, (unsigned long)pid, (unsigned long)GetCurrentThreadId()); fflush(stderr); }
             if (stdin_fd >= 0 && stdout_fd >= 0 && stderr_fd >= 0) {
                 *out_pid = (int32_t)pid;
                 *out_stdin_fd = stdin_fd;
