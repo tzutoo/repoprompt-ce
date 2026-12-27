@@ -12,8 +12,13 @@ import Foundation
 private func fixtureWriteAll(_ fd: Int32, _ bytes: [UInt8]) -> Bool {
     var offset = 0
     while offset < bytes.count {
-        let written = bytes.withUnsafeBufferPointer { buffer in
-            write(fd, buffer.baseAddress! + offset, bytes.count - offset)
+        let written = bytes.withUnsafeBufferPointer { buffer -> Int in
+            #if os(Windows)
+                // ucrt write() takes UInt32 counts, unlike Darwin/Glibc size_t.
+                return Int(write(fd, buffer.baseAddress! + offset, UInt32(bytes.count - offset)))
+            #else
+                return write(fd, buffer.baseAddress! + offset, bytes.count - offset)
+            #endif
         }
         guard written > 0 else { return false }
         offset += written
