@@ -455,6 +455,7 @@ package final class CLIProcessRunner: Sendable {
                     guard let (stdout, stderr) = captured else {
                         throw CLIProcessRunnerError.waitFailed("Output readers for owned process \(spawned.pid) did not drain successfully before deadline")
                     }
+                    spawned.closeSpawnDescriptors()
                     return (status, timedOut, stdout, stderr)
                 }
                 let (status, timedOut, stdoutData, stderrData) = try await withTaskCancellationHandler {

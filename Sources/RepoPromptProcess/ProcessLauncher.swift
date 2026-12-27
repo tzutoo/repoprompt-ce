@@ -46,11 +46,29 @@ package struct SpawnedProcess: @unchecked Sendable {
     package let stdout: FileHandle
     package let stderr: FileHandle
 
-    /// Non-owning aliases of the same CRT descriptors backing `stdout` /
-    /// `stderr` (the handles own them). Exposed because FileHandle offers
-    /// no fd accessor on Windows; consumers must dup, never close these.
+    /// Non-owning aliases of the CRT descriptors backing `stdout` /
+    /// `stderr`. Exposed because FileHandle offers no fd accessor on
+    /// Windows; consumers must dup, never close these while the process
+    /// is running. On Windows the handles own duplicate descriptors (see
+    /// `spawnWindows`), so these originals are owned by no one until
+    /// `closeSpawnDescriptors()` runs.
     package let stdoutDescriptor: Int32?
     package let stderrDescriptor: Int32?
+
+    /// Closes the retained spawn descriptors once every consumer drain
+    /// has finished. Windows-only effect: POSIX descriptors are owned by
+    /// the file handles above, so this is a no-op there. Callers must
+    /// invoke it exactly at run completion (after drains finish), never
+    /// while a monitor may still poll or read through the descriptors.
+    package func closeSpawnDescriptors() {
+#if os(Windows)
+        for descriptor in [stdinDescriptor, stdoutDescriptor, stderrDescriptor] {
+            if let descriptor, descriptor >= 0 {
+                _ = rpce_close_fd(descriptor)
+            }
+        }
+#endif
+    }
 }
 
 package enum ProcessLauncherError: LocalizedError {

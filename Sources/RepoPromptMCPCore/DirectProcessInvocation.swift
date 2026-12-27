@@ -66,6 +66,7 @@ final class DirectProcessInvocation: @unchecked Sendable {
             stdin?.stop()
             stdout.stop()
             stderr?.stop()
+            process.closeSpawnDescriptors()
         }
     }
 

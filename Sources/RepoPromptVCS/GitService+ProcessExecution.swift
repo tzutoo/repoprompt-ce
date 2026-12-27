@@ -590,6 +590,7 @@ package extension GitService {
                     stderrSource.cancel()
                     outDrain.finishReading()
                     errDrain.finishReading()
+                    spawned.closeSpawnDescriptors()
 
                     let stderrData = await errCollector.value
                     let stdoutResult: Result<GitRawOutputSpoolLease, any Error>
@@ -1085,6 +1086,7 @@ package extension GitService {
                     // process termination, then close each stream after any in-flight callback.
                     outDrain.finishReading()
                     errDrain.finishReading()
+                    spawned.closeSpawnDescriptors()
 
                     let stdoutData = await outCollector.value
                     let stderrData = await errCollector.value

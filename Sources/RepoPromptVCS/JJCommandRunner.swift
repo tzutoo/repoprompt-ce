@@ -249,6 +249,7 @@ public actor JJCommandRunner {
             try? process.stdout.close()
             try? process.stderr.close()
             _ = await ProcessTermination.terminateAndReap(pid: process.pid, processGroupID: process.processGroupID)
+            process.closeSpawnDescriptors()
             throw error
         }
 
@@ -275,6 +276,7 @@ public actor JJCommandRunner {
         errSource.cancel()
         stdout.drain.finishReading()
         stderr.drain.finishReading()
+        process.closeSpawnDescriptors()
         let (outData, errData) = await (output, diagnostic)
         try Task.checkCancellation()
         return (
