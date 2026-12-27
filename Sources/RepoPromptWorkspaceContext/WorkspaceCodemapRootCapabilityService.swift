@@ -1710,8 +1710,12 @@ package actor WorkspaceCodemapRootCapabilityService {
 
         let repositoryRoot: URL
         do {
-            guard let resolved = try await gitService.findGitRoot(from: loadedRoot) else {
-                return switch try await gitService.gitRepositoryKind(at: loadedRoot) {
+            let foundRoot = try await gitService.findGitRoot(from: loadedRoot)
+            print("[diag-resolve] findGitRoot=\(String(describing: foundRoot)) loaded=\(loadedRoot.path)")
+            guard let resolved = foundRoot else {
+                let kind = try await gitService.gitRepositoryKind(at: loadedRoot)
+                print("[diag-resolve] kind=\(kind)")
+                return switch kind {
                 case .nonGit:
                     // `nonGit` is a negative Git preflight result, never the final answer for a
                     // provably safe filesystem root. Without that proof this stays unavailable.
@@ -1723,10 +1727,12 @@ package actor WorkspaceCodemapRootCapabilityService {
             }
             repositoryRoot = resolved.standardizedFileURL
         } catch {
+            print("[diag-resolve] findGitRoot threw: \(error)")
             return .transient(Self.transientReason(for: error, gitService: gitService))
         }
 
         guard let layout = GitRepositoryLayoutResolver.resolve(atWorkTreeRoot: repositoryRoot) else {
+            print("[diag-resolve] layout resolve nil root=\(repositoryRoot.path) dotgitExists=\(FileManager.default.fileExists(atPath: repositoryRoot.appendingPathComponent(".git").path))")
             return FileManager.default.fileExists(atPath: repositoryRoot.appendingPathComponent(".git").path)
                 ? .terminal(.invalidLayout)
                 : .transient(.repositoryChanging)
