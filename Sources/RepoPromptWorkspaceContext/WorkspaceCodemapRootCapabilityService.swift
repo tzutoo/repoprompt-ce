@@ -707,9 +707,12 @@ package actor WorkspaceCodemapRootCapabilityService {
         let loadedRootURL = request.loadedRootURL
         let task = Task(priority: Task.currentPriority) { [weak self] in
             guard let self else { return Resolution.transient(.runtimeUnavailable) }
+            print("[diag-flight] task start root=\(loadedRootURL.path)")
             await hooks.beforeResolution()
             if Task.isCancelled { return .transient(.runtimeUnavailable) }
-            return await resolveCandidate(loadedRootURL: loadedRootURL, evidence: evidence)
+            let resolution = await resolveCandidate(loadedRootURL: loadedRootURL, evidence: evidence)
+            print("[diag-flight] task done resolution=\(resolution)")
+            return resolution
         }
         flights[request.rootEpoch] = RootFlight(
             id: flightID,
@@ -1685,6 +1688,7 @@ package actor WorkspaceCodemapRootCapabilityService {
         loadedRootURL: URL,
         evidence: WorkspaceCodemapRootEligibilityEvidence?
     ) async -> Resolution {
+        print("[diag-flight] resolveCandidate entry evidence=\(String(describing: evidence))")
         let loadedRoot = loadedRootURL.standardizedFileURL
         guard loadedRoot.isFileURL, PlatformPath.isAbsoluteNativePath(loadedRoot.path) else {
             return .terminal(.invalidLoadedRootContainment)
@@ -1883,14 +1887,18 @@ package actor WorkspaceCodemapRootCapabilityService {
             throw CapabilityCaptureError.layoutChanged
         }
 
+        print("[diag-flight] captureAuthority layout ok")
         let objectFormat = try await gitService.gitBlobObjectFormat(at: currentLayout.workTreeRoot)
+        print("[diag-flight] captureAuthority objectFormat ok")
         let configuration = try await gitService.gitCodemapAuthorityConfiguration(
             at: currentLayout.workTreeRoot
         )
+        print("[diag-flight] captureAuthority configuration ok")
         let namespace = try GitBlobRepositoryNamespace(
             repositoryLayout: currentLayout,
             salt: namespaceSalt
         )
+        print("[diag-flight] captureAuthority namespace ok")
         let sourceClassificationEvidence = try SourceClassificationEvidence(
             globalAttributeGeneration: digestEvidence(
                 urls: Self.globalAttributeURLs(
