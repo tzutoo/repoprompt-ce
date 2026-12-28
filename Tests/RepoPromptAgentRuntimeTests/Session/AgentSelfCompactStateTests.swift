@@ -419,7 +419,14 @@ final class AgentSelfCompactStateTests: XCTestCase {
             for _ in 0 ..< 1000 {
                 XCTAssertEqual(state.reserve(note: note, idempotencyKey: "retry", maximumNoteUTF8Bytes: AgentSessionSelfCompactNotePolicy.fallbackMaximumUTF8Bytes), .duplicate(first.id))
             }
-            XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 5)
+            // Wall-clock bound only guards against pathological rescans; the
+            // Windows runner needs more headroom than local hosts.
+            #if os(Windows)
+                let bound: TimeInterval = 20
+            #else
+                let bound: TimeInterval = 5
+            #endif
+            XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, bound)
             XCTAssertEqual(state.active?.note, note)
         }
     }

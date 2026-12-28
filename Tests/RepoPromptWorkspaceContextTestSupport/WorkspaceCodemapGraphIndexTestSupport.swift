@@ -224,13 +224,21 @@ final class CodemapGraphIndexHarness {
     }
 
     func makeIdentity(fileID: UUID, path: String) throws -> WorkspaceCodemapArtifactBindingIdentity {
+        // Feed the identity initializer the same pre-standardized forms
+        // production uses (root through `absolute()`, full path joined from
+        // that root); raw filesystem strings do not survive its
+        // descendant/join equality checks on Windows.
+        let standardizedRoot = (rootPath as NSString).standardizingPath
+        let standardizedFull = standardizedRoot.hasSuffix("/")
+            ? standardizedRoot + path
+            : standardizedRoot + "/" + path
         guard let identity = WorkspaceCodemapArtifactBindingIdentity(
             rootID: rootEpoch.rootID,
             rootLifetimeID: rootEpoch.rootLifetimeID,
             fileID: fileID,
-            standardizedRootPath: rootPath,
+            standardizedRootPath: standardizedRoot,
             standardizedRelativePath: path,
-            standardizedFullPath: rootPath + "/" + path
+            standardizedFullPath: standardizedFull
         ) else { throw CodemapGraphIndexHarnessError.unexpectedDisposition("identity \(path)") }
         return identity
     }

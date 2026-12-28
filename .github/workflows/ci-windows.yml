@@ -71,18 +71,34 @@ jobs:
           # SwiftPM's '[0/1] Planning build' phase (run 51282558508),
           # and one plain per-target run hung inside the test bundle
           # at startup (run 51373645693, orphaned .xctest). So: no
-          # warm build, no --skip-build, and a 30m per-target timeout
-          # (GNU timeout from Git for Windows, exit 124) with one
-          # retry to absorb intermittent bundle-startup hangs. The
+          # warm build, no --skip-build, and a 15m per-invocation timeout
+          # with one retry on timeout to absorb intermittent bundle-startup
+          # hangs. A 330m loop-wide budget caps the worst case: run
+          # 52219346328 burned the full 360m job cap inside MCPCore suite
+          # groups at 2x1800s per hanging suite. Past the budget, filters
+          # fail fast so later targets and the daemon smoke still run. The
           # first invocation's full-graph build is incremental for
           # every later target. Per-target timeout must kill the whole
           # process tree: GNU timeout only signals the swift driver,
           # leaving an orphaned test bundle that poisons the retry
           # (run 51499430174: first attempt and both halves hung).
           # Start-Process + taskkill /T reaps driver and bundle alike.
+          $script:LoopStart = Get-Date
+          function Get-LoopRemainingMs($capMs) {
+            $budgetMs = 330 * 60 * 1000
+            $elapsedMs = ((Get-Date) - $script:LoopStart).TotalMilliseconds
+            $remainingMs = $budgetMs - $elapsedMs
+            if ($remainingMs -lt 60000) { return 0 }
+            return [Math]::Min($capMs, $remainingMs)
+          }
           function Invoke-TargetTestsOnce($filter) {
+            $waitMs = Get-LoopRemainingMs 900000
+            if ($waitMs -le 0) {
+              Write-Host "Windows test-loop time budget exhausted; failing filter fast"
+              return 1
+            }
             $p = Start-Process -FilePath "swift" -ArgumentList @("test", "-j", "1", "--filter", $filter) -NoNewWindow -PassThru
-            if (-not $p.WaitForExit(1800000)) {
+            if (-not $p.WaitForExit($waitMs)) {
               taskkill /PID $p.Id /T /F 2>$null | Out-Null
               return 124
             }
@@ -92,7 +108,7 @@ jobs:
           function Invoke-TargetTests($filter) {
             $code = Invoke-TargetTestsOnce $filter
             if ($code -eq 124) {
-              Write-Host "Filter $filter timed out after 1800s; retrying once"
+              Write-Host "Filter $filter timed out; retrying once"
               $code = Invoke-TargetTestsOnce $filter
             }
             return $code

@@ -161,13 +161,15 @@ final class GitWorkspaceAuthorityLockReentryGuardTests: XCTestCase {
     }
 
     private static func previousNonemptyLine(before index: String.Index, in source: String) -> Substring? {
-        // CRLF line endings are a single grapheme cluster, so a Character-level
-        // search for "\n" misses them; locate the line start at scalar level.
-        let prefix = source[..<index]
-        let lineStart = prefix.unicodeScalars.lastIndex(of: "\n")
-            .flatMap { String.Index($0, within: source) }
-            .map { source.index(after: $0) } ?? source.startIndex
-        return source[..<lineStart]
+        // Normalize CRLF to LF first: a "\r\n" pair is a single grapheme
+        // cluster, so Character-level "\n" searches over the raw source can
+        // miss line boundaries entirely on CRLF checkouts. All index math
+        // stays inside the normalized copy, whose line contents are what
+        // the caller inspects.
+        let normalizedPrefix = source[..<index].replacingOccurrences(of: "\r\n", with: "\n")
+        let lineStart = normalizedPrefix.lastIndex(of: "\n")
+            .map { normalizedPrefix.index(after: $0) } ?? normalizedPrefix.startIndex
+        return normalizedPrefix[..<lineStart]
             .split(separator: "\n", omittingEmptySubsequences: false)
             .reversed()
             .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
