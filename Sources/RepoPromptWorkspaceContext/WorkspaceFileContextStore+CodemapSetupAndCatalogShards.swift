@@ -1622,6 +1622,7 @@ extension WorkspaceFileContextStore {
             let file = filesByID[fileID],
             file.standardizedFullPath == identity.standardizedFullPath
         else {
+            print("[diag-demand] readCodemapSource guard failed rootEq=\(rootStatesByID[identity.rootID]?.root.standardizedFullPath == identity.standardizedRootPath) statePath=\(rootStatesByID[identity.rootID]?.root.standardizedFullPath ?? "nil-state") identityPath=\(identity.standardizedRootPath) rel=\(identity.standardizedRelativePath)")
             throw WorkspaceCodemapBindingIntegrationRoutingError.routeDetached(authority.rootEpoch)
         }
 

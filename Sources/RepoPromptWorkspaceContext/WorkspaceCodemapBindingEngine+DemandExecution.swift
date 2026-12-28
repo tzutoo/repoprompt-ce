@@ -720,6 +720,7 @@ extension WorkspaceCodemapBindingEngine {
         } catch FileSystemError.fileTooLarge {
             return .unavailable(.oversized)
         } catch {
+            print("[diag-demand] sourceReader threw: \(error)")
             return .unavailable(.transient)
         }
         try Task.checkCancellation()
