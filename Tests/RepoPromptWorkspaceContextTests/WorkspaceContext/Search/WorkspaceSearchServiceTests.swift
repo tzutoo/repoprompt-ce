@@ -597,7 +597,9 @@ final class WorkspaceSearchServiceTests: XCTestCase {
             "Tests/SearchViewModelTests.swift"
         ])
 
-        let subpathResult = await service.search("App SearchViewModel", limit: 10)
+        // "App/" (not bare "App") so the Windows temp root's "AppData"
+        // segment cannot satisfy the token against every absolute key.
+        let subpathResult = await service.search("App/ SearchViewModel", limit: 10)
         XCTAssertEqual(subpathResult.results.map(\.standardizedRelativePath), ["Sources/App/Search/SearchViewModel.swift"])
     }
 

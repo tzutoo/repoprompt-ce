@@ -161,11 +161,16 @@ final class GitWorkspaceAuthorityLockReentryGuardTests: XCTestCase {
     }
 
     private static func previousNonemptyLine(before index: String.Index, in source: String) -> Substring? {
-        let lineStart = source[..<index].lastIndex(of: "\n").map { source.index(after: $0) } ?? source.startIndex
+        // CRLF line endings are a single grapheme cluster, so a Character-level
+        // search for "\n" misses them; locate the line start at scalar level.
+        let prefix = source[..<index]
+        let lineStart = prefix.unicodeScalars.lastIndex(of: "\n")
+            .flatMap { String.Index($0, within: source) }
+            .map { source.index(after: $0) } ?? source.startIndex
         return source[..<lineStart]
             .split(separator: "\n", omittingEmptySubsequences: false)
             .reversed()
-            .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     private static func matchingBrace(after openingBrace: String.Index, in source: String) throws -> String.Index {

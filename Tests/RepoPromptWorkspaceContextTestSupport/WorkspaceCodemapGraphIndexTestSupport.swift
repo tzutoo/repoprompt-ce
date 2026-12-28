@@ -143,7 +143,14 @@ final class CodemapGraphIndexHarness {
     }
 
     var rootPath: String {
-        capability.repositoryLayout.workTreeRoot.path
+        // `URL.path` carries a leading-slash quirk on Windows (`"/D:/..."`)
+        // that the binding-identity absoluteness check rejects; read the
+        // native filesystem representation instead, as production does.
+        let workTreeRoot = capability.repositoryLayout.workTreeRoot
+        return workTreeRoot.withUnsafeFileSystemRepresentation { pointer in
+            guard let pointer else { return workTreeRoot.path }
+            return String(cString: pointer)
+        }
     }
 
     /// Files reference their successor, a hub type defined by file 0, a name with a handful of

@@ -210,6 +210,7 @@ jobs:
             return $next
           }
           $targets = @("Platform","RegexCore","CodeMapCore","WorkspaceCore","ProviderQuota","AIContracts","AgentProviderContracts","Foundation","Instrumentation","Shared","Process","SettingsCore","DomainRuntime","Persistence","FileSystem","VCS","WorkspaceContext","SecureStorage","AgentRuntime","MCPServer","MCPCore","DaemonCore")
+          $failedTargets = @()
           foreach ($t in $targets) {
             Write-Host "=== RepoPrompt${t}Tests ==="
             $code = Invoke-TargetTests "^RepoPrompt${t}Tests"
@@ -222,9 +223,17 @@ jobs:
                 $code = Invoke-FilterChunk "^RepoPrompt${t}Tests\." "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
               }
             }
-            if ($code -ne 0) { exit 1 }
+            if ($code -ne 0) {
+              $failedTargets += $t
+              Write-Host "TARGET FAILED: RepoPrompt${t}Tests"
+            }
+          }
+          if ($failedTargets.Count -gt 0) {
+            Write-Host "Failed test targets: $($failedTargets -join ', ')"
+            exit 1
           }
       - name: Build repoprompt-mcp.exe and run live daemon smoke
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           swift build --product repoprompt-mcp
