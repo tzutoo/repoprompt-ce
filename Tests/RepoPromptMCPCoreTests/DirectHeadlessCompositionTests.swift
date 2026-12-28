@@ -149,7 +149,16 @@ final class DirectHeadlessCompositionTests: XCTestCase {
             try generated.write(to: snapshotURL, options: .atomic)
             try FileManager.default.removeItem(at: updateMarker)
         }
-        XCTAssertEqual(try Data(contentsOf: snapshotURL), generated)
+        // Corelibs' JSONEncoder pretty printer emits a space before each
+        // key colon, so byte equality only holds on the canonical platform;
+        // compare parsed content there instead of formatting.
+        #if os(Windows)
+            let fileObject = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: snapshotURL)) as? NSDictionary)
+            let generatedObject = try XCTUnwrap(JSONSerialization.jsonObject(with: generated) as? NSDictionary)
+            XCTAssertEqual(fileObject, generatedObject)
+        #else
+            XCTAssertEqual(try Data(contentsOf: snapshotURL), generated)
+        #endif
     }
 
     func testHeadlessOracleDescriptionsScopeTheRunLimitToAppBackedAgentMode() throws {
