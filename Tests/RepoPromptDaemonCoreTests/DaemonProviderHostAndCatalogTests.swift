@@ -67,6 +67,9 @@ final class DaemonProviderHostAndCatalogTests: XCTestCase {
     }
 
     func testDaemonACPSessionHostSatisfiesAllRequirementsAndEnforcesCarrierAndPermissions() async throws {
+        #if os(Windows)
+            throw XCTSkip("Executable fixture is a /bin/sh script; Windows requires a PE image")
+        #endif
         let dir = try makeTempDir()
         let mcpBinary = try makeExecutable(named: "repoprompt-mcp", in: dir, permissions: 0o755)
         let worldWritableBinary = try makeExecutable(named: "untrusted-mcp", in: dir, permissions: 0o777)

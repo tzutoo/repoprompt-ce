@@ -2,6 +2,7 @@ import Cuchardet
 import Foundation
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
 import UniversalCharsetDetection
 
@@ -1226,11 +1227,18 @@ extension FileSystemService {
             )
         }
 
-        let canonicalPath = url.resolvingSymlinksInPath().path
-        let canonicalPrefix = request.canonicalRootPath.hasSuffix("/")
-            ? request.canonicalRootPath
-            : request.canonicalRootPath + "/"
-        guard canonicalPath == request.canonicalRootPath || canonicalPath.hasPrefix(canonicalPrefix) else {
+        // Compare in native filesystem form with `/` separators: on Windows
+        // `URL.path` carries a leading-slash drive quirk and
+        // `resolvingSymlinksInPath()` may drop it, so raw `.path` prefix
+        // checks spuriously report outside-root for contained files.
+        let canonicalPath = PlatformPath.fileSystemPath(from: url.resolvingSymlinksInPath())
+            .replacingOccurrences(of: "\\", with: "/")
+        let canonicalRoot = PlatformPath.fileSystemPath(from: URL(fileURLWithPath: request.canonicalRootPath))
+            .replacingOccurrences(of: "\\", with: "/")
+        let canonicalPrefix = canonicalRoot.hasSuffix("/")
+            ? canonicalRoot
+            : canonicalRoot + "/"
+        guard canonicalPath == canonicalRoot || canonicalPath.hasPrefix(canonicalPrefix) else {
             return PhysicalCatalogPathProbe(
                 pathState: .missingOrOther,
                 regularFileEligibility: .ineligible(.outsideCanonicalRoot)

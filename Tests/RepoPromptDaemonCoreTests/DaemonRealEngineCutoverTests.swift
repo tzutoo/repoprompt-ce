@@ -47,9 +47,29 @@ final class DaemonRealEngineCutoverTests: XCTestCase {
         }
     }
 
+    #if os(Windows)
+        private static func windowsGitExecutable() throws -> URL {
+            let pathEnv = ProcessInfo.processInfo.environment["PATH"] ?? ""
+            for entry in pathEnv.split(separator: ";") {
+                let candidate = URL(fileURLWithPath: String(entry), isDirectory: true)
+                    .appendingPathComponent("git.exe")
+                let nativePath = String(cString: (candidate as NSURL).fileSystemRepresentation)
+                if FileManager.default.fileExists(atPath: nativePath) {
+                    return candidate
+                }
+            }
+            throw XCTSkip("git.exe not found on PATH")
+        }
+    #endif
+
     private func runShell(_ args: [String], in directory: URL) throws {
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        #if os(Windows)
+            // No /usr/bin/env on Windows; resolve git.exe from PATH.
+            proc.executableURL = try Self.windowsGitExecutable()
+        #else
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        #endif
         proc.arguments = args
         proc.currentDirectoryURL = directory
         proc.standardOutput = Pipe()
@@ -410,6 +430,9 @@ final class DaemonRealEngineCutoverTests: XCTestCase {
     // MARK: - 2. Live Mock-`pi` CLI (`--mode rpc`) Streaming, PiApprovalGate Confirm (Allow & Fail-Closed Deny/Timeout), and Stop Abort
 
     func testLiveMockPiStreamingApprovalGateAllowDenyTimeoutAndStopAbort() async throws {
+        #if os(Windows)
+            throw XCTSkip("Fake pi provider is a /bin/sh script; no /bin/sh on Windows")
+        #endif
         let dir = try makeTempDirectory(prefix: "rpce-live-pi")
         let workspaceDir = dir.appendingPathComponent("ws", isDirectory: true)
         try FileManager.default.createDirectory(at: workspaceDir, withIntermediateDirectories: true)
@@ -673,6 +696,9 @@ final class DaemonRealEngineCutoverTests: XCTestCase {
     // MARK: - 3. Live Mock-`agy` CLI (`acp`) Streaming + Strict `.oneTime` Approval + `.yolo` Mid-Session Revocation Shutdown
 
     func testLiveMockAntigravityStreamingStrictOneTimeApprovalAndYoloRevocationShutdown() async throws {
+        #if os(Windows)
+            throw XCTSkip("Fake antigravity provider is a /bin/sh script; no /bin/sh on Windows")
+        #endif
         let dir = try makeTempDirectory(prefix: "rpce-live-agy")
         let workspaceDir = dir.appendingPathComponent("ws", isDirectory: true)
         try FileManager.default.createDirectory(at: workspaceDir, withIntermediateDirectories: true)

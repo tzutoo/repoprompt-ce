@@ -53,7 +53,7 @@ public enum PlatformPath {
             // are absolute on the current drive. Accept rooted forms so
             // callers fed from `URL.path` classify them as absolute, as
             // intended; fail-closed containment checks depend on it.
-            path.hasPrefix("/") || path.hasPrefix("\\")
+            return path.hasPrefix("/") || path.hasPrefix("\\")
         #else
             return false
         #endif

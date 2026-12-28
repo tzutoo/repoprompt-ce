@@ -45,6 +45,14 @@ extern bool rp_test_install_defaults(void);
 static bool gPreflightPassed = false;
 
 bool rp_test_sandbox_preflight_passed(void) {
+#if defined(_WIN32)
+    // The .CRT$XCU constructor below does not reliably run for swift-test
+    // bundles on Windows; install lazily on first query instead.
+    if (!gPreflightPassed) {
+        if (!rp_test_install_defaults()) return false;
+        gPreflightPassed = true;
+    }
+#endif
     return gPreflightPassed;
 }
 
