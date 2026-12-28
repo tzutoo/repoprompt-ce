@@ -290,6 +290,10 @@ final class DirectHeadlessAgentRunPayloadBoundTests: XCTestCase {
     }
 
     private func makePreparedRuntime(replyCharacters: Int) async throws -> DirectHeadlessMCPService.PreparedRuntime {
+        #if os(Windows)
+            // The fake provider below is a /bin/sh script; Windows cannot spawn it.
+            throw XCTSkip("POSIX shell provider fixture; no /bin/sh on Windows")
+        #endif
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("rp-headless-payload-\(UUID().uuidString)", isDirectory: true)
         let root = directory.appendingPathComponent("root", isDirectory: true)

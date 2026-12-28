@@ -39,7 +39,10 @@ final class DirectProcessOutputCaptureTests: XCTestCase {
         XCTAssertNil(probe.pid)
     }
 
-    func testCancellationAtSpawnHandoffEscalatesBeforeSubmittingInput() async {
+    func testCancellationAtSpawnHandoffEscalatesBeforeSubmittingInput() async throws {
+        #if os(Windows)
+            throw XCTSkip("POSIX shell/pipe fixture; no /bin/sh on Windows")
+        #endif
         let registered = expectation(description: "spawned child held before registration")
         let ready = expectation(description: "child installed SIGTERM refusal")
         let finished = expectation(description: "cancelled invocation settled")
@@ -81,7 +84,10 @@ final class DirectProcessOutputCaptureTests: XCTestCase {
         XCTAssertFalse(probe.inputSubmitted)
     }
 
-    func testCancellationDuringInputBackpressureClosesOwnedPipes() async {
+    func testCancellationDuringInputBackpressureClosesOwnedPipes() async throws {
+        #if os(Windows)
+            throw XCTSkip("POSIX shell/pipe fixture; no /bin/sh on Windows")
+        #endif
         let ready = expectation(description: "child is alive without reading stdin")
         let submitted = expectation(description: "large stdin operation submitted")
         let finished = expectation(description: "cancelled invocation settled")
@@ -114,6 +120,9 @@ final class DirectProcessOutputCaptureTests: XCTestCase {
     }
 
     func testOrdinaryRootExitCleansDescendantPipeWriters() async throws {
+        #if os(Windows)
+            throw XCTSkip("POSIX shell/pipe fixture; no /bin/sh on Windows")
+        #endif
         let exited = expectation(description: "direct child exited while descendant remains")
         let finished = expectation(description: "owned family and output settled")
         let probe = DirectProcessTestProbe()
@@ -279,6 +288,9 @@ final class DirectProcessOutputCaptureTests: XCTestCase {
     }
 
     func testSeparateOutputPreservesWarningsWithoutChangingCombinedCapture() async throws {
+        #if os(Windows)
+            throw XCTSkip("POSIX shell/pipe fixture; no /bin/sh on Windows")
+        #endif
         let arguments = ["-c", "printf 'payload\\n'; printf 'warning\\n' >&2"]
         let separate = try await DirectProcess.runCapturingOutput("/bin/sh", arguments: arguments, isProvider: false)
         XCTAssertEqual(separate.standardOutput, "payload\n")
@@ -289,6 +301,9 @@ final class DirectProcessOutputCaptureTests: XCTestCase {
     }
 
     func testSeparateOutputFailureRetainsBothDiagnosticStreams() async throws {
+        #if os(Windows)
+            throw XCTSkip("POSIX shell/pipe fixture; no /bin/sh on Windows")
+        #endif
         do {
             _ = try await DirectProcess.runCapturingOutput(
                 "/bin/sh", arguments: ["-c", "printf 'stdout detail\\n'; printf 'stderr failure\\n' >&2; exit 7"],

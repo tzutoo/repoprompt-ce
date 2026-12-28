@@ -96,7 +96,13 @@ final class CodemapGraphIndexHarness {
                 sparseGeneration: "sparse",
                 metadataGeneration: "metadata"
             )
-            let root = URL(fileURLWithPath: "/workspace")
+            // A bare "/workspace" is rooted-but-volumeless and not a native
+            // absolute path on Windows; give the synthetic root a drive.
+            #if os(Windows)
+                let root = URL(fileURLWithPath: "C:/workspace")
+            #else
+                let root = URL(fileURLWithPath: "/workspace")
+            #endif
             let git = root.appendingPathComponent(".git", isDirectory: true)
             capability = GitCodemapRootCapability(
                 rootEpoch: rootEpoch,
@@ -224,14 +230,17 @@ final class CodemapGraphIndexHarness {
     }
 
     func makeIdentity(fileID: UUID, path: String) throws -> WorkspaceCodemapArtifactBindingIdentity {
-        // Feed the identity initializer the same pre-standardized forms
-        // production uses (root through `absolute()`, full path joined from
-        // that root); raw filesystem strings do not survive its
-        // descendant/join equality checks on Windows.
-        let standardizedRoot = (rootPath as NSString).standardizingPath
-        let standardizedFull = standardizedRoot.hasSuffix("/")
-            ? standardizedRoot + path
-            : standardizedRoot + "/" + path
+        // The binding identity requires a native-absolute root; the
+        // capability's "/workspace" URL is rooted-but-volumeless on Windows,
+        // and its filesystem representation uses backslashes that break the
+        // initializer's descendant/join equality against "/"-joined paths.
+        // Fabricate the same pure-string forms the foundation tests use.
+        #if os(Windows)
+            let standardizedRoot = "C:/workspace"
+        #else
+            let standardizedRoot = "/workspace"
+        #endif
+        let standardizedFull = standardizedRoot + "/" + path
         guard let identity = WorkspaceCodemapArtifactBindingIdentity(
             rootID: rootEpoch.rootID,
             rootLifetimeID: rootEpoch.rootLifetimeID,

@@ -128,7 +128,15 @@ public struct PlatformProfileDirectories: Sendable, Equatable {
         homeDirectory: URL? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> PlatformProfileDirectories {
-        let home = homeDirectory ?? PlatformEnvironment.homeDirectoryURL(environment: environment)
+        let environmentHome = PlatformEnvironment.homeDirectoryURL(environment: environment)
+        let home = homeDirectory ?? environmentHome
+        // An explicitly injected home that differs from the environment's
+        // home is a fixture override: deriving profile roots from the real
+        // environment (LOCALAPPDATA/XDG_*) would silently escape the
+        // fixture and operate on the real profile.
+        let homeIsExplicitOverride = homeDirectory.map {
+            $0.standardizedFileURL.path != environmentHome.standardizedFileURL.path
+        } ?? false
         #if os(macOS)
             let folderName = isDebug ? "RepoPrompt CE Debug" : "RepoPrompt CE"
             let appSupport = home
@@ -145,11 +153,12 @@ public struct PlatformProfileDirectories: Sendable, Equatable {
             )
         #elseif os(Linux)
             let slug = isDebug ? "repoprompt-ce-debug" : "repoprompt-ce"
-            let xdgData = nonEmptyDir(environment["XDG_DATA_HOME"]) ?? home.appendingPathComponent(".local/share", isDirectory: true)
-            let xdgConfig = nonEmptyDir(environment["XDG_CONFIG_HOME"]) ?? home.appendingPathComponent(".config", isDirectory: true)
-            let xdgCache = nonEmptyDir(environment["XDG_CACHE_HOME"]) ?? home.appendingPathComponent(".cache", isDirectory: true)
-            let xdgState = nonEmptyDir(environment["XDG_STATE_HOME"]) ?? home.appendingPathComponent(".local/state", isDirectory: true)
-            let runtimeBase = nonEmptyDir(environment["XDG_RUNTIME_DIR"]) ?? URL(fileURLWithPath: "/tmp", isDirectory: true)
+            let environmentDir: (String) -> URL? = { homeIsExplicitOverride ? nil : nonEmptyDir(environment[$0]) }
+            let xdgData = environmentDir("XDG_DATA_HOME") ?? home.appendingPathComponent(".local/share", isDirectory: true)
+            let xdgConfig = environmentDir("XDG_CONFIG_HOME") ?? home.appendingPathComponent(".config", isDirectory: true)
+            let xdgCache = environmentDir("XDG_CACHE_HOME") ?? home.appendingPathComponent(".cache", isDirectory: true)
+            let xdgState = environmentDir("XDG_STATE_HOME") ?? home.appendingPathComponent(".local/state", isDirectory: true)
+            let runtimeBase = environmentDir("XDG_RUNTIME_DIR") ?? URL(fileURLWithPath: "/tmp", isDirectory: true)
             return PlatformProfileDirectories(
                 dataRoot: xdgData.appendingPathComponent(slug, isDirectory: true),
                 settingsRoot: xdgConfig.appendingPathComponent(slug, isDirectory: true),
@@ -159,7 +168,7 @@ public struct PlatformProfileDirectories: Sendable, Equatable {
             )
         #elseif os(Windows)
             let folderName = isDebug ? "RepoPrompt CE Debug" : "RepoPrompt CE"
-            let localAppData = nonEmptyDir(environment["LOCALAPPDATA"])
+            let localAppData = (homeIsExplicitOverride ? nil : nonEmptyDir(environment["LOCALAPPDATA"]))
                 ?? home.appendingPathComponent("AppData/Local", isDirectory: true)
             let root = localAppData.appendingPathComponent(folderName, isDirectory: true)
             let tempBase = nonEmptyDir(environment["TEMP"]) ?? nonEmptyDir(environment["TMP"]) ?? FileManager.default.temporaryDirectory

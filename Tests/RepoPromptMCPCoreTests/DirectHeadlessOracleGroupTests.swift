@@ -1891,6 +1891,10 @@ private struct Fixture {
     let profileName: String
 
     init(name: String) throws {
+        #if os(Windows)
+            // The fake provider below is a /bin/sh script; Windows cannot spawn it.
+            throw XCTSkip("POSIX shell provider fixture; no /bin/sh on Windows")
+        #endif
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("rp-headless-oracle-root-\(name)-\(UUID().uuidString)", isDirectory: true)
         profile = FileManager.default.temporaryDirectory
