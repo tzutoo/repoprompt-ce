@@ -11,6 +11,7 @@ import RepoPromptDomainRuntime
 import RepoPromptFileSystem
 import RepoPromptInstrumentation
 import RepoPromptPersistence
+import RepoPromptPlatform
 import RepoPromptVCS
 
 package extension GitService {
@@ -625,7 +626,7 @@ package extension GitService {
         }
         updateLengthPrefixed(Data("index".utf8))
 
-        let descriptor = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        let descriptor = PlatformPOSIX.open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         if descriptor < 0 {
             guard errno == ENOENT else {
                 throw GitTargetEvidenceCollectionError.io(

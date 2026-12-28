@@ -654,7 +654,7 @@ package actor GitBlobIdentityService {
     ) -> PathSecurityAssessment {
         guard Self.isValidRelativePath(relativePath) else { return .init(.missing) }
         let components = relativePath.split(separator: "/").map(String.init)
-        let rootDescriptor = open(
+        let rootDescriptor = PlatformPOSIX.open(
             workspaceRoot.path,
             O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW
         )

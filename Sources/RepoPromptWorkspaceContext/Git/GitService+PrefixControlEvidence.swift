@@ -8,6 +8,7 @@
 #endif
 import Foundation
 import RepoPromptFileSystem
+import RepoPromptPlatform
 import RepoPromptVCS
 
 package protocol GitPrefixControlCandidateSource: AnyObject {
@@ -971,7 +972,7 @@ package extension GitService {
         at url: URL,
         maximumBytes: Int = 4 * 1024 * 1024
     ) throws -> PrefixControlStableRead {
-        let descriptor = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        let descriptor = PlatformPOSIX.open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         guard descriptor >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
