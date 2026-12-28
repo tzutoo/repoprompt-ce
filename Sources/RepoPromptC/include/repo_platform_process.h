@@ -47,6 +47,9 @@ int rpce_process_alive(int64_t pid);
 // Returns 0 on success, or an OS/POSIX error code on failure.
 int rpce_process_executable_path(int64_t pid, char *out_path, size_t capacity);
 
+// Parent process ID of the current process, or -1 when unavailable.
+int64_t rpce_parent_process_id(void);
+
 // Windows process primitives backing the Swift process layer's os(Windows)
 // branches. POSIX builds stub these with ENOTSUP. Handle ownership for
 // spawned children lives in a C-side pid->HANDLE registry: wait consumes

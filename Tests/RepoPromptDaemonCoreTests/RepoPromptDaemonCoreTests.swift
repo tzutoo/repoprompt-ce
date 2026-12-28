@@ -16,7 +16,7 @@ final class RepoPromptDaemonCoreTests: XCTestCase {
 
     func testPlatformIPCConcurrentClientsAndExclusivity() async throws {
         let dir = try makeTempDirectory()
-        let endpoint = PlatformIPCEndpoint.unixSocket(dir.appendingPathComponent("echo.sock"))
+        let endpoint = PlatformIPCEndpoint.testEndpoint(at: dir.appendingPathComponent("echo.sock"))
         let server = NativePlatformIPCServer(endpoint: endpoint)
         let observedPeerPIDs = PlatformLockedState<[Int32]>(initialState: [])
 
@@ -149,7 +149,7 @@ final class RepoPromptDaemonCoreTests: XCTestCase {
         let outsideFile = dir.appendingPathComponent("secret.txt")
         try "outside".write(to: outsideFile, atomically: true, encoding: .utf8)
 
-        let endpoint = PlatformIPCEndpoint.unixSocket(dir.appendingPathComponent("daemon.sock"))
+        let endpoint = PlatformIPCEndpoint.testEndpoint(at: dir.appendingPathComponent("daemon.sock"))
         let tokenFile = dir.appendingPathComponent("daemon.token")
         let token = try DaemonLaunchToken.generate()
         let walCheckpointed = PlatformLockedState(initialState: false)

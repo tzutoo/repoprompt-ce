@@ -92,9 +92,8 @@ import RepoPromptPlatform
         uid_t(truncatingIfNeeded: rpce_current_uid())
     }
 
-    /// No parent query on Windows; the constant keeps ppid-change checks inert.
     func getppid() -> pid_t {
-        -1
+        PlatformHostMetrics.parentProcessID()
     }
 
     func lstat(_ path: String, _ buf: UnsafeMutablePointer<stat>) -> Int32 {

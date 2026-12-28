@@ -49,12 +49,11 @@ public enum PlatformPath {
         #if os(Windows)
             // Foundation's `URL.path` on Windows carries a leading slash
             // before the drive (`"/C:/..."`), which FilePath reports as
-            // rooted-but-not-absolute. Accept that quirk form so callers fed
-            // from `URL.path` classify it as absolute, as intended.
-            let scalars = Array(path.unicodeScalars.prefix(3))
-            guard scalars.count == 3, scalars[0] == "/", scalars[2] == ":" else { return false }
-            let drive = scalars[1].value
-            return (65 ... 90) ~= drive || (97 ... 122) ~= drive
+            // rooted-but-not-absolute, and bare rooted paths (`"/"`, `"\x"`)
+            // are absolute on the current drive. Accept rooted forms so
+            // callers fed from `URL.path` classify them as absolute, as
+            // intended; fail-closed containment checks depend on it.
+            path.hasPrefix("/") || path.hasPrefix("\\")
         #else
             return false
         #endif

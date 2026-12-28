@@ -11,6 +11,7 @@
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <tlhelp32.h>
 #include <fcntl.h>
 #include <io.h>
 #include <stdlib.h>
@@ -539,6 +540,25 @@ int rpce_process_executable_path(int64_t pid, char *out_path, size_t capacity) {
     return 0;
 }
 
+int64_t rpce_parent_process_id(void) {
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return -1;
+    PROCESSENTRY32W entry;
+    entry.dwSize = sizeof(entry);
+    const DWORD self_pid = GetCurrentProcessId();
+    int64_t parent_pid = -1;
+    if (Process32FirstW(snapshot, &entry)) {
+        do {
+            if (entry.th32ProcessID == self_pid) {
+                parent_pid = (int64_t)entry.th32ParentProcessID;
+                break;
+            }
+        } while (Process32NextW(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+    return parent_pid;
+}
+
 #else /* POSIX: macOS & Linux */
 
 #include <dirent.h>
@@ -744,6 +764,10 @@ int rpce_process_executable_path(int64_t pid, char *out_path, size_t capacity) {
     (void)capacity;
     return ENOTSUP;
 #endif
+}
+
+int64_t rpce_parent_process_id(void) {
+    return (int64_t)getppid();
 }
 
 int rpce_windows_spawn(const char *command, char *const *arguments, char *const *env_pairs,

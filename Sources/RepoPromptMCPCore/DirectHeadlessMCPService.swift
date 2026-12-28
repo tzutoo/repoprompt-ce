@@ -555,7 +555,9 @@ package actor DirectHeadlessMCPService {
     /// Display names and initialize metadata never participate in mutation authority.
     nonisolated static func verifiedExecutableFingerprint(processID: Int32) -> String? {
         guard let rawPath = PlatformHostMetrics.executablePath(forPID: processID) else { return nil }
-        let path = URL(fileURLWithPath: rawPath).standardizedFileURL.path
+        // Native filesystem form (identical to `URL.path` on POSIX, and the
+        // only form Win32 lstat accepts on Windows).
+        let path = PlatformPath.fileSystemPath(from: URL(fileURLWithPath: rawPath).standardizedFileURL)
         var info = stat()
         guard lstat(path, &info) == 0 else { return nil }
         let material = "\(path)|\(info.st_dev)|\(info.st_ino)"

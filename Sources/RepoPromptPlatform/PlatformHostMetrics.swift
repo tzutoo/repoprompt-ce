@@ -34,6 +34,10 @@ public enum PlatformHostMetrics {
         rpce_set_stdio_binary_mode()
     }
 
+    public static func parentProcessID() -> Int32 {
+        Int32(truncatingIfNeeded: rpce_parent_process_id())
+    }
+
     public static func executablePath(forPID pid: Int32) -> String? {
         guard pid > 0 else { return nil }
         var buffer = [CChar](repeating: 0, count: 4096)

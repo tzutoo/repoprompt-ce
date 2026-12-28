@@ -30,7 +30,8 @@ package enum ProviderProcessLaunchPolicy {
             NSClassFromString("XCTestCase") != nil
         #else
             let executable = CommandLine.arguments.first ?? ""
-            return executable.contains(".xctest") || executable.contains("PackageTests")
+            // Windows test bundles run as `<Target>Tests.exe`.
+            return executable.contains(".xctest") || executable.contains("PackageTests") || executable.contains("Tests.exe")
         #endif
     }
 }

@@ -25,8 +25,10 @@ final class DirectHeadlessCompositionTests: XCTestCase {
             XCTAssertTrue(error is ProviderProcessLaunchPolicy.Refusal, "Unexpected refusal: \(error)")
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
-        let output = try await DirectProcess.run("/usr/bin/printf", arguments: ["tool-ok"], isProvider: false)
-        XCTAssertEqual(output, "tool-ok")
+        #if !os(Windows)
+            let output = try await DirectProcess.run("/usr/bin/printf", arguments: ["tool-ok"], isProvider: false)
+            XCTAssertEqual(output, "tool-ok")
+        #endif
     }
 
     func testOverseerDescriptionsTeachBothModesWithoutRequiringRedundantCards() throws {

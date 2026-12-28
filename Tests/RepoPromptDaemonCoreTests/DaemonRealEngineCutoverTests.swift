@@ -118,7 +118,7 @@ final class DaemonRealEngineCutoverTests: XCTestCase {
         """
         try seededSettingsJSON.write(to: globalSettingsURL, atomically: true, encoding: .utf8)
 
-        let endpoint = PlatformIPCEndpoint.unixSocket(dir.appendingPathComponent("daemon.sock"))
+        let endpoint = PlatformIPCEndpoint.testEndpoint(at: dir.appendingPathComponent("daemon.sock"))
         let tokenFile = dir.appendingPathComponent("daemon.token")
         let token = try DaemonLaunchToken.generate()
 
@@ -481,7 +481,7 @@ final class DaemonRealEngineCutoverTests: XCTestCase {
         try fakePiScript.write(to: fakePiURL, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakePiURL.path)
 
-        let endpoint = PlatformIPCEndpoint.unixSocket(dir.appendingPathComponent("daemon-pi.sock"))
+        let endpoint = PlatformIPCEndpoint.testEndpoint(at: dir.appendingPathComponent("daemon-pi.sock"))
         let token = try DaemonLaunchToken.generate()
         let host = RepoPromptDaemonHost(
             configuration: DaemonHostConfiguration(
@@ -791,7 +791,7 @@ final class DaemonRealEngineCutoverTests: XCTestCase {
         try fakeAgyScript.write(to: fakeAgyURL, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeAgyURL.path)
 
-        let endpoint = PlatformIPCEndpoint.unixSocket(dir.appendingPathComponent("daemon-agy.sock"))
+        let endpoint = PlatformIPCEndpoint.testEndpoint(at: dir.appendingPathComponent("daemon-agy.sock"))
         let token = try DaemonLaunchToken.generate()
         let host = RepoPromptDaemonHost(
             configuration: DaemonHostConfiguration(

@@ -172,7 +172,7 @@ final class DaemonProtocolV2AndEventHubTests: XCTestCase {
 
     func testProtocolV1AndV2NegotiationAndAuthEnforcement() async throws {
         let dir = try makeTempDirectory()
-        let endpoint = PlatformIPCEndpoint.unixSocket(dir.appendingPathComponent("daemon.sock"))
+        let endpoint = PlatformIPCEndpoint.testEndpoint(at: dir.appendingPathComponent("daemon.sock"))
         let token = try DaemonLaunchToken.generate()
         let host = RepoPromptDaemonHost(
             configuration: DaemonHostConfiguration(
@@ -457,7 +457,7 @@ final class DaemonProtocolV2AndEventHubTests: XCTestCase {
 
     func testInteractiveRoundTripAndFailClosedTimeoutAndDisconnect() async throws {
         let dir = try makeTempDirectory()
-        let endpoint = PlatformIPCEndpoint.unixSocket(dir.appendingPathComponent("daemon-int.sock"))
+        let endpoint = PlatformIPCEndpoint.testEndpoint(at: dir.appendingPathComponent("daemon-int.sock"))
         let token = try DaemonLaunchToken.generate()
         let host = RepoPromptDaemonHost(
             configuration: DaemonHostConfiguration(
@@ -586,7 +586,7 @@ final class DaemonProtocolV2AndEventHubTests: XCTestCase {
 
     func test32OrdinaryRPCCapAndFastPathBypass() async throws {
         let dir = try makeTempDirectory()
-        let endpoint = PlatformIPCEndpoint.unixSocket(dir.appendingPathComponent("daemon-cap.sock"))
+        let endpoint = PlatformIPCEndpoint.testEndpoint(at: dir.appendingPathComponent("daemon-cap.sock"))
         let token = try DaemonLaunchToken.generate()
         let barrier = AsyncBarrier(target: 32)
 
