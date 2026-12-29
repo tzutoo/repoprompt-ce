@@ -295,6 +295,7 @@ final class MCPStdioFrameWriteTests: XCTestCase {
 
     func testDisconnectSettlesOwnerAndQueuedSendersWithoutLateAppend() async throws {
         for prefixBytes in [0, 8] {
+            DiagTestStartProbe.record(suite: "disconnect", test: "iter\(prefixBytes).start")
             let sink = try ScriptedStdioSink(prefixBytes: prefixBytes)
             let transport = MCPStdioServerTransport(
                 outputSink: sink,
@@ -307,16 +308,24 @@ final class MCPStdioFrameWriteTests: XCTestCase {
             let frame = Data(#"{"id":7,"result":{}}"#.utf8)
             let sendA = Task { try await transport.send(frame) }
             await sink.waitUntilBlocked()
+            DiagTestStartProbe.record(suite: "disconnect", test: "iter\(prefixBytes).blocked")
             let sendB = Task { try await transport.send(Data(#"{"id":"7"}"#.utf8)) }
             let sendC = Task { try await transport.send(Data(#"{"id":8}"#.utf8)) }
             await sink.waitUntilQueued(2)
+            DiagTestStartProbe.record(suite: "disconnect", test: "iter\(prefixBytes).queued")
             await transport.disconnect()
+            DiagTestStartProbe.record(suite: "disconnect", test: "iter\(prefixBytes).disconnected")
             await assertFailure(sendA, .cancelled)
+            DiagTestStartProbe.record(suite: "disconnect", test: "iter\(prefixBytes).assertA")
             await assertFailure(sendB, .cancelled)
+            DiagTestStartProbe.record(suite: "disconnect", test: "iter\(prefixBytes).assertB")
             await assertFailure(sendC, .cancelled)
+            DiagTestStartProbe.record(suite: "disconnect", test: "iter\(prefixBytes).assertC")
             sink.open()
             await assertFailure(Task { try await transport.send(Data(#"{"id":"late"}"#.utf8)) }, .cancelled)
+            DiagTestStartProbe.record(suite: "disconnect", test: "iter\(prefixBytes).late")
             XCTAssertEqual(try sink.readWire(), Data(frame.prefix(prefixBytes)))
+            DiagTestStartProbe.record(suite: "disconnect", test: "iter\(prefixBytes).wire")
         }
     }
 
@@ -491,7 +500,9 @@ private final class ScriptedStdioSink: MCPStdioOutputSink, @unchecked Sendable {
     }
 
     func awaitWritable() async -> MCPStdioWritableResult {
-        await withTaskCancellationHandler {
+        DiagTestStartProbe.record(suite: "sink", test: "awaitWritable.enter")
+        defer { DiagTestStartProbe.record(suite: "sink", test: "awaitWritable.exit") }
+        return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 lock.lock()
                 blocked = true
@@ -510,6 +521,7 @@ private final class ScriptedStdioSink: MCPStdioOutputSink, @unchecked Sendable {
     }
 
     private func cancelWait() {
+        DiagTestStartProbe.record(suite: "sink", test: "cancelWait")
         lock.lock()
         waitCancelled = true
         writableWaiter?.resume(returning: .ready)
