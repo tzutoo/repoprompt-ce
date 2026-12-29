@@ -260,7 +260,9 @@ public final class NativePlatformIPCServer: PlatformIPCServer, @unchecked Sendab
                     throw PlatformIPCError.addressInUse(address)
                 }
             #else
-                if listenRC == 48 || listenRC == 10048 {
+                // 100 is the ucrt EADDRINUSE value the C shim returns for an
+                // existing pipe name; 48/10048 are the BSD/Winsock values.
+                if listenRC == 48 || listenRC == 100 || listenRC == 10048 {
                     throw PlatformIPCError.addressInUse(address)
                 }
             #endif

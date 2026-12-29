@@ -1194,7 +1194,10 @@ extension FileSystemService {
         _ request: ContentReadRequest
     ) -> PhysicalCatalogPathProbe {
         var isDirectory = ObjCBool(false)
-        guard FileManager.default.fileExists(atPath: request.absolutePath, isDirectory: &isDirectory) else {
+        // `request.absolutePath` is in standardized (`URL.path`) form; Win32
+        // file APIs only accept the native filesystem form.
+        let nativeAbsolutePath = PlatformPath.fileSystemPath(from: URL(fileURLWithPath: request.absolutePath))
+        guard FileManager.default.fileExists(atPath: nativeAbsolutePath, isDirectory: &isDirectory) else {
             return PhysicalCatalogPathProbe(
                 pathState: .missingOrOther,
                 regularFileEligibility: .ineligible(.missingOrDirectory)
