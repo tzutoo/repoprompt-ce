@@ -17,7 +17,7 @@ on:
       filter:
         description: "swift test --filter value (suite or suite/test)"
         required: true
-        default: "StoreBackedWorkspaceSearchTests.testExactAbsoluteScopeHelperExcludesManagedOnlyIgnoredFiles"
+        default: "MCPStdioFrameWriteTests|MCPStdioServerTransportTests"
       ref:
         description: "Branch or SHA to check out"
         required: false
@@ -56,12 +56,13 @@ jobs:
           restore-keys: |
             windows-diag-${{ hashFiles('Package.resolved') }}-
       - name: Run filtered tests with probes
+        timeout-minutes: 20
         shell: pwsh
         env:
           RPCE_DIAG_PROBES: "1"
           RPCE_DIAG_LOG: "D:\\rpce-probes.log"
         run: |
-          swift test -j 1 --filter "${{ inputs.filter != '' && inputs.filter || 'StoreBackedWorkspaceSearchTests.testExactAbsoluteScopeHelperExcludesManagedOnlyIgnoredFiles' }}"
+          swift test -j 1 --filter "${{ inputs.filter != '' && inputs.filter || 'MCPStdioFrameWriteTests|MCPStdioServerTransportTests' }}"
       - name: Show probe log tail
         if: always()
         shell: pwsh
