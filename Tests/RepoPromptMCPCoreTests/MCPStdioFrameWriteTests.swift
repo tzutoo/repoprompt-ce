@@ -599,8 +599,20 @@ private final class ScriptedStdioSink: MCPStdioOutputSink, @unchecked Sendable {
     }
 
     func readWire() throws -> Data {
+        DiagTestStartProbe.record(suite: "sink", test: "readWire.enter.\(written)")
+        defer { DiagTestStartProbe.record(suite: "sink", test: "readWire.exit") }
+        guard written > 0 else { return Data() }
         var bytes = [UInt8](repeating: 0, count: written)
-        guard read(descriptors[0], &bytes, bytes.count) == written else {
+        let count: Int = bytes.withUnsafeMutableBufferPointer { buffer in
+            #if canImport(Darwin)
+                return Darwin.read(descriptors[0], buffer.baseAddress, buffer.count)
+            #elseif canImport(Glibc)
+                return Glibc.read(descriptors[0], buffer.baseAddress, buffer.count)
+            #else
+                return PlatformPOSIX.read(descriptors[0], buffer.baseAddress, buffer.count)
+            #endif
+        }
+        guard count == written else {
             throw NSError(domain: "ScriptedStdioSink", code: 1)
         }
         return Data(bytes)

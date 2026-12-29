@@ -1148,6 +1148,9 @@ int64_t rpce_read_fd(int fd, void *buffer, size_t count) {
         errno = EBADF;
         return -1;
     }
+    if (count == 0) {
+        return 0;
+    }
     if (rpce_handle_is_socket(handle)) {
         int received = recv((SOCKET)handle, (char *)buffer, (int)count, 0);
         if (received == SOCKET_ERROR) {
@@ -1180,6 +1183,9 @@ int64_t rpce_read_fd_nb(int fd, void *buffer, size_t count) {
     if (handle == INVALID_HANDLE_VALUE) {
         errno = EBADF;
         return -1;
+    }
+    if (count == 0) {
+        return 0;
     }
     if (rpce_handle_is_socket(handle)) {
         /* Winsock has no MSG_DONTWAIT; toggle FIONBIO around the recv. The

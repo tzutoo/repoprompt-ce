@@ -53,7 +53,15 @@ final class MCPStdioServerTransportTests: XCTestCase {
                 var wire = Data()
                 var bytes = [UInt8](repeating: 0, count: expectedWire.count)
                 while wire.count < expectedWire.count {
-                    let count = read(outputDescriptors[0], &bytes, expectedWire.count - wire.count)
+                    let count: Int = bytes.withUnsafeMutableBufferPointer { buffer in
+                        #if canImport(Darwin)
+                            return Darwin.read(outputDescriptors[0], buffer.baseAddress, expectedWire.count - wire.count)
+                        #elseif canImport(Glibc)
+                            return Glibc.read(outputDescriptors[0], buffer.baseAddress, expectedWire.count - wire.count)
+                        #else
+                            return PlatformPOSIX.read(outputDescriptors[0], buffer.baseAddress, expectedWire.count - wire.count)
+                        #endif
+                    }
                     guard count > 0 else {
                         throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
                     }
