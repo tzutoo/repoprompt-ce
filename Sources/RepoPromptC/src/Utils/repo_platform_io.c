@@ -1182,9 +1182,20 @@ int64_t rpce_read_fd_nb(int fd, void *buffer, size_t count) {
         return -1;
     }
     if (rpce_handle_is_socket(handle)) {
-        int received = recv((SOCKET)handle, (char *)buffer, (int)count, MSG_DONTWAIT);
-        if (received == SOCKET_ERROR) {
+        /* Winsock has no MSG_DONTWAIT; toggle FIONBIO around the recv. The
+           descriptor is single-owner (stream), so the brief nonblocking
+           window is not observable by a concurrent reader. */
+        unsigned long nonBlocking = 1;
+        if (ioctlsocket((SOCKET)handle, FIONBIO, &nonBlocking) != 0) {
             errno = rpce_map_wsa_error(WSAGetLastError());
+            return -1;
+        }
+        int received = recv((SOCKET)handle, (char *)buffer, (int)count, 0);
+        int wsaError = received == SOCKET_ERROR ? WSAGetLastError() : 0;
+        nonBlocking = 0;
+        ioctlsocket((SOCKET)handle, FIONBIO, &nonBlocking);
+        if (received == SOCKET_ERROR) {
+            errno = rpce_map_wsa_error(wsaError);
             return -1;
         }
         return (int64_t)received;
