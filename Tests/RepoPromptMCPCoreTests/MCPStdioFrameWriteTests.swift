@@ -149,14 +149,19 @@ final class MCPStdioFrameWriteTests: XCTestCase {
             await sink.waitUntilQueued(1)
             sink.failWait(errno: ETIMEDOUT)
             await publication.waitUntilSuspended()
+            DiagTestStartProbe.record(suite: "firstWrite", test: "iter\(disconnectWhileTeardownIsSuspended).suspended")
             await assertFailure(queued, expected)
+            DiagTestStartProbe.record(suite: "firstWrite", test: "iter\(disconnectWhileTeardownIsSuspended).queuedFailed")
             if disconnectWhileTeardownIsSuspended {
                 await transport.disconnect()
             } else {
                 try fixture.closeWriter()
+                DiagTestStartProbe.record(suite: "firstWrite", test: "iter\(disconnectWhileTeardownIsSuspended).writerClosed")
                 // Receive is already finished by stdout; wait for the reader's actual EOF attempt.
                 await readEOF.wait()
+                DiagTestStartProbe.record(suite: "firstWrite", test: "iter\(disconnectWhileTeardownIsSuspended).eofObserved")
             }
+            DiagTestStartProbe.record(suite: "firstWrite", test: "iter\(disconnectWhileTeardownIsSuspended).branchDone")
             var streamError: Error?
             do {
                 for try await _ in stream {
@@ -164,12 +169,15 @@ final class MCPStdioFrameWriteTests: XCTestCase {
                 }
             } catch { streamError = error }
             XCTAssertEqual(streamError as? MCPStdioServerTransport.TerminalError, expected)
+            DiagTestStartProbe.record(suite: "firstWrite", test: "iter\(disconnectWhileTeardownIsSuspended).streamDrained")
             let recorded = await transport.terminalError()
             let waited = await transport.waitUntilTerminal()
             XCTAssertEqual(recorded, expected)
             XCTAssertEqual(waited, expected)
+            DiagTestStartProbe.record(suite: "firstWrite", test: "iter\(disconnectWhileTeardownIsSuspended).terminalWaited")
             await publication.release()
             await assertFailure(owner, expected)
+            DiagTestStartProbe.record(suite: "firstWrite", test: "iter\(disconnectWhileTeardownIsSuspended).ownerFailed")
             let afterPublication = await transport.terminalError()
             XCTAssertEqual(afterPublication, expected)
             sink.open()
