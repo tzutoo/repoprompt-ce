@@ -26,6 +26,7 @@ private func makeTestPipePair() throws -> [Int32] {
 }
 
 final class MCPStdioFrameWriteTests: XCTestCase {
+
     override func setUp() async throws {
         DiagTestStartProbe.record(suite: "MCPStdioFrameWriteTests", test: name)
     }
