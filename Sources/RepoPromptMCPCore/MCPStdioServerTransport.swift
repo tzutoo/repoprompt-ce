@@ -150,8 +150,9 @@ actor MCPStdioServerTransport: Transport {
                     return
                 }
                 #if os(Windows)
+                    let capacity = buffer.count
                     let count = buffer.withUnsafeMutableBufferPointer {
-                        PlatformPOSIX.read(stdinFD, $0.baseAddress, buffer.count)
+                        PlatformPOSIX.read(stdinFD, $0.baseAddress, capacity)
                     }
                 #else
                     let count = read(stdinFD, &buffer, buffer.count)
