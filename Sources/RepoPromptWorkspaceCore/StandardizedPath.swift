@@ -1,4 +1,5 @@
 import Foundation
+import SystemPackage
 
 private let standardizedPathSlashTrim = CharacterSet(charactersIn: "/")
 
@@ -11,6 +12,20 @@ package enum StandardizedPath {
         var standardized = (path as NSString).standardizingPath
         standardized.makeContiguousUTF8()
         return standardized
+    }
+
+    /// Whether `path` is absolute in native terms. Beyond `FilePath` absolutes,
+    /// Windows accepts drive-letter forms (`C:/...`, `C:\...`) and bare rooted
+    /// paths (`/...`, `\...`), which FilePath reports as rooted-not-absolute.
+    package static func isAbsolute(_ path: String) -> Bool {
+        if FilePath(path).isAbsolute { return true }
+        #if os(Windows)
+            if path.hasPrefix("/") || path.hasPrefix("\\") { return true }
+            let prefix = Array(path.prefix(2))
+            return prefix.count == 2 && prefix[1] == ":" && prefix[0].isLetter
+        #else
+            return false
+        #endif
     }
 
     /// Returns the OS-native filesystem path for a file URL without Windows's

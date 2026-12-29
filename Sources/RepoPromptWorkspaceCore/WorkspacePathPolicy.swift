@@ -175,7 +175,7 @@ package enum WorkspaceExactFileInput: Equatable, Sendable {
         guard !StandardizedPath.containsNUL(rawInput) else {
             throw PathResolutionIssue.invalidPathCharacters(input: rawInput, reason: "NUL bytes are not allowed")
         }
-        if rawInput.hasPrefix("/") {
+        if StandardizedPath.isAbsolute(rawInput) {
             return .absolute(StandardizedPath.absolute(rawInput))
         }
 
