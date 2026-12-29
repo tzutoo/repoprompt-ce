@@ -673,12 +673,16 @@ final class DirectHeadlessCompositionTests: XCTestCase {
 
         // Real Git accepts this checkout but warns during native discovery. Its
         // explicitly bound data command still reads the authorized working tree.
+        let gitPath = try Self.resolvedGitExecutablePath()
         let probe = try await DirectProcess.run(
-            "/usr/bin/git", arguments: ["-C", fixture.loadedRoot.path, "rev-parse", "--absolute-git-dir"],
+            gitPath, arguments: ["-C", fixture.loadedRoot.path, "rev-parse", "--absolute-git-dir"],
             isProvider: false
         )
         XCTAssertTrue(probe.contains("warning:"), probe)
-        XCTAssertTrue(probe.contains(fixture.loadedRoot.appendingPathComponent(".git").path), probe)
+        let expectedGitDir = String(
+            cString: (fixture.loadedRoot.appendingPathComponent(".git") as NSURL).fileSystemRepresentation
+        ).replacingOccurrences(of: "\\", with: "/")
+        XCTAssertTrue(probe.contains(expectedGitDir), probe)
 
         let outcome = try await Self.callTool(fixture.client, name: "git", arguments: ["op": .string("status")])
         XCTAssertFalse(outcome.isError, outcome.text)
@@ -918,9 +922,28 @@ final class DirectHeadlessCompositionTests: XCTestCase {
         }
     }
 
+    private static func resolvedGitExecutablePath() throws -> String {
+        #if os(Windows)
+            // No /usr/bin/git on Windows; resolve git.exe from PATH.
+            let pathEnv = ProcessInfo.processInfo.environment["PATH"] ?? ""
+            for entry in pathEnv.split(separator: ";") {
+                let candidate = URL(fileURLWithPath: String(entry), isDirectory: true)
+                    .appendingPathComponent("git.exe")
+                let nativePath = String(cString: (candidate as NSURL).fileSystemRepresentation)
+                if FileManager.default.fileExists(atPath: nativePath) {
+                    return nativePath
+                }
+            }
+            throw XCTSkip("git.exe not found on PATH")
+        #else
+            return "/usr/bin/git"
+        #endif
+    }
+
     private static func runGit(_ arguments: [String], at directory: URL) throws {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        let gitPath = try resolvedGitExecutablePath()
+        process.executableURL = URL(fileURLWithPath: gitPath)
         process.arguments = ["-C", directory.path] + arguments
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

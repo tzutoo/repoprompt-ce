@@ -1120,6 +1120,7 @@ extension FileSystemService {
                 schedulerOwnerID: schedulerOwnerID
             )
         } catch {
+            Self.diagStoreBackedProbe("eligibility makeContentReadRequest threw: \(error)")
             return .ineligible(.invalidRelativePath)
         }
         #if DEBUG
@@ -1131,6 +1132,7 @@ extension FileSystemService {
             #endif
             return Self.physicalCatalogPathProbe(request).regularFileEligibility
         }
+        Self.diagStoreBackedProbe("eligibility physical=\(physicalEligibility) rel=\(relativePath)")
         guard physicalEligibility == .eligible else { return physicalEligibility }
         try Task.checkCancellation()
 
@@ -1141,6 +1143,7 @@ extension FileSystemService {
             isIgnoredPrefixCheck(relativePath: request.relativePath)
         }
         try Task.checkCancellation()
+        Self.diagStoreBackedProbe("eligibility isIgnored=\(isIgnored) hierarchical=\(enableHierarchicalIgnores)")
         return isIgnored ? .ineligible(.ignored) : .eligible
     }
 
@@ -1190,20 +1193,37 @@ extension FileSystemService {
         }
     }
 
+    private nonisolated static func diagStoreBackedProbe(_ message: String) {
+        guard ProcessInfo.processInfo.environment["RPCE_DIAG_PROBES"] == "1",
+              let logPath = ProcessInfo.processInfo.environment["RPCE_DIAG_LOG"]
+        else { return }
+        if !FileManager.default.fileExists(atPath: logPath) {
+            FileManager.default.createFile(atPath: logPath, contents: nil)
+        }
+        guard let handle = try? FileHandle(forWritingTo: URL(fileURLWithPath: logPath)) else { return }
+        defer { try? handle.close() }
+        handle.seekToEndOfFile()
+        handle.write(Data("[diag-storebacked] \(message)\n".utf8))
+    }
+
     private nonisolated static func physicalCatalogPathProbe(
         _ request: ContentReadRequest
     ) -> PhysicalCatalogPathProbe {
+        diagStoreBackedProbe("probe entry absolutePath=\(request.absolutePath) canonicalRootPath=\(request.canonicalRootPath) rel=\(request.relativePath)")
         var isDirectory = ObjCBool(false)
         // `request.absolutePath` is in standardized (`URL.path`) form; Win32
         // file APIs only accept the native filesystem form.
         let nativeAbsolutePath = PlatformPath.fileSystemPath(from: URL(fileURLWithPath: request.absolutePath))
+        diagStoreBackedProbe("probe nativeAbsolutePath=\(nativeAbsolutePath)")
         guard FileManager.default.fileExists(atPath: nativeAbsolutePath, isDirectory: &isDirectory) else {
+            diagStoreBackedProbe("probe fileExists=false")
             return PhysicalCatalogPathProbe(
                 pathState: .missingOrOther,
                 regularFileEligibility: .ineligible(.missingOrDirectory)
             )
         }
         let url = URL(fileURLWithPath: request.absolutePath)
+        diagStoreBackedProbe("probe exists=true isDirectory=\(isDirectory.boolValue) resourceValues=\(String(describing: try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])))")
         if let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) {
             if values.isSymbolicLink == true {
                 return PhysicalCatalogPathProbe(
@@ -1241,6 +1261,7 @@ extension FileSystemService {
         let canonicalPrefix = canonicalRoot.hasSuffix("/")
             ? canonicalRoot
             : canonicalRoot + "/"
+        diagStoreBackedProbe("probe canonicalPath=\(canonicalPath) canonicalRoot=\(canonicalRoot) skipSymlinks=\(request.skipSymlinks)")
         guard canonicalPath == canonicalRoot || canonicalPath.hasPrefix(canonicalPrefix) else {
             return PhysicalCatalogPathProbe(
                 pathState: .missingOrOther,

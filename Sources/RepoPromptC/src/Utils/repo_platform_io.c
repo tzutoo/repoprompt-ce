@@ -1094,9 +1094,48 @@ uint32_t rpce_current_uid(void) {
     return 0;
 }
 
+/* Socketpair descriptors wrap SOCKET handles in CRT fds; ReadFile/WriteFile
+   and PeekNamedPipe do not operate on sockets, so fd I/O must dispatch to
+   recv/send/WSAPoll for them. */
+static bool rpce_handle_is_socket(HANDLE handle) {
+    int type = 0;
+    int len = sizeof(type);
+    return getsockopt((SOCKET)handle, SOL_SOCKET, SO_TYPE, (char *)&type, &len) == 0;
+}
+
+static int rpce_map_wsa_error(int wsa_error) {
+    switch (wsa_error) {
+    case WSAEWOULDBLOCK:
+        return EAGAIN;
+    case WSAEINTR:
+        return EINTR;
+    case WSAECONNRESET:
+        return ECONNRESET;
+    case WSAENOTCONN:
+        return ENOTCONN;
+    case WSAESHUTDOWN:
+        return EPIPE;
+    default:
+        return EIO;
+    }
+}
+
 int64_t rpce_write_fd(int fd, const void *buffer, size_t count) {
+    HANDLE handle = (HANDLE)_get_osfhandle(fd);
+    if (handle == INVALID_HANDLE_VALUE) {
+        errno = EBADF;
+        return -1;
+    }
+    if (rpce_handle_is_socket(handle)) {
+        int sent = send((SOCKET)handle, (const char *)buffer, (int)count, 0);
+        if (sent == SOCKET_ERROR) {
+            errno = rpce_map_wsa_error(WSAGetLastError());
+            return -1;
+        }
+        return (int64_t)sent;
+    }
     DWORD written = 0;
-    if (!WriteFile((HANDLE)_get_osfhandle(fd), buffer, (DWORD)count, &written, NULL)) {
+    if (!WriteFile(handle, buffer, (DWORD)count, &written, NULL)) {
         errno = rpce_io_map_error(GetLastError());
         return -1;
     }
@@ -1104,8 +1143,21 @@ int64_t rpce_write_fd(int fd, const void *buffer, size_t count) {
 }
 
 int64_t rpce_read_fd(int fd, void *buffer, size_t count) {
+    HANDLE handle = (HANDLE)_get_osfhandle(fd);
+    if (handle == INVALID_HANDLE_VALUE) {
+        errno = EBADF;
+        return -1;
+    }
+    if (rpce_handle_is_socket(handle)) {
+        int received = recv((SOCKET)handle, (char *)buffer, (int)count, 0);
+        if (received == SOCKET_ERROR) {
+            errno = rpce_map_wsa_error(WSAGetLastError());
+            return -1;
+        }
+        return (int64_t)received;
+    }
     DWORD readCount = 0;
-    if (!ReadFile((HANDLE)_get_osfhandle(fd), buffer, (DWORD)count, &readCount, NULL)) {
+    if (!ReadFile(handle, buffer, (DWORD)count, &readCount, NULL)) {
         errno = rpce_io_map_error(GetLastError());
         return -1;
     }
@@ -1128,6 +1180,14 @@ int64_t rpce_read_fd_nb(int fd, void *buffer, size_t count) {
     if (handle == INVALID_HANDLE_VALUE) {
         errno = EBADF;
         return -1;
+    }
+    if (rpce_handle_is_socket(handle)) {
+        int received = recv((SOCKET)handle, (char *)buffer, (int)count, MSG_DONTWAIT);
+        if (received == SOCKET_ERROR) {
+            errno = rpce_map_wsa_error(WSAGetLastError());
+            return -1;
+        }
+        return (int64_t)received;
     }
     DWORD available = 0;
     if (!PeekNamedPipe(handle, NULL, 0, NULL, &available, NULL)) {
@@ -1165,6 +1225,19 @@ int rpce_poll_fd(int fd, int events, int timeout_ms, int *out_revents) {
     if (handle == INVALID_HANDLE_VALUE) {
         errno = EBADF;
         return -1;
+    }
+    if (rpce_handle_is_socket(handle)) {
+        WSAPOLLFD pfd;
+        pfd.fd = (SOCKET)handle;
+        pfd.events = (short)events;
+        pfd.revents = 0;
+        int rc = WSAPoll(&pfd, 1, timeout_ms);
+        if (rc == SOCKET_ERROR) {
+            errno = rpce_map_wsa_error(WSAGetLastError());
+            return -1;
+        }
+        *out_revents = rc == 0 ? 0 : (int)pfd.revents;
+        return rc == 0 ? 0 : 1;
     }
     if (!(events & RPCE_POLLIN)) {
         /* Write-readiness cannot be probed on pipe handles; report ready
