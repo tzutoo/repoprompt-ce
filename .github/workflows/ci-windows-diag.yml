@@ -56,7 +56,7 @@ jobs:
           restore-keys: |
             windows-diag-${{ hashFiles('Package.resolved') }}-
       - name: Run filtered tests with probes
-        timeout-minutes: 150
+        timeout-minutes: 60
         shell: pwsh
         env:
           RPCE_DIAG_PROBES: "1"

@@ -10,6 +10,9 @@ import RepoPromptPlatform
 import XCTest
 
 final class MCPStdioServerTransportTests: XCTestCase {
+    override func setUp() async throws {
+        DiagTestStartProbe.record(suite: "MCPStdioServerTransportTests", test: name)
+    }
     #if DEBUG
         func testPhysicallyDeliveredResponsesCannotAcquireDebtAfterReaderPublication() async throws {
             var inputDescriptors = try makePipe()

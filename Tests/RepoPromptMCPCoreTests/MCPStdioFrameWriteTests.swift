@@ -26,6 +26,9 @@ private func makeTestPipePair() throws -> [Int32] {
 }
 
 final class MCPStdioFrameWriteTests: XCTestCase {
+    override func setUp() async throws {
+        DiagTestStartProbe.record(suite: "MCPStdioFrameWriteTests", test: name)
+    }
     func testScriptedSinkReportsSyscallFailureWithoutNegativeWriteCounts() throws {
         let frame = Data(#"{"id":7}"#.utf8)
         for failInitialPrefix in [true, false] {
