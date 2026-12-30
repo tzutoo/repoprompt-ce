@@ -34,6 +34,7 @@ final class MCPStdioFrameWriteTests: XCTestCase {
         let frame = Data(#"{"id":7}"#.utf8)
         for failInitialPrefix in [true, false] {
             let sink = try ScriptedStdioSink(prefixBytes: 2)
+            DiagTestStartProbe.record(suite: "scripted", test: "iter\(failInitialPrefix).initDone")
             if !failInitialPrefix {
                 let prefixResult = frame.withUnsafeBytes { sink.write($0) }
                 guard case .wrote(2) = prefixResult else {
@@ -45,6 +46,7 @@ final class MCPStdioFrameWriteTests: XCTestCase {
             sink.failNextWriteWithBadDescriptor()
             let bytes = failInitialPrefix ? frame : Data(frame.dropFirst(2))
             let result = bytes.withUnsafeBytes { sink.write($0) }
+            DiagTestStartProbe.record(suite: "scripted", test: "iter\(failInitialPrefix).writeDone")
             if case let .failed(code) = result {
                 XCTAssertEqual(code, EBADF)
             } else {

@@ -1123,6 +1123,7 @@ static int rpce_map_wsa_error(int wsa_error) {
 int64_t rpce_write_fd(int fd, const void *buffer, size_t count) {
     HANDLE handle = (HANDLE)_get_osfhandle(fd);
     if (handle == INVALID_HANDLE_VALUE) {
+        rpce_diag_poll_log("write-invalid-handle", fd, (long)count, 0);
         errno = EBADF;
         return -1;
     }
