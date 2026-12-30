@@ -1255,7 +1255,9 @@ int rpce_poll_fd(int fd, int events, int timeout_ms, int *out_revents) {
         pfd.revents = 0;
         int rc = WSAPoll(&pfd, 1, timeout_ms);
         if (rc == SOCKET_ERROR) {
-            errno = rpce_map_wsa_error(WSAGetLastError());
+            int wsaError = WSAGetLastError();
+            rpce_diag_poll_log("wsapoll-error", fd, wsaError, pfd.events);
+            errno = rpce_map_wsa_error(wsaError);
             return -1;
         }
         if (rc == 0) {
@@ -1290,6 +1292,7 @@ int rpce_poll_fd(int fd, int events, int timeout_ms, int *out_revents) {
             if (error == ERROR_BROKEN_PIPE) {
                 revents |= RPCE_POLLHUP;
             } else if (error != ERROR_INVALID_FUNCTION) {
+                rpce_diag_poll_log("peek-error", fd, (long)error, 0);
                 errno = rpce_io_map_error(error);
                 return -1;
             } else {
