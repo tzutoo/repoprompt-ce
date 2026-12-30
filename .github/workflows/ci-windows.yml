@@ -23,9 +23,8 @@ jobs:
   windows-headless-and-daemon:
     name: Windows Core, Daemon & Headless Smoke (x64)
     runs-on: windows-2022
-    # Advisory until external forks (repoprompt-remote, swift-sdk, SwiftOpenAI, SwiftAnthropic)
-    # publish Linux/Windows tags in Package.resolved; flip to false to promote to required gate.
-    continue-on-error: true
+    # Required gate since run 52690715872 reached job-level success
+    # (all targets + daemon smoke) with continue-on-error still enabled.
     # Cap worst-case burn: the serial (-j 1) full-graph test build alone
     # took ~237m on a slow runner in run 51243019301 (cancelled at 3099/
     # 3102 steps). 360 is the GitHub-hosted maximum.
