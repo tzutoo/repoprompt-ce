@@ -1123,6 +1123,11 @@ static int rpce_map_wsa_error(int wsa_error) {
 static void rpce_diag_poll_log(const char *where, int fd, long code, long aux);
 
 int64_t rpce_write_fd(int fd, const void *buffer, size_t count) {
+    if (fd < 0) {
+        rpce_diag_poll_log("write-negative-fd", fd, (long)count, 0);
+        errno = EBADF;
+        return -1;
+    }
     HANDLE handle = (HANDLE)_get_osfhandle(fd);
     if (handle == INVALID_HANDLE_VALUE) {
         rpce_diag_poll_log("write-invalid-handle", fd, (long)count, 0);
@@ -1146,6 +1151,10 @@ int64_t rpce_write_fd(int fd, const void *buffer, size_t count) {
 }
 
 int64_t rpce_read_fd(int fd, void *buffer, size_t count) {
+    if (fd < 0) {
+        errno = EBADF;
+        return -1;
+    }
     HANDLE handle = (HANDLE)_get_osfhandle(fd);
     if (handle == INVALID_HANDLE_VALUE) {
         errno = EBADF;
@@ -1182,6 +1191,10 @@ int rpce_fd_set_nonblocking(int fd, int enabled) {
 }
 
 int64_t rpce_read_fd_nb(int fd, void *buffer, size_t count) {
+    if (fd < 0) {
+        errno = EBADF;
+        return -1;
+    }
     HANDLE handle = (HANDLE)_get_osfhandle(fd);
     if (handle == INVALID_HANDLE_VALUE) {
         errno = EBADF;
@@ -1252,6 +1265,9 @@ int rpce_poll_fd(int fd, int events, int timeout_ms, int *out_revents) {
         return -1;
     }
     *out_revents = 0;
+    if (fd < 0) {
+        return 0;
+    }
     HANDLE handle = (HANDLE)_get_osfhandle(fd);
     if (handle == INVALID_HANDLE_VALUE) {
         errno = EBADF;
