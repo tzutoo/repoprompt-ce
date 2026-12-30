@@ -6,6 +6,13 @@ import RepoPromptDomainRuntime
 import RepoPromptProcess
 import RepoPromptSettingsCore
 
+typealias ACPActiveRequestEntry = RepoPromptACPProviders.ACPActiveRequestEntry
+typealias ACPActiveRequestRegistry = RepoPromptACPProviders.ACPActiveRequestRegistry
+typealias ACPDiagnosticsBuffer = RepoPromptACPProviders.ACPDiagnosticsBuffer
+typealias ACPTimeoutState = RepoPromptACPProviders.ACPTimeoutState
+typealias ACPPermissionOptionPolicy = RepoPromptACPProviders.ACPPermissionOptionPolicy
+typealias ProviderEnvironmentFiltering = RepoPromptACPProviders.ProviderEnvironmentFiltering
+
 final class ACPAgentSessionAppHost: ACPAgentSessionHost, @unchecked Sendable {
     private let allowsModelCatalogPublication: Bool
     private let routingLock = NSLock()
@@ -82,42 +89,15 @@ final class ACPAgentSessionAppHost: ACPAgentSessionHost, @unchecked Sendable {
     }
 
     func preflightInjectedMCPServers(in sessionConfiguration: ACPSessionConfiguration) throws {
-        for server in sessionConfiguration.mcpServers {
-            try server.validateACPLaunchCommand(workingDirectory: sessionConfiguration.workingDirectory)
-        }
+        try ACPMCPServerPreflight.preflight(in: sessionConfiguration)
     }
 
     func preflightInjectedMCPServers(in sessionConfiguration: ACPSessionConfiguration, environment: [String: String]) throws {
-        for server in sessionConfiguration.mcpServers {
-            let resolvedBareCommandPath = try Self.resolvedBareACPCommandPath(
-                for: server.command,
-                serverName: server.name,
-                environment: environment
-            )
-            try server.validateACPLaunchCommand(
-                workingDirectory: sessionConfiguration.workingDirectory,
-                resolvedBareCommandPath: resolvedBareCommandPath
-            )
-        }
-    }
-
-    private static func resolvedBareACPCommandPath(
-        for command: String,
-        serverName: String,
-        environment: [String: String]
-    ) throws -> String? {
-        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.range(of: #"[/~]"#, options: .regularExpression) == nil else { return nil }
-        let resolved = CommandPathResolver.resolve(
-            trimmed,
+        try ACPMCPServerPreflight.preflight(
+            in: sessionConfiguration,
             environment: environment,
-            additionalPaths: [],
-            preferredBasenames: [trimmed]
+            shellLookupMode: .preferShell
         )
-        guard resolved != trimmed else {
-            throw RepoPromptMCPServerConfiguration.ACPCommandValidationError.unresolvedCommand(serverName: serverName, command: trimmed)
-        }
-        return resolved
     }
 
     var cursorAutoModelRaw: String {

@@ -1,4 +1,3 @@
-import CoreFoundation
 import Foundation
 
 public struct ClaudeSDKNDJSONTranslator {
@@ -332,7 +331,7 @@ public struct ClaudeSDKNDJSONTranslator {
         let payload = (json["message"] as? [String: Any]) ?? json
         guard let content = payload["content"] as? [Any], !content.isEmpty else { return [Self.unrepresentedActivity] }
         // Preserve positive harness evidence; only the app's accepted same-run declaration can make it neutral.
-        if let synthetic = json["isSynthetic"] as? NSNumber, CFGetTypeID(synthetic) == CFBooleanGetTypeID(), synthetic.boolValue,
+        if let isSynthetic = json["isSynthetic"].flatMap(ClaudeProviderJSONBool.boolValue), isSynthetic,
            content.count == 1, let block = content[0] as? [String: Any], block["type"] as? String == "text",
            let text = block["text"] as? String,
            text.utf8.elementsEqual("[Your previous response had no visible output. Please continue and produce a user-visible response.]".utf8)
@@ -1099,7 +1098,7 @@ public struct ClaudeSDKNDJSONTranslator {
             guard double.isFinite else { return nil }
             return Int(exactly: double)
         case let number as NSNumber:
-            if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
+            if ClaudeProviderJSONBool.isBoolean(number) { return nil }
             if let exactInteger = Int(number.stringValue) {
                 return exactInteger
             }

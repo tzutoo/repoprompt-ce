@@ -1,6 +1,11 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import os
+import RepoPromptC
+import RepoPromptPlatform
 
 package enum OracleGroupClaimError: Error, LocalizedError, Equatable {
     case ownerMismatch
@@ -30,7 +35,7 @@ package final class OracleGroupClaim: @unchecked Sendable {
     package let invocationID: UUID
     package let runID: UUID
     package let runtimeID: UUID
-    private let state: OSAllocatedUnfairLock<State>
+    private let state: PlatformLockedState<State>
 
     fileprivate init(
         id: UUID,
@@ -47,7 +52,7 @@ package final class OracleGroupClaim: @unchecked Sendable {
         self.invocationID = invocationID
         self.runID = runID
         self.runtimeID = runtimeID
-        state = OSAllocatedUnfairLock(initialState: State(descriptor: descriptor))
+        state = PlatformLockedState(initialState: State(descriptor: descriptor))
     }
 
     package var isReleased: Bool {
@@ -60,8 +65,8 @@ package final class OracleGroupClaim: @unchecked Sendable {
             return state.descriptor
         }
         guard let descriptor else { return }
-        flock(descriptor, LOCK_UN)
-        close(descriptor)
+        rpce_flock_fd(descriptor, LOCK_UN)
+        rpce_close_fd(descriptor)
     }
 
     deinit {
@@ -118,11 +123,11 @@ package struct OracleGroupClaimManager {
             try cancellation.check()
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let url = directory.appendingPathComponent("\(group.group.id.rawValue.uuidString).lock")
-            let descriptor = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
+            let descriptor = rpce_open_at(AT_FDCWD, url.path, O_CREAT | O_RDWR | O_CLOEXEC, UInt32(S_IRUSR | S_IWUSR))
             guard descriptor >= 0 else { throw OracleGroupClaimError.unavailable(errno) }
-            guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            guard rpce_flock_fd(descriptor, LOCK_EX | LOCK_NB) == 0 else {
                 let errorNumber = errno
-                close(descriptor)
+                rpce_close_fd(descriptor)
                 if errorNumber == EWOULDBLOCK || errorNumber == EAGAIN {
                     throw OracleGroupClaimError.conflict
                 }
@@ -133,8 +138,8 @@ package struct OracleGroupClaimManager {
                 encoder.outputFormatting = [.sortedKeys]
                 encoder.dateEncodingStrategy = .iso8601
                 let data = try encoder.encode(record)
-                guard ftruncate(descriptor, 0) == 0,
-                      lseek(descriptor, 0, SEEK_SET) >= 0
+                guard rpce_ftruncate_fd(descriptor, 0) == 0,
+                      rpce_lseek_fd(descriptor, 0, SEEK_SET) >= 0
                 else {
                     throw OracleGroupClaimError.unavailable(errno)
                 }
@@ -142,16 +147,16 @@ package struct OracleGroupClaimManager {
                     guard let base = buffer.baseAddress else { return }
                     var written = 0
                     while written < buffer.count {
-                        let count = Darwin.write(
+                        let count = rpce_write_fd(
                             descriptor,
                             base.advanced(by: written),
                             buffer.count - written
                         )
                         guard count > 0 else { throw OracleGroupClaimError.unavailable(errno) }
-                        written += count
+                        written += Int(count)
                     }
                 }
-                guard fsync(descriptor) == 0 else {
+                guard rpce_fsync_fd(descriptor) == 0 else {
                     throw OracleGroupClaimError.unavailable(errno)
                 }
                 return OracleGroupClaim(
@@ -164,8 +169,8 @@ package struct OracleGroupClaimManager {
                     descriptor: descriptor
                 )
             } catch {
-                flock(descriptor, LOCK_UN)
-                close(descriptor)
+                rpce_flock_fd(descriptor, LOCK_UN)
+                rpce_close_fd(descriptor)
                 throw error
             }
         }

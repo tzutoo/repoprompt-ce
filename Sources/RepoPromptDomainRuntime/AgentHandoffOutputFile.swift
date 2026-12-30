@@ -1,5 +1,6 @@
 import Foundation
 import MCP
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
 
 /// Native output interpretation and the actual ephemeral handoff payload writer.
@@ -61,15 +62,15 @@ package enum AgentHandoffOutputFile {
         guard !rawPath.utf8.contains(where: { $0 == 0 || $0 == 10 || $0 == 13 }) else {
             throw MCPError.invalidParams("output_path must be a single filesystem path.")
         }
-        if rawPath.hasPrefix("~"), rawPath != "~", !rawPath.hasPrefix("~/") {
+        if rawPath.hasPrefix("~"), rawPath != "~", !rawPath.hasPrefix("~/"), !rawPath.hasPrefix("~\\") {
             throw MCPError.invalidParams("output_path supports '~' or '~/' only; use an absolute path otherwise.")
         }
-        guard rawPath.hasPrefix("/") || rawPath == "~" || rawPath.hasPrefix("~/") else {
+        guard PlatformPath.isAbsoluteNativePath(rawPath) || rawPath == "~" || rawPath.hasPrefix("~/") || rawPath.hasPrefix("~\\") else {
             throw MCPError.invalidParams("output_path must be absolute. CLI shorthand resolves relative paths before calling MCP.")
         }
 
         let absolutePath: WorkspaceAbsolutePath
-        if rawPath.hasPrefix("/") {
+        if PlatformPath.isAbsoluteNativePath(rawPath) {
             absolutePath = try WorkspaceAbsolutePath.nativeText(rawPath)
         } else {
             let home = try WorkspaceAbsolutePath.nativeText(homeDirectory.path)

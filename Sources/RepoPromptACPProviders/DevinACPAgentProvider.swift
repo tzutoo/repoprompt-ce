@@ -1,6 +1,7 @@
 import Foundation
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 import RepoPromptProcess
 
 package struct DevinACPAgentProvider: ACPAgentProvider {
@@ -200,7 +201,7 @@ package struct DevinACPAgentProvider: ACPAgentProvider {
         guard data["cognition.ai/errorKind"] as? String == "empty_response",
               // A JSON boolean only: Foundation also bridges the number `1` to `true`.
               let retryable = data["cognition.ai/retryable"] as? NSNumber,
-              CFGetTypeID(retryable) == CFBooleanGetTypeID()
+              PlatformJSON.isBoolean(retryable)
         else { return false }
         return retryable.boolValue
     }

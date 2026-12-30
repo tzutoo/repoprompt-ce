@@ -5,6 +5,7 @@ import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
+import RepoPromptSettingsCore
 
 extension AgentSessionRuntimeStore.Scope {
     /// Provider events enter through the canonical scope, never through a presenter callback.

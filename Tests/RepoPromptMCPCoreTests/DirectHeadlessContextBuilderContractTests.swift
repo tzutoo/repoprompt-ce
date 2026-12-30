@@ -183,6 +183,10 @@ final class DirectHeadlessContextBuilderContractTests: XCTestCase {
     }
 
     private func makeFixture(grouped: Bool = false, successfulProvider: Bool = false) async throws -> Fixture {
+        #if os(Windows)
+            // The fake provider below is a /bin/sh script; Windows cannot spawn it.
+            throw XCTSkip("POSIX shell provider fixture; no /bin/sh on Windows")
+        #endif
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("rp-context-builder-wire-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

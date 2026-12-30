@@ -1,5 +1,8 @@
 import Foundation
-import os
+import RepoPromptPlatform
+#if canImport(os)
+    import os
+#endif
 import RepoPromptCodeMapCore
 import RepoPromptFileSystem
 import RepoPromptPersistence
@@ -446,11 +449,16 @@ final class CodeMapWorkerIsolationTests: XCTestCase {
     }
 
     private func makeTemporaryDirectory(prefix: String) throws -> URL {
-        let temporaryPath = try XCTUnwrap(FileManager.default.temporaryDirectory.path.withCString { pointer -> String? in
-            guard let resolved = realpath(pointer, nil) else { return nil }
-            defer { free(resolved) }
-            return String(cString: resolved)
-        })
+        let temporaryPath: String
+        #if os(Windows)
+            temporaryPath = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
+        #else
+            temporaryPath = try XCTUnwrap(FileManager.default.temporaryDirectory.path.withCString { pointer -> String? in
+                guard let resolved = realpath(pointer, nil) else { return nil }
+                defer { free(resolved) }
+                return String(cString: resolved)
+            })
+        #endif
         let directory = URL(fileURLWithPath: temporaryPath, isDirectory: true)
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(

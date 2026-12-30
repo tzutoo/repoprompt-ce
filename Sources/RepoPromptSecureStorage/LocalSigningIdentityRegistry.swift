@@ -1,5 +1,12 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+#if !os(macOS)
+    import RepoPromptPlatform
+#endif
 
 struct LocalSigningIdentityRecord: Codable, Equatable {
     static let currentSchemaVersion = 1
@@ -23,29 +30,41 @@ enum LocalSigningIdentityRegistry {
     static let relativePath = "RepoPrompt CE/local-signing-identity-v1.json"
 
     static func defaultURL(fileManager: FileManager = .default) -> URL? {
-        fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent(relativePath)
+        #if os(macOS)
+            fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+                .appendingPathComponent(relativePath)
+        #else
+            _ = fileManager
+            return PlatformProfileDirectories.resolve(isDebug: false)
+                .dataRoot
+                .appendingPathComponent("local-signing-identity-v1.json")
+        #endif
     }
 
     static func load(
         from url: URL,
         fileManager: FileManager = .default,
-        expectedOwnerID: UInt32 = getuid()
+        expectedOwnerID: UInt32 = LocalSigningIdentityRegistry.defaultOwnerID()
     ) -> Result<LocalSigningIdentityRecord, LocalSigningIdentityRegistryError> {
         _ = fileManager
-        var fileStatus = Darwin.stat()
-        guard lstat(url.path, &fileStatus) == 0 else {
-            return .failure(errno == ENOENT ? .missing : .unreadable)
-        }
-        guard fileStatus.st_mode & S_IFMT == S_IFREG else {
-            return .failure(.notRegularFile)
-        }
-        guard fileStatus.st_uid == expectedOwnerID else {
-            return .failure(.wrongOwner)
-        }
-        guard fileStatus.st_mode & 0o077 == 0 else {
-            return .failure(.insecurePermissions)
-        }
+        #if canImport(Darwin) || canImport(Glibc)
+            var fileStatus = stat()
+            guard lstat(url.path, &fileStatus) == 0 else {
+                return .failure(errno == ENOENT ? .missing : .unreadable)
+            }
+            guard fileStatus.st_mode & S_IFMT == S_IFREG else {
+                return .failure(.notRegularFile)
+            }
+            guard fileStatus.st_uid == expectedOwnerID else {
+                return .failure(.wrongOwner)
+            }
+            guard fileStatus.st_mode & 0o077 == 0 else {
+                return .failure(.insecurePermissions)
+            }
+        #else
+            _ = (url, expectedOwnerID)
+            return .failure(.missing)
+        #endif
 
         let data: Data
         do {
@@ -62,6 +81,14 @@ enum LocalSigningIdentityRegistry {
             return .failure(.invalidRecord)
         }
         return .success(record)
+    }
+
+    private static func defaultOwnerID() -> UInt32 {
+        #if canImport(Darwin) || canImport(Glibc)
+            return getuid()
+        #else
+            return 0
+        #endif
     }
 
     static func normalizedFingerprint(_ value: String) -> String? {

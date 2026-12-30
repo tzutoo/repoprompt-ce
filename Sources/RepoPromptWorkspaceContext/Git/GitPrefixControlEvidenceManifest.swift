@@ -1,7 +1,11 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptFileSystem
+import RepoPromptPlatform
 import RepoPromptVCS
 
 package struct GitPrefixControlEvidenceResourcePolicy: Equatable {
@@ -96,7 +100,7 @@ package enum GitPrefixControlEvidenceManifestError: Error, Equatable {
 package enum GitPrefixControlEvidenceReaderValidationState: Equatable { case reading, verified, failed }
 
 private final class GitPrefixControlDigestBox: @unchecked Sendable {
-    var digest = SHA256()
+    var digest = PlatformSHA256Hasher()
 }
 
 private struct GitPrefixControlAccumulator: @unchecked Sendable {
@@ -115,7 +119,7 @@ private struct GitPrefixControlEvidenceSpillFormat: SpillBackedSortedArtifactFor
 
     let fileExtension = "prefix-controls"
     let maximumEncodedHeaderByteCount = 64 * 1024
-    let maximumEncodedFooterByteCount = 1 + 24 + SHA256.byteCount * 3
+    let maximumEncodedFooterByteCount = 1 + 24 + PlatformCrypto.sha256ByteCount * 3
 
     func error(_ failure: SpillBackedSortedArtifactFailure) -> any Error {
         switch failure {
@@ -195,8 +199,8 @@ private struct GitPrefixControlEvidenceSpillFormat: SpillBackedSortedArtifactFor
             recordCount: accumulator.recordCount,
             recordPayloadByteCount: accumulator.recordPayloadByteCount,
             pathPayloadByteCount: accumulator.pathPayloadByteCount,
-            ignoreControlDigest: Data(accumulator.ignore.digest.finalize()),
-            attributeControlDigest: Data(accumulator.attributes.digest.finalize()),
+            ignoreControlDigest: accumulator.ignore.digest.finalizeData(),
+            attributeControlDigest: accumulator.attributes.digest.finalizeData(),
             artifactDigest: digest
         )
     }
@@ -289,7 +293,7 @@ package final class GitPrefixControlEvidenceManifestLease: @unchecked Sendable {
     package func makeReader() throws -> GitPrefixControlEvidenceManifestReader {
         let descriptor = try lease.openValidatedDescriptor()
         do { return try GitPrefixControlEvidenceManifestReader(descriptor: descriptor, lease: self) }
-        catch { Darwin.close(descriptor)
+        catch { PlatformPOSIX.close(descriptor)
             throw error
         }
     }
@@ -302,7 +306,7 @@ package final class GitPrefixControlEvidenceManifestLease: @unchecked Sendable {
 package actor GitPrefixControlEvidenceManifestReader {
     private let descriptor: Int32
     private let lease: GitPrefixControlEvidenceManifestLease
-    private var digest = SHA256()
+    private var digest = PlatformSHA256Hasher()
     private var accumulator = GitPrefixControlAccumulator()
     private var previous: GitPrefixControlEvidenceRecord?
     package private(set) var validationState: GitPrefixControlEvidenceReaderValidationState = .reading
@@ -317,7 +321,7 @@ package actor GitPrefixControlEvidenceManifestReader {
         try lease.validate(descriptor)
     }
 
-    deinit { Darwin.close(descriptor) }
+    deinit { PlatformPOSIX.close(descriptor) }
 
     package func next() throws -> GitPrefixControlEvidenceRecord? {
         guard validationState == .reading else { return nil }
@@ -331,9 +335,9 @@ package actor GitPrefixControlEvidenceManifestReader {
                     recordCount: accumulator.recordCount,
                     recordPayloadByteCount: accumulator.recordPayloadByteCount,
                     pathPayloadByteCount: accumulator.pathPayloadByteCount,
-                    ignoreControlDigest: Data(accumulator.ignore.digest.finalize()),
-                    attributeControlDigest: Data(accumulator.attributes.digest.finalize()),
-                    artifactDigest: Data(digest.finalize())
+                    ignoreControlDigest: accumulator.ignore.digest.finalizeData(),
+                    attributeControlDigest: accumulator.attributes.digest.finalizeData(),
+                    artifactDigest: digest.finalizeData()
                 )
                 guard footer == expected, footer == lease.footer else { throw GitPrefixControlEvidenceManifestError.corrupt("footer mismatch") }
                 try GitPrefixControlEvidenceCodec.requireEOF(descriptor)
@@ -373,7 +377,7 @@ private enum GitPrefixControlEvidenceCodec {
     static let magic = Data("RPPCTRL1".utf8)
     static let recordMarker: UInt8 = 0x52
     static let footerMarker: UInt8 = 0x46
-    static let footerPayloadByteCount = 24 + SHA256.byteCount * 3
+    static let footerPayloadByteCount = 24 + PlatformCrypto.sha256ByteCount * 3
 
     static func encode(_ header: GitPrefixControlEvidenceManifestHeader) throws -> Data {
         guard header.schemaVersion == GitPrefixControlEvidenceManifestHeader.currentSchemaVersion,
@@ -387,7 +391,7 @@ private enum GitPrefixControlEvidenceCodec {
         var result = magic
         append(UInt32(payload.count), to: &result)
         result.append(payload)
-        result.append(Data(SHA256.hash(data: payload)))
+        result.append(PlatformCrypto.sha256(payload))
         return result
     }
 
@@ -414,7 +418,7 @@ private enum GitPrefixControlEvidenceCodec {
     }
 
     static func encode(_ footer: GitPrefixControlEvidenceManifestFooter) throws -> Data {
-        guard footer.ignoreControlDigest.count == SHA256.byteCount, footer.attributeControlDigest.count == SHA256.byteCount, footer.artifactDigest.count == SHA256.byteCount else { throw GitPrefixControlEvidenceManifestError.corrupt("digest") }
+        guard footer.ignoreControlDigest.count == PlatformCrypto.sha256ByteCount, footer.attributeControlDigest.count == PlatformCrypto.sha256ByteCount, footer.artifactDigest.count == PlatformCrypto.sha256ByteCount else { throw GitPrefixControlEvidenceManifestError.corrupt("digest") }
         var data = Data([footerMarker])
         append(footer.recordCount, to: &data)
         append(footer.recordPayloadByteCount, to: &data)
@@ -427,7 +431,7 @@ private enum GitPrefixControlEvidenceCodec {
 
     static func decodeFooter(_ payload: Data) throws -> GitPrefixControlEvidenceManifestFooter {
         var c = Cursor(payload)
-        let value = try GitPrefixControlEvidenceManifestFooter(recordCount: c.u64(), recordPayloadByteCount: c.u64(), pathPayloadByteCount: c.u64(), ignoreControlDigest: c.fixed(SHA256.byteCount), attributeControlDigest: c.fixed(SHA256.byteCount), artifactDigest: c.fixed(SHA256.byteCount))
+        let value = try GitPrefixControlEvidenceManifestFooter(recordCount: c.u64(), recordPayloadByteCount: c.u64(), pathPayloadByteCount: c.u64(), ignoreControlDigest: c.fixed(PlatformCrypto.sha256ByteCount), attributeControlDigest: c.fixed(PlatformCrypto.sha256ByteCount), artifactDigest: c.fixed(PlatformCrypto.sha256ByteCount))
         guard c.remaining == 0 else { throw GitPrefixControlEvidenceManifestError.corrupt("footer") }
         return value
     }
@@ -486,7 +490,7 @@ private enum GitPrefixControlEvidenceCodec {
         result.reserveCapacity(count)
         while result.count < count {
             var buffer = Data(count: count - result.count)
-            let n = buffer.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
+            let n = buffer.withUnsafeMutableBytes { PlatformPOSIX.read(descriptor, $0.baseAddress, $0.count) }
             if n > 0 { buffer.removeSubrange(n ..< buffer.count)
                 result.append(buffer)
             } else if n < 0, errno == EINTR { continue } else { throw GitPrefixControlEvidenceManifestError.corrupt("truncated") }
@@ -496,7 +500,7 @@ private enum GitPrefixControlEvidenceCodec {
 
     static func requireEOF(_ descriptor: Int32) throws {
         var byte: UInt8 = 0
-        let n = Darwin.read(descriptor, &byte, 1)
+        let n = PlatformPOSIX.read(descriptor, &byte, 1)
         guard n == 0 else { throw GitPrefixControlEvidenceManifestError.corrupt("trailing bytes") }
     }
 

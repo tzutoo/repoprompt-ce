@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptPlatform
 
 /// A persisted record of a file that was attached to a user message: what it was and a small
 /// downscaled preview when one could be rendered — never the file's bytes — so transcripts can show

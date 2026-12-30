@@ -1,7 +1,7 @@
 import RepoPromptVCS
 #if DEBUG
-    import CryptoKit
     import Foundation
+    import RepoPromptPlatform
 
     /// Path-free, bounded evidence describing policy-digest assembly. This value is
     /// diagnostic carriage only; it is deliberately excluded from policy identity
@@ -297,7 +297,7 @@ import RepoPromptVCS
         }
 
         private static func sha256Hex(_ value: Data) -> String {
-            SHA256.hash(data: value).map { String(format: "%02x", $0) }.joined()
+            PlatformCrypto.sha256Hex(value)
         }
     }
 #endif

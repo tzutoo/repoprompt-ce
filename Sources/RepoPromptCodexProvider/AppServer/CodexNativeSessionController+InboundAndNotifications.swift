@@ -1,5 +1,10 @@
 import Foundation
-import OSLog
+
+#if canImport(OSLog)
+    #if canImport(OSLog)
+        import OSLog
+    #endif
+#endif
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
@@ -739,7 +744,7 @@ package extension CodexNativeSessionController {
                             // A non-prefix complete message cannot prove which bytes are new.
                             // Preserve already-emitted output and diagnose without logging content.
                             Self.logger.warning(
-                                "assistant complete-message mismatch turnID=\(turnID, privacy: .public) itemScoped=\(state.itemID != nil) emittedUTF8Length=\(emittedUTF8.count) completeUTF8Length=\(completeUTF8.count) action=ignored_non_prefix"
+                                "assistant complete-message mismatch turnID=\(turnID) itemScoped=\(state.itemID != nil) emittedUTF8Length=\(emittedUTF8.count) completeUTF8Length=\(completeUTF8.count) action=ignored_non_prefix"
                             )
                             break
                         }

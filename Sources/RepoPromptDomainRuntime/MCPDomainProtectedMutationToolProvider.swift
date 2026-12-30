@@ -1,5 +1,6 @@
 import Foundation
 import MCP
+import RepoPromptPlatform
 
 package struct DomainProtectedMutationOperation: Hashable {
     package let toolName: String
@@ -667,7 +668,7 @@ private actor DomainMutationPhysicalAdmissionState {
     }
 
     private static func nearestExistingAncestor(of path: String) -> String? {
-        guard path.hasPrefix("/") else { return nil }
+        guard PlatformPath.isAbsoluteNativePath(path) else { return nil }
         var cursor = URL(fileURLWithPath: path).standardizedFileURL
         var isDirectory = ObjCBool(false)
         while !FileManager.default.fileExists(atPath: cursor.path, isDirectory: &isDirectory) {

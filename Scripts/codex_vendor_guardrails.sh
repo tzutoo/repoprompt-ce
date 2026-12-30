@@ -137,8 +137,11 @@ V8_PROFILE = {
 }
 AUDIO_INPUT_PROFILE = {"com.apple.security.device.audio-input": True}
 manifest = json.loads(Path("Vendor/Codex/manifest.json").read_text(encoding="utf-8"))
-if manifest.get("schemaVersion") != 2:
-    sys.exit("pinned Codex manifest must use entitlement-aware schema version 2")
+if manifest.get("schemaVersion") != 3:
+    sys.exit("pinned Codex manifest must use multi-OS entitlement-aware schema version 3")
+platform_support = manifest.get("platformSupport", {})
+if platform_support.get("bundledTargets") != ["aarch64-apple-darwin", "x86_64-apple-darwin"]:
+    sys.exit("pinned Codex manifest v3 bundledTargets must match macOS universal targets")
 expected_release_profiles = {path: {} for path in manifest.get("machOFiles", [])}
 for path in ("bin/codex", "bin/codex-code-mode-host"):
     expected_release_profiles[path] = V8_PROFILE

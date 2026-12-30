@@ -1,4 +1,8 @@
-import CoreServices
+#if canImport(CoreServices)
+    import CoreServices
+#else
+    import RepoPromptPlatform
+#endif
 import Foundation
 import RepoPromptVCS
 @testable import RepoPromptWorkspaceContext

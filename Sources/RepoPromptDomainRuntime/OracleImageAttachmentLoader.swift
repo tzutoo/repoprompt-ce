@@ -1,5 +1,11 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptC
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
 
 package struct OracleAttachmentRequest: Equatable {
@@ -19,10 +25,10 @@ package struct OracleAttachmentRequest: Equatable {
 }
 
 package struct OracleImageRootIdentity: Equatable {
-    package let device: dev_t
-    package let inode: ino_t
+    package let device: UInt64
+    package let inode: UInt64
     package let generation: UInt32
-    package let mode: mode_t
+    package let mode: UInt32
 }
 
 package struct OracleImagePhysicalRootCapture: Equatable {
@@ -36,27 +42,34 @@ package struct OracleImagePhysicalRootCapture: Equatable {
         beforeAcquiringResolvedRoot: (() throws -> Void)? = nil
     ) throws -> OracleImagePhysicalRootCapture {
         let physicalRootPath = StandardizedPath.absolute(physicalRootPath)
-        guard let resolvedPath = physicalRootPath.withCString({ Darwin.realpath($0, nil) }) else {
-            throw OracleAttachmentLoadError.missingOrUnreadable(index: index)
-        }
-        defer { free(resolvedPath) }
-        // Foundation path standardization can strip /private on Darwin; keep realpath's
-        // symlink-free spelling for descriptor acquisition, separate from request aliases.
-        let resolvedPhysicalRootPath = String(cString: resolvedPath)
+        let resolvedPhysicalRootPath: String
+        #if os(Windows)
+            // No portable realpath; Foundation resolves symlinks through URL.
+            resolvedPhysicalRootPath = URL(fileURLWithPath: physicalRootPath).resolvingSymlinksInPath().path
+        #else
+            guard let resolvedPath = physicalRootPath.withCString({ realpath($0, nil) }) else {
+                throw OracleAttachmentLoadError.missingOrUnreadable(index: index)
+            }
+            defer { free(resolvedPath) }
+            // Foundation path standardization can strip /private on Darwin; keep realpath's
+            // symlink-free spelling for descriptor acquisition, separate from request aliases.
+            resolvedPhysicalRootPath = String(cString: resolvedPath)
+        #endif
         try beforeAcquiringResolvedRoot?()
         let descriptor = try openResolvedDirectoryWithoutSymlinks(resolvedPhysicalRootPath, index: index)
-        defer { Darwin.close(descriptor) }
-        var info = stat()
-        guard fstat(descriptor, &info) == 0 else {
+        defer { rpce_close_fd(descriptor) }
+        var info = rpce_stat_t()
+        guard rpce_fstat_fd(descriptor, &info) == 0 else {
             throw OracleAttachmentLoadError.missingOrUnreadable(index: index)
         }
+        let rootGeneration = info.st_gen
         return OracleImagePhysicalRootCapture(
             physicalRootPath: physicalRootPath,
             resolvedPhysicalRootPath: resolvedPhysicalRootPath,
             rootIdentity: OracleImageRootIdentity(
                 device: info.st_dev,
                 inode: info.st_ino,
-                generation: info.st_gen,
+                generation: rootGeneration,
                 mode: info.st_mode
             )
         )
@@ -64,27 +77,39 @@ package struct OracleImagePhysicalRootCapture: Equatable {
 
     /// Acquire every resolved component without following a substitution made after resolution.
     package static func openResolvedDirectoryWithoutSymlinks(_ path: String, index: Int) throws -> Int32 {
-        var descriptor = Darwin.open("/", O_SEARCH | O_CLOEXEC)
+        var descriptor: Int32
+        let components: [Substring]
+        #if os(Windows)
+            // Anchor on the drive root ("C:\"); URL.path spells it as the first
+            // component ("C:"), which is the anchor itself, so the walk starts
+            // after it. rpce_open_at rejects reparse points instead of following.
+            let allComponents = path.split(separator: "/")
+            guard let drive = allComponents.first, drive.count == 2 else {
+                throw OracleAttachmentLoadError.missingOrUnreadable(index: index)
+            }
+            descriptor = rpce_open_at(AT_FDCWD, "\(drive)\\", PlatformFileIO.directorySearchOpenFlags | O_CLOEXEC, 0)
+            components = Array(allComponents.dropFirst())
+        #else
+            descriptor = rpce_open_at(AT_FDCWD, "/", PlatformFileIO.directorySearchOpenFlags | O_CLOEXEC, 0)
+            components = path.split(separator: "/")
+        #endif
         guard descriptor >= 0 else { throw OracleAttachmentLoadError.missingOrUnreadable(index: index) }
         do {
-            let components = path.split(separator: "/")
             for (offset, component) in components.enumerated() {
-                let access = offset == components.count - 1 ? O_RDONLY | O_DIRECTORY : O_SEARCH
-                let next = String(component).withCString {
-                    Darwin.openat(descriptor, $0, access | O_NOFOLLOW | O_CLOEXEC)
-                }
+                let access = offset == components.count - 1 ? O_RDONLY | O_DIRECTORY : PlatformFileIO.directorySearchOpenFlags
+                let next = rpce_open_at(descriptor, String(component), access | O_NOFOLLOW | O_CLOEXEC, 0)
                 guard next >= 0 else {
                     if errno == ELOOP || errno == ENOTDIR {
                         throw OracleAttachmentLoadError.unsafePath(index: index)
                     }
                     throw OracleAttachmentLoadError.missingOrUnreadable(index: index)
                 }
-                Darwin.close(descriptor)
+                rpce_close_fd(descriptor)
                 descriptor = next
             }
             return descriptor
         } catch {
-            Darwin.close(descriptor)
+            rpce_close_fd(descriptor)
             throw error
         }
     }
@@ -322,8 +347,8 @@ package struct OracleAttachmentLoader {
         var opened: [OpenedImage] = []
         defer {
             for item in opened {
-                Darwin.close(item.fileDescriptor)
-                Darwin.close(item.rootDescriptor)
+                rpce_close_fd(item.fileDescriptor)
+                rpce_close_fd(item.rootDescriptor)
             }
         }
 
@@ -377,11 +402,11 @@ package struct OracleAttachmentLoader {
                         byteCount: byteCount
                     ))
                 } catch {
-                    Darwin.close(fileDescriptor)
+                    rpce_close_fd(fileDescriptor)
                     throw error
                 }
             } catch {
-                Darwin.close(rootDescriptor)
+                rpce_close_fd(rootDescriptor)
                 throw error
             }
         }
@@ -406,7 +431,7 @@ package struct OracleAttachmentLoader {
                 relativePath: item.resolution.relativePath,
                 index: item.request.index
             )
-            defer { Darwin.close(reopened) }
+            defer { rpce_close_fd(reopened) }
             let reopenedIdentity = try fileIdentity(reopened, index: item.request.index)
             guard reopenedIdentity == item.identity else {
                 throw OracleAttachmentLoadError.changedWhileReading(index: item.request.index)
@@ -470,10 +495,10 @@ package struct OracleAttachmentLoader {
     }
 
     private struct FileIdentity: Equatable {
-        let device: dev_t
-        let inode: ino_t
+        let device: UInt64
+        let inode: UInt64
         let generation: UInt32
-        let mode: mode_t
+        let mode: UInt32
         let size: off_t
         let modifiedSeconds: Int
         let modifiedNanoseconds: Int
@@ -481,7 +506,7 @@ package struct OracleAttachmentLoader {
         let changedNanoseconds: Int
 
         var isRegular: Bool {
-            (mode & S_IFMT) == S_IFREG
+            mode & UInt32(S_IFMT) == UInt32(S_IFREG)
         }
     }
 
@@ -600,52 +625,50 @@ package struct OracleAttachmentLoader {
         guard let filename = components.last else {
             throw OracleAttachmentLoadError.notRegularFile(index: index)
         }
-        var directoryDescriptor = fcntl(rootDescriptor, F_DUPFD_CLOEXEC, 0)
+        var directoryDescriptor = rpce_dup_cloexec(rootDescriptor)
         guard directoryDescriptor >= 0 else {
             throw OracleAttachmentLoadError.missingOrUnreadable(index: index)
         }
         do {
             for component in components.dropLast() {
-                let next = component.withCString {
-                    Darwin.openat(
-                        directoryDescriptor,
-                        $0,
-                        O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
-                    )
-                }
+                let next = rpce_open_at(
+                    directoryDescriptor,
+                    component,
+                    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC,
+                    0
+                )
                 guard next >= 0 else {
                     if errno == ELOOP {
                         throw OracleAttachmentLoadError.unsafePath(index: index)
                     }
                     throw OracleAttachmentLoadError.missingOrUnreadable(index: index)
                 }
-                Darwin.close(directoryDescriptor)
+                rpce_close_fd(directoryDescriptor)
                 directoryDescriptor = next
             }
-            let descriptor = filename.withCString {
-                Darwin.openat(
-                    directoryDescriptor,
-                    $0,
-                    O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC
-                )
-            }
+            let descriptor = rpce_open_at(
+                directoryDescriptor,
+                filename,
+                O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC,
+                0
+            )
             guard descriptor >= 0 else {
                 if errno == ELOOP {
                     throw OracleAttachmentLoadError.unsafePath(index: index)
                 }
                 throw OracleAttachmentLoadError.missingOrUnreadable(index: index)
             }
-            Darwin.close(directoryDescriptor)
+            rpce_close_fd(directoryDescriptor)
             return descriptor
         } catch {
-            Darwin.close(directoryDescriptor)
+            rpce_close_fd(directoryDescriptor)
             throw error
         }
     }
 
     private func descriptorIdentity(_ descriptor: Int32, index: Int) throws -> OracleImageRootIdentity {
-        var info = stat()
-        guard fstat(descriptor, &info) == 0 else {
+        var info = rpce_stat_t()
+        guard rpce_fstat_fd(descriptor, &info) == 0 else {
             throw OracleAttachmentLoadError.changedWhileReading(index: index)
         }
         return OracleImageRootIdentity(
@@ -657,25 +680,30 @@ package struct OracleAttachmentLoader {
     }
 
     private func fileIdentity(_ descriptor: Int32, index: Int) throws -> FileIdentity {
-        var info = stat()
-        guard fstat(descriptor, &info) == 0 else {
+        var info = rpce_stat_t()
+        guard rpce_fstat_fd(descriptor, &info) == 0 else {
             throw OracleAttachmentLoadError.changedWhileReading(index: index)
         }
+        let generation = info.st_gen
+        let modifiedSeconds = Int(info.st_mtim.tv_sec)
+        let modifiedNanoseconds = Int(info.st_mtim.tv_nsec)
+        let changedSeconds = Int(info.st_ctim.tv_sec)
+        let changedNanoseconds = Int(info.st_ctim.tv_nsec)
         return FileIdentity(
             device: info.st_dev,
             inode: info.st_ino,
-            generation: info.st_gen,
+            generation: generation,
             mode: info.st_mode,
-            size: info.st_size,
-            modifiedSeconds: info.st_mtimespec.tv_sec,
-            modifiedNanoseconds: info.st_mtimespec.tv_nsec,
-            changedSeconds: info.st_ctimespec.tv_sec,
-            changedNanoseconds: info.st_ctimespec.tv_nsec
+            size: off_t(info.st_size),
+            modifiedSeconds: modifiedSeconds,
+            modifiedNanoseconds: modifiedNanoseconds,
+            changedSeconds: changedSeconds,
+            changedNanoseconds: changedNanoseconds
         )
     }
 
     private func readExactly(descriptor: Int32, byteCount: Int, index: Int) throws -> Data {
-        guard lseek(descriptor, 0, SEEK_SET) >= 0 else {
+        guard rpce_lseek_fd(descriptor, 0, SEEK_SET) >= 0 else {
             throw OracleAttachmentLoadError.changedWhileReading(index: index)
         }
         var data = Data(count: byteCount)
@@ -684,11 +712,11 @@ package struct OracleAttachmentLoader {
             try Task.checkCancellation()
             let count = data.withUnsafeMutableBytes { buffer -> Int in
                 guard let base = buffer.baseAddress else { return 0 }
-                return Darwin.read(
+                return Int(rpce_read_fd(
                     descriptor,
                     base.advanced(by: offset),
                     min(64 * 1024, byteCount - offset)
-                )
+                ))
             }
             if count > 0 {
                 offset += count

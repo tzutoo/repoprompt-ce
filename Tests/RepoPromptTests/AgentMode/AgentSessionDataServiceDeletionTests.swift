@@ -104,7 +104,10 @@ final class AgentSessionDataServiceDeletionTests: XCTestCase {
         for offset in stride(from: 0, to: ids.count, by: 256) {
             let batch = Array(ids.dropFirst(offset).prefix(256))
             let result = try await fixture.service.deleteOwnedSubagents(
-                batch, ownerID: owner, workspace: fixture.workspace, deadline: clock.now.advanced(by: .seconds(20)),
+                // Per-batch liveness budget: 256 durable deletions (fsync each) can
+                // exceed a few seconds under parallel CI load; the invariant under
+                // test is one index write per batch, not the budget itself.
+                batch, ownerID: owner, workspace: fixture.workspace, deadline: clock.now.advanced(by: .seconds(120)),
                 canUnlink: { _ in true }
             )
             XCTAssertEqual(result.deleted, batch)

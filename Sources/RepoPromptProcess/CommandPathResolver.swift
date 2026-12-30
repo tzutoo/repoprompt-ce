@@ -1,5 +1,10 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptPlatform
 
 #if DEBUG
     private let commandPathResolverDebugLoggingEnabled = false
@@ -121,9 +126,11 @@ package enum CommandPathResolver {
         if isDirectory.boolValue {
             return .directory
         }
-        guard access(resolvedCommand, X_OK) == 0 else {
-            return .notExecutable
-        }
+        #if !os(Windows)
+            guard access(resolvedCommand, X_OK) == 0 else {
+                return .notExecutable
+            }
+        #endif
         return .launchable
     }
 
@@ -139,12 +146,12 @@ package enum CommandPathResolver {
             }
         }
         if let pathValue = environment["PATH"], !pathValue.isEmpty {
-            for component in pathValue.split(separator: ":") {
+            for component in PlatformEnvironment.splitPathVariable(pathValue) {
                 append(path: String(component))
             }
         }
         for rawPath in additionalPaths {
-            for component in rawPath.split(separator: ":") {
+            for component in PlatformEnvironment.splitPathVariable(rawPath) {
                 append(path: String(component))
             }
         }
@@ -208,7 +215,13 @@ package enum CommandPathResolver {
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue else {
             return false
         }
-        return access(path, X_OK) == 0
+        #if os(Windows)
+            // Existence and non-directory were verified above; CreateProcess
+            // search enforces real executability at launch time.
+            return true
+        #else
+            return access(path, X_OK) == 0
+        #endif
     }
 
     private static func expandEnvironmentVariables(in path: String, environment: [String: String]) -> String {
@@ -357,7 +370,11 @@ package enum CommandPathResolver {
             }
             if terminationGroup.wait(timeout: .now() + shellLookupTerminationGraceInterval) == .timedOut {
                 if process.isRunning {
-                    kill(process.processIdentifier, SIGKILL)
+                    _ = ProcessTermination.signalProcessGroupOrPID(
+                        pid: pid_t(process.processIdentifier),
+                        processGroupID: nil,
+                        signal: SIGKILL
+                    )
                 }
                 _ = terminationGroup.wait(timeout: .now() + shellLookupTerminationGraceInterval)
             }
@@ -627,7 +644,11 @@ package enum CommandPathResolver {
     }
 
     private static func userLoginShell() -> String? {
-        guard let passwdPointer = getpwuid(getuid()), let shellPointer = passwdPointer.pointee.pw_shell else { return nil }
-        return String(cString: shellPointer)
+        #if os(Windows)
+            return nil
+        #else
+            guard let passwdPointer = getpwuid(getuid()), let shellPointer = passwdPointer.pointee.pw_shell else { return nil }
+            return String(cString: shellPointer)
+        #endif
     }
 }

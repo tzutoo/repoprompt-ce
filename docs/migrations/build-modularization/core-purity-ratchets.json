@@ -22,17 +22,17 @@
     },
     "RepoPromptAgentRuntime": {
       "import_combine": 6,
+      "import_core_graphics": 1,
       "main_actor": 250,
-      "userdefaults_standard": 3
+      "userdefaults_standard": 2
     },
     "RepoPromptClaudeProvider": {
       "main_actor": 2
     },
     "RepoPromptDomainRuntime": {
       "import_core_graphics": 2,
-      "import_uniform_type_identifiers": 6,
-      "type_erased_storage": 1,
-      "userdefaults_standard": 1
+      "import_uniform_type_identifiers": 3,
+      "type_erased_storage": 1
     },
     "RepoPromptFileSystem": {
       "import_combine": 2
@@ -41,13 +41,18 @@
       "main_actor": 2
     },
     "RepoPromptMCPCore": {
-      "userdefaults_standard": 2
+      "userdefaults_standard": 1
     },
     "RepoPromptMCPServer": {
       "dispatch_semaphore": 7
     },
     "RepoPromptPersistence": {
       "main_actor": 2
+    },
+    "RepoPromptPlatform": {
+      "dispatch_semaphore": 2,
+      "import_uniform_type_identifiers": 1,
+      "userdefaults_standard": 1
     },
     "RepoPromptProviderQuota": {
       "main_actor": 1
@@ -57,15 +62,14 @@
       "import_security": 3
     },
     "RepoPromptSettingsCore": {
-      "bundle_main": 1,
       "import_combine": 4,
-      "main_actor": 18
+      "main_actor": 19
     },
     "RepoPromptShared": {
-      "userdefaults_standard": 4
+      "userdefaults_standard": 1
     },
     "RepoPromptWorkspaceContext": {
-      "import_combine": 3,
+      "import_combine": 5,
       "main_actor": 12,
       "type_erased_storage": 1
     }
@@ -149,6 +153,9 @@
     },
     "Sources/RepoPromptAgentRuntime/History/HistoryMCPToolService+GroupingAndRendering.swift": {
       "userdefaults_standard": 1
+    },
+    "Sources/RepoPromptAgentRuntime/Models/AgentTranscriptModels.swift": {
+      "import_core_graphics": 1
     },
     "Sources/RepoPromptAgentRuntime/Oracle/OracleBackgroundAwareness.swift": {
       "main_actor": 1
@@ -260,9 +267,6 @@
     "Sources/RepoPromptAgentRuntime/SessionLinks/AgentSessionOversightState.swift": {
       "import_combine": 1
     },
-    "Sources/RepoPromptAgentRuntime/Transcript/AgentTranscriptProjectionBuilder.swift": {
-      "userdefaults_standard": 1
-    },
     "Sources/RepoPromptClaudeProvider/ClaudeHeadlessHost.swift": {
       "main_actor": 1
     },
@@ -273,22 +277,12 @@
       "import_core_graphics": 1,
       "import_uniform_type_identifiers": 1
     },
-    "Sources/RepoPromptDomainRuntime/Attachments/AttachmentPresentation.swift": {
-      "import_uniform_type_identifiers": 1
-    },
     "Sources/RepoPromptDomainRuntime/Attachments/AttachmentPreviewRenderer.swift": {
       "import_core_graphics": 1,
       "import_uniform_type_identifiers": 1
     },
     "Sources/RepoPromptDomainRuntime/Diffing/EditFlowPerf.swift": {
-      "type_erased_storage": 1,
-      "userdefaults_standard": 1
-    },
-    "Sources/RepoPromptDomainRuntime/ProviderContent/ACPPromptContentBuilder.swift": {
-      "import_uniform_type_identifiers": 1
-    },
-    "Sources/RepoPromptDomainRuntime/ProviderContent/AgentImageAttachmentIntake.swift": {
-      "import_uniform_type_identifiers": 1
+      "type_erased_storage": 1
     },
     "Sources/RepoPromptDomainRuntime/ProviderContent/AgentSessionAttachmentStore.swift": {
       "import_uniform_type_identifiers": 1
@@ -305,14 +299,23 @@
     "Sources/RepoPromptMCPCore/DirectHeadlessRuntimeConfiguration.swift": {
       "userdefaults_standard": 1
     },
-    "Sources/RepoPromptMCPCore/MCPCLIProcess.swift": {
-      "userdefaults_standard": 1
-    },
     "Sources/RepoPromptMCPServer/Transport/BootstrapSocketServer.swift": {
       "dispatch_semaphore": 7
     },
     "Sources/RepoPromptPersistence/SessionCatalog/SessionCatalogStore.swift": {
       "main_actor": 2
+    },
+    "Sources/RepoPromptPlatform/PlatformHostMetrics.swift": {
+      "userdefaults_standard": 1
+    },
+    "Sources/RepoPromptPlatform/PlatformIPC.swift": {
+      "dispatch_semaphore": 1
+    },
+    "Sources/RepoPromptPlatform/PlatformKillSignalWatcher.swift": {
+      "dispatch_semaphore": 1
+    },
+    "Sources/RepoPromptPlatform/PlatformUTType.swift": {
+      "import_uniform_type_identifiers": 1
     },
     "Sources/RepoPromptProviderQuota/ProviderUsageBalancer.swift": {
       "main_actor": 1
@@ -344,21 +347,17 @@
     },
     "Sources/RepoPromptSettingsCore/ProviderQuotaIndicatorStore.swift": {
       "import_combine": 1,
-      "main_actor": 1
+      "main_actor": 2
     },
     "Sources/RepoPromptSettingsCore/ProviderQuotaUIStore.swift": {
       "import_combine": 1,
       "main_actor": 5
     },
     "Sources/RepoPromptSettingsCore/SettingsCoreContracts.swift": {
-      "bundle_main": 1,
       "main_actor": 1
     },
     "Sources/RepoPromptShared/AppProfileLocations.swift": {
       "userdefaults_standard": 1
-    },
-    "Sources/RepoPromptShared/MCP/JSONRPCBridgeLedger.swift": {
-      "userdefaults_standard": 3
     },
     "Sources/RepoPromptWorkspaceContext/Models/WorkspaceFileContextModels.swift": {
       "type_erased_storage": 1
@@ -376,10 +375,16 @@
       "import_combine": 1,
       "main_actor": 8
     },
+    "Sources/RepoPromptWorkspaceContext/TokenAccounting/TokenCalculationService.swift": {
+      "import_combine": 1
+    },
     "Sources/RepoPromptWorkspaceContext/WorkspaceFileContextStore+InternalTypes.swift": {
       "import_combine": 1
     },
     "Sources/RepoPromptWorkspaceContext/WorkspaceFileContextStore+WatchersAndSeededAuthority.swift": {
+      "import_combine": 1
+    },
+    "Sources/RepoPromptWorkspaceContext/WorkspaceFileContextStore.swift": {
       "import_combine": 1
     }
   }

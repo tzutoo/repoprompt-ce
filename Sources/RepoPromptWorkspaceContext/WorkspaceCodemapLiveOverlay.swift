@@ -1,6 +1,7 @@
 import Foundation
 import RepoPromptCodeMapCore
 import RepoPromptPersistence
+import RepoPromptPlatform
 
 package actor WorkspaceCodemapLiveOverlay {
     private struct Registration: Equatable {
@@ -3525,7 +3526,7 @@ package actor WorkspaceCodemapLiveOverlay {
 
     private func validatedRelativePath(_ path: String) -> String? {
         guard !path.isEmpty,
-              !path.hasPrefix("/"),
+              !PlatformPath.isAbsoluteNativePath(path),
               !path.contains("\0"),
               path.utf8.count <= 4 * 1024
         else { return nil }

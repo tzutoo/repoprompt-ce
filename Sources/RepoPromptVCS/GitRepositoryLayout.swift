@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptPlatform
 
 package enum GitRepositoryKind: Equatable {
     case nonGit
@@ -92,8 +93,21 @@ package struct GitReadRepositoryBinding {
     package init(layout: GitRepositoryLayout) throws {
         self.layout = layout
         canonicalPaths = Self.paths(layout)
-        discoveryCeiling = URL(fileURLWithPath: canonicalPaths[0]).deletingLastPathComponent().path
-        guard !discoveryCeiling.contains(":") else { throw BindingError.unsupportedCeilingPath }
+        let ceiling = URL(fileURLWithPath: canonicalPaths[0]).deletingLastPathComponent().path
+        discoveryCeiling = ceiling
+        // A ":" in the ceiling would split into multiple GIT_CEILING_DIRECTORIES
+        // entries. On Windows the drive colon is part of every absolute path and
+        // is not a list separator, so exempt it.
+        let ceilingBody: String = {
+            #if os(Windows)
+                let chars = Array(ceiling)
+                if chars.count > 1, chars[1] == ":" {
+                    return String(chars.dropFirst(2))
+                }
+            #endif
+            return ceiling
+        }()
+        guard !ceilingBody.contains(":") else { throw BindingError.unsupportedCeilingPath }
         metadataIdentities = try Self.identities(layout)
         gitDirectoryIdentity = try Self.identity(URL(fileURLWithPath: canonicalPaths[2]))
         metadataContents = try Self.contents(layout, capturedPaths: canonicalPaths)
@@ -155,7 +169,7 @@ package struct GitReadRepositoryBinding {
 
     package func validateOwnershipProbe(_ output: String) throws {
         let path = String(output.dropLast())
-        guard output.hasSuffix("\n"), path.hasPrefix("/"),
+        guard output.hasSuffix("\n"), PlatformPath.isAbsoluteNativePath(path),
               !path.contains("\n"), !path.contains("\r"), !path.contains("\0"),
               // Git may report on-disk casing while the captured URL retains user casing.
               // Compare filesystem identity, not lowercased spellings that can alias
@@ -370,7 +384,7 @@ public enum GitRepositoryLayoutResolver {
 
     private static func readMetadataPath(at url: URL, relativeTo base: URL) -> URL? {
         guard let path = readMetadataText(at: url) else { return nil }
-        return (path.hasPrefix("/") ? URL(fileURLWithPath: path) : base.appendingPathComponent(path)).standardizedFileURL
+        return (PlatformPath.isAbsoluteNativePath(path) ? URL(fileURLWithPath: path) : base.appendingPathComponent(path)).standardizedFileURL
     }
 
     // MARK: - Private Helpers
@@ -386,7 +400,7 @@ public enum GitRepositoryLayoutResolver {
         guard !pathStr.isEmpty else { return nil }
 
         // Resolve relative paths against the worktree root
-        let gitDirURL: URL = if pathStr.hasPrefix("/") {
+        let gitDirURL: URL = if PlatformPath.isAbsoluteNativePath(pathStr) {
             URL(fileURLWithPath: pathStr)
         } else {
             base.appendingPathComponent(pathStr)

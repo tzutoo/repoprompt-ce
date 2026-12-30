@@ -2,6 +2,7 @@ import Foundation
 import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
+import RepoPromptPiRuntime
 import SwiftUI
 
 @MainActor

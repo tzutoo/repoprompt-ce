@@ -12,6 +12,7 @@ import RepoPromptFileSystem
 import RepoPromptFoundation
 import RepoPromptInstrumentation
 import RepoPromptMCPServer
+import RepoPromptPiRuntime
 import RepoPromptSettingsCore
 import RepoPromptShared
 import RepoPromptVCS
@@ -183,6 +184,7 @@ extension AgentModeViewModel {
                 workingDirectory: workspacePath.map { URL(fileURLWithPath: $0) },
                 mcpServers: mcpServers,
                 expectedPIDMCPClientName: AgentProviderKind.piMCPClientID,
+                mcpHost: AppPiMCPHostController(),
                 toolProfile: permissionLevel.launchToolProfile,
                 loadsApprovalGate: permissionLevel.loadsInteractiveApprovalGate,
                 enableDebugLogging: AgentRuntimeProviderService.enableDebugLogging

@@ -1,5 +1,11 @@
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import os
+import RepoPromptC
+import RepoPromptPlatform
 
 package enum OraclePersistenceError: Error, LocalizedError, Equatable {
     case alreadyExists
@@ -60,7 +66,7 @@ package struct OracleArtifactReservation {
 }
 
 private final class OracleArtifactReservationRegistry: @unchecked Sendable {
-    private let reservations = OSAllocatedUnfairLock(initialState: [UUID: String]())
+    private let reservations = PlatformLockedState(initialState: [UUID: String]())
 
     func reserve(artifactID: String) -> OracleArtifactReservation {
         let reservation = OracleArtifactReservation(id: UUID(), artifactID: artifactID)
@@ -627,8 +633,9 @@ package enum OracleDebugRetention {
             let directory = source.root.appendingPathComponent("groups")
             guard source.exists(directory) else { return [] }
             var result: [Candidate] = []
-            for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-                .filter({ $0.pathExtension == "json" }).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            for url in try source.directoryContents(at: directory, includingPropertiesForKeys: nil)
+                .filter({ $0.pathExtension == "json" }).sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
+            {
                 try checkCancellation()
                 do {
                     let group = try source.decodeGroup(from: url)
@@ -651,8 +658,9 @@ package enum OracleDebugRetention {
             let directory = release.root.appendingPathComponent("groups")
             var knownIDs = Set<OracleGroupID>()
             if release.exists(directory) {
-                for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-                    .filter({ $0.pathExtension == "json" }) {
+                for url in try release.directoryContents(at: directory, includingPropertiesForKeys: nil)
+                    .filter({ $0.pathExtension == "json" })
+                {
                     try checkCancellation()
                     let bytes = try Data(contentsOf: url)
                     let group: OracleGroupDocument
@@ -685,12 +693,14 @@ package enum OracleDebugRetention {
                 try JSONEncoder().encode([group.owner.kind, group.owner.identifier, $0.publicChatID]).base64EncodedString()
             }
         }
-        let debugIDs = Set(debugCandidates.map { $0.document.group.id })
+        let debugIDs = Set(debugCandidates.map(\.document.group.id))
         var releaseIDs: [OracleGroupID: Int] = [:]
         var releaseAliases: [String: Int] = [:]
         for candidate in releaseCandidates {
             releaseIDs[candidate.document.group.id, default: 0] += 1
-            for alias in try memberAliases(candidate.document) { releaseAliases[alias, default: 0] += 1 }
+            for alias in try memberAliases(candidate.document) {
+                releaseAliases[alias, default: 0] += 1
+            }
         }
         // Reject all ambiguous release candidates rather than selecting a directory-order winner.
         releaseCandidates = try releaseCandidates.filter { candidate in
@@ -707,7 +717,7 @@ package enum OracleDebugRetention {
         for candidate in selected {
             let group = candidate.document
             try checkCancellation()
-            for (member, alias) in zip(group.members, try memberAliases(group)) {
+            for (member, alias) in try zip(group.members, memberAliases(group)) {
                 // Encode the tuple rather than concatenate potentially ambiguous identifiers.
                 guard aliases.insert(alias).inserted else { throw OraclePersistenceError.ambiguousMemberAlias }
                 entries.append(.init(owner: group.owner, publicChatID: member.publicChatID, groupID: group.group.id, laneIndex: member.laneID.index))
@@ -729,12 +739,12 @@ package enum OracleDebugRetention {
                 try write(candidate.source.loadArtifact(id), relative: "artifacts/\(id).blob")
             }
         }
-        // Recognized blobs follow selected references, not source directory membership.
-        // Opaque debug evidence survives; opaque release evidence stays in the source profile.
+        /// Recognized blobs follow selected references, not source directory membership.
+        /// Opaque debug evidence survives; opaque release evidence stays in the source profile.
         func copyOpaque(_ source: OracleStorageFiles, retain: Bool) throws {
             func visit(_ directory: URL, prefix: String = "") throws {
                 guard FileManager.default.fileExists(atPath: directory.path) else { return }
-                for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey]) {
+                for url in try source.directoryContents(at: directory, includingPropertiesForKeys: [.isDirectoryKey]) {
                     try checkCancellation()
                     let relative = prefix + url.lastPathComponent
                     if relative == "index.json" || relative == "locks" || relative == "claims" { continue }
@@ -744,7 +754,7 @@ package enum OracleDebugRetention {
                     }
                     let parts = relative.split(separator: "/")
                     if parts.count == 2 {
-                        if (parts[0] == "groups" || parts[0] == "transactions"), url.pathExtension == "json" { continue }
+                        if parts[0] == "groups" || parts[0] == "transactions", url.pathExtension == "json" { continue }
                         let stem = url.deletingPathExtension().lastPathComponent
                         if parts[0] == "artifacts", url.pathExtension == "blob", stem.count == 64,
                            stem.allSatisfy({ "0123456789abcdef".contains($0) }) { continue }
@@ -830,7 +840,7 @@ private struct OracleStorageFiles: @unchecked Sendable {
     let root: URL
     let cancellation: DomainBlockingCancellation
     let mutationObserver: DomainOracleConversationStore.MutationObserver
-    var bootstrapCancellation: (() throws -> Void)? = nil
+    var bootstrapCancellation: (() throws -> Void)?
 
     private func checkCancellation() throws {
         try cancellation.check()
@@ -879,6 +889,17 @@ private struct OracleStorageFiles: @unchecked Sendable {
         FileManager.default.fileExists(atPath: url.path)
     }
 
+    /// Directory listing that fails closed when the path exists but is not a
+    /// directory. The URL-based FileManager API silently returns [] for a
+    /// regular file on Linux, which would read as an empty store.
+    func directoryContents(at directory: URL, includingPropertiesForKeys keys: [URLResourceKey]?) throws -> [URL] {
+        var info = rpce_stat_t()
+        if rpce_lstat_path(directory.path, &info) == 0, info.st_mode & UInt32(S_IFMT) != UInt32(S_IFDIR) {
+            throw CocoaError(.fileReadUnknown)
+        }
+        return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)
+    }
+
     func groupURL(_ id: OracleGroupID) -> URL {
         groupsDirectory.appendingPathComponent("\(id.rawValue.uuidString).json")
     }
@@ -917,7 +938,7 @@ private struct OracleStorageFiles: @unchecked Sendable {
 
     func recoverTransactions() throws {
         guard exists(transactionsDirectory) else { return }
-        let urls = try FileManager.default.contentsOfDirectory(
+        let urls = try directoryContents(
             at: transactionsDirectory,
             includingPropertiesForKeys: nil
         ).filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
@@ -981,7 +1002,7 @@ private struct OracleStorageFiles: @unchecked Sendable {
 
     func loadAndValidateAllGroups() throws -> [OracleGroupDocument] {
         let urls: [URL] = if exists(groupsDirectory) {
-            try FileManager.default.contentsOfDirectory(
+            try directoryContents(
                 at: groupsDirectory,
                 includingPropertiesForKeys: nil
             ).filter { $0.pathExtension == "json" }
@@ -1025,7 +1046,7 @@ private struct OracleStorageFiles: @unchecked Sendable {
             guard turn.state == .terminal, turn.status == nil else { return turn }
             let status: OracleGroupStatus = if turn.results.first?.status != .completed {
                 .failed
-            } else if turn.results.allSatisfy({ $0.status == .completed }) && turn.warnings.isEmpty {
+            } else if turn.results.allSatisfy({ $0.status == .completed }), turn.warnings.isEmpty {
                 .completed
             } else {
                 .partialFailure
@@ -1057,7 +1078,7 @@ private struct OracleStorageFiles: @unchecked Sendable {
 
     func hasGroupFiles() throws -> Bool {
         guard exists(groupsDirectory) else { return false }
-        return try FileManager.default.contentsOfDirectory(
+        return try directoryContents(
             at: groupsDirectory,
             includingPropertiesForKeys: nil
         ).contains { $0.pathExtension == "json" }

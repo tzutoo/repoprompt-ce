@@ -1,19 +1,25 @@
 import Foundation
-import ImageIO
+#if canImport(ImageIO)
+    import ImageIO
+#endif
 import RepoPromptDomainRuntime
-import UniformTypeIdentifiers
+#if canImport(UniformTypeIdentifiers)
+    import UniformTypeIdentifiers
+#endif
 import XCTest
 
 final class AttachmentClassifierTests: XCTestCase {
-    func testNativeImageFormatsKeepTheirBytes() throws {
-        let png = try AttachmentTestFixtures.requireEncodedImage(.png)
-        let jpeg = try AttachmentTestFixtures.requireEncodedImage(.jpeg)
-        let gif = try AttachmentTestFixtures.requireEncodedImage(.gif)
+    #if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+        func testNativeImageFormatsKeepTheirBytes() throws {
+            let png = try AttachmentTestFixtures.requireEncodedImage(.png)
+            let jpeg = try AttachmentTestFixtures.requireEncodedImage(.jpeg)
+            let gif = try AttachmentTestFixtures.requireEncodedImage(.gif)
 
-        XCTAssertEqual(try AttachmentClassifier.classify(bytes: png, fileName: "a.png"), .image(.png, png))
-        XCTAssertEqual(try AttachmentClassifier.classify(bytes: jpeg, fileName: "a.jpg"), .image(.jpeg, jpeg))
-        XCTAssertEqual(try AttachmentClassifier.classify(bytes: gif, fileName: "a.gif"), .image(.gif, gif))
-    }
+            XCTAssertEqual(try AttachmentClassifier.classify(bytes: png, fileName: "a.png"), .image(.png, png))
+            XCTAssertEqual(try AttachmentClassifier.classify(bytes: jpeg, fileName: "a.jpg"), .image(.jpeg, jpeg))
+            XCTAssertEqual(try AttachmentClassifier.classify(bytes: gif, fileName: "a.gif"), .image(.gif, gif))
+        }
+    #endif
 
     func testWebPIsRecognizedByItsRIFFHeader() throws {
         var webp = Data("RIFF".utf8)
@@ -24,34 +30,38 @@ final class AttachmentClassifierTests: XCTestCase {
         XCTAssertEqual(try AttachmentClassifier.classify(bytes: webp, fileName: "a.webp"), .image(.webp, webp))
     }
 
-    func testFormatsNoTransportAcceptsAreConvertedToJpegOrPng() throws {
-        let sources: [(UTType, String)] = [(.heic, "photo.heic"), (.tiff, "scan.tiff"), (.bmp, "icon.bmp")]
-        for (type, name) in sources {
-            let original = try AttachmentTestFixtures.requireEncodedImage(type)
-            let payload = try AttachmentClassifier.classify(bytes: original, fileName: name)
+    #if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+        func testFormatsNoTransportAcceptsAreConvertedToJpegOrPng() throws {
+            let sources: [(UTType, String)] = [(.heic, "photo.heic"), (.tiff, "scan.tiff"), (.bmp, "icon.bmp")]
+            for (type, name) in sources {
+                let original = try AttachmentTestFixtures.requireEncodedImage(type)
+                let payload = try AttachmentClassifier.classify(bytes: original, fileName: name)
 
-            guard case let .image(mediaType, converted) = payload else {
-                return XCTFail("\(name) classified as \(payload.kind), expected image")
-            }
-            XCTAssertNotEqual(converted, original, name)
-            switch mediaType {
-            case .png: XCTAssertTrue(converted.starts(with: AttachmentTestFixtures.pngSignature), name)
-            case .jpeg: XCTAssertTrue(converted.starts(with: AttachmentTestFixtures.jpegSignature), name)
-            case .gif, .webp: XCTFail("\(name) converted to \(mediaType.rawValue)")
+                guard case let .image(mediaType, converted) = payload else {
+                    return XCTFail("\(name) classified as \(payload.kind), expected image")
+                }
+                XCTAssertNotEqual(converted, original, name)
+                switch mediaType {
+                case .png: XCTAssertTrue(converted.starts(with: AttachmentTestFixtures.pngSignature), name)
+                case .jpeg: XCTAssertTrue(converted.starts(with: AttachmentTestFixtures.jpegSignature), name)
+                case .gif, .webp: XCTFail("\(name) converted to \(mediaType.rawValue)")
+                }
             }
         }
-    }
+    #endif
 
-    func testConvertedImageStillDecodesWithItsOriginalDimensions() throws {
-        let original = try AttachmentTestFixtures.requireEncodedImage(.tiff, width: 40, height: 30)
-        guard case let .image(_, converted) = try AttachmentClassifier.classify(bytes: original, fileName: "a.tiff"),
-              let source = CGImageSourceCreateWithData(converted as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
-        else { return XCTFail("converted TIFF did not decode") }
+    #if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+        func testConvertedImageStillDecodesWithItsOriginalDimensions() throws {
+            let original = try AttachmentTestFixtures.requireEncodedImage(.tiff, width: 40, height: 30)
+            guard case let .image(_, converted) = try AttachmentClassifier.classify(bytes: original, fileName: "a.tiff"),
+                  let source = CGImageSourceCreateWithData(converted as CFData, nil),
+                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+            else { return XCTFail("converted TIFF did not decode") }
 
-        XCTAssertEqual(image.width, 40)
-        XCTAssertEqual(image.height, 30)
-    }
+            XCTAssertEqual(image.width, 40)
+            XCTAssertEqual(image.height, 30)
+        }
+    #endif
 
     func testUndecodableConvertibleImageThrowsInsteadOfFallingToBinary() {
         var avif = Data([0, 0, 0, 0x18])
@@ -61,10 +71,21 @@ final class AttachmentClassifierTests: XCTestCase {
         avif.append(Data(repeating: 0xAB, count: 64))
 
         XCTAssertThrowsError(try AttachmentClassifier.classify(bytes: avif, fileName: "broken.avif")) { error in
-            XCTAssertEqual(
-                error as? AttachmentClassificationError,
-                .imageConversionFailed(fileName: "broken.avif", format: "AVIF")
-            )
+            #if canImport(ImageIO)
+                XCTAssertEqual(
+                    error as? AttachmentClassificationError,
+                    .imageConversionFailed(fileName: "broken.avif", format: "AVIF")
+                )
+            #else
+                // The external converter reports a missing ImageMagick with
+                // its own closed error instead of a conversion failure.
+                let classificationError = error as? AttachmentClassificationError
+                XCTAssertTrue(
+                    classificationError == .imageConversionFailed(fileName: "broken.avif", format: "AVIF")
+                        || classificationError == .imageConverterUnavailable(fileName: "broken.avif", format: "AVIF"),
+                    "unexpected error: \(error)"
+                )
+            #endif
             XCTAssertTrue(error.localizedDescription.contains("broken.avif"))
         }
     }

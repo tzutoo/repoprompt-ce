@@ -38,21 +38,23 @@ final class ClaudeCLIUsageRecordTests: XCTestCase {
     }
 
     func testCachePersistsAndIsolatesByProfileID() throws {
-        let tempRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ClaudeCLIUsageRecordTests-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        #if canImport(Darwin) || canImport(Glibc)
+            let tempRoot = FileManager.default.temporaryDirectory
+                .appendingPathComponent("ClaudeCLIUsageRecordTests-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        let cache = ClaudeCLIUsageCache(root: tempRoot)
-        let recent = Date().addingTimeInterval(-10)
-        let record = try XCTUnwrap(
-            ClaudeCLIUsageRecord.extract(Data(#"{"rate_limits":{"five_hour":{"used_percentage":25}}}"#.utf8), now: recent)
-        )
-        try cache.save(record, profileID: "profile-a")
-        XCTAssertTrue(CLIUsagePrivateFiles.isPrivateDirectory(tempRoot))
-        XCTAssertEqual(cache.load(profileID: "profile-a"), record)
-        XCTAssertNil(cache.load(profileID: "profile-b"))
+            let cache = ClaudeCLIUsageCache(root: tempRoot)
+            let recent = Date().addingTimeInterval(-10)
+            let record = try XCTUnwrap(
+                ClaudeCLIUsageRecord.extract(Data(#"{"rate_limits":{"five_hour":{"used_percentage":25}}}"#.utf8), now: recent)
+            )
+            try cache.save(record, profileID: "profile-a")
+            XCTAssertTrue(CLIUsagePrivateFiles.isPrivateDirectory(tempRoot))
+            XCTAssertEqual(cache.load(profileID: "profile-a"), record)
+            XCTAssertNil(cache.load(profileID: "profile-b"))
 
-        cache.clear()
-        XCTAssertNil(cache.load(profileID: "profile-a"))
+            cache.clear()
+            XCTAssertNil(cache.load(profileID: "profile-a"))
+        #endif
     }
 }

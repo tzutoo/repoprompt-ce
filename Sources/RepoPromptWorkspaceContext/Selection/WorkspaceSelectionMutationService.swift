@@ -1,6 +1,7 @@
 import Foundation
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
 
 package struct StoredSelection: Codable, Equatable, Hashable {
@@ -1320,7 +1321,7 @@ package struct WorkspaceSelectionMutationService {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         let expanded = (trimmed as NSString).expandingTildeInPath
-        guard expanded.hasPrefix("/") else { return false }
+        guard PlatformPath.isAbsoluteNativePath(expanded) else { return false }
         let standardized = StandardizedPath.absolute(expanded)
         return !roots.contains { root in
             standardized == root.standardizedFullPath

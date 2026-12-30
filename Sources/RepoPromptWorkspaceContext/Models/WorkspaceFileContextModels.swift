@@ -1,6 +1,7 @@
 import Foundation
 import RepoPromptFileSystem
 import RepoPromptFoundation
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
 
 /// Root scopes shared by UI and headless workspace file lookup paths.
@@ -917,7 +918,7 @@ package struct WorkspacePathLocation: Equatable, Hashable {
 
     package var absolutePath: String {
         let standardizedRoot = (rootPath as NSString).standardizingPath
-        if correctedPath.hasPrefix("/") {
+        if PlatformPath.isAbsoluteNativePath(correctedPath) {
             return (correctedPath as NSString).standardizingPath
         }
         return ((standardizedRoot as NSString).appendingPathComponent(correctedPath) as NSString).standardizingPath

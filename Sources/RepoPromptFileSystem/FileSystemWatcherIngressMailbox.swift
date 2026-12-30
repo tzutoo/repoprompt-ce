@@ -1,6 +1,9 @@
-import CoreServices
+#if canImport(CoreServices)
+    import CoreServices
+#endif
 import Foundation
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 
 /// Owns deep-copied FSEvent callback payloads synchronously before actor entry.
 ///

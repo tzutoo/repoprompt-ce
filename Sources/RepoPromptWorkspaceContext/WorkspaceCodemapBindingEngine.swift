@@ -1,9 +1,9 @@
 import Foundation
-import OSLog
 import RepoPromptCodeMapCore
 import RepoPromptFileSystem
 import RepoPromptFoundation
 import RepoPromptPersistence
+import RepoPromptPlatform
 import RepoPromptShared
 import RepoPromptVCS
 import RepoPromptWorkspaceCore

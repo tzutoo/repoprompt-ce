@@ -1,7 +1,14 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import os
+#if canImport(os)
+    import os
+#endif
 import RepoPromptFoundation
+import RepoPromptPlatform
 
 package actor CLIEnvironmentCache {
     package static let shared = CLIEnvironmentCache()
@@ -124,13 +131,13 @@ package actor CLIEnvironmentCache {
         }
     }
 
-    private enum SubprocessWaitOutcome: Sendable {
+    private enum SubprocessWaitOutcome {
         case exited
         case timedOut
         case cancelled
     }
 
-    private struct SubprocessWaitState: Sendable {
+    private struct SubprocessWaitState {
         var isProcessExited = false
         var isCompleted = false
         var isTimedOut = false
@@ -159,8 +166,8 @@ package actor CLIEnvironmentCache {
                     source: .previousCapturedFallback
                 )
             }
-            return CLIEnvironmentSnapshot(
-                environment: await buildFinalEnvironment(captured: [:], baseEnv: baseEnv, enableLogging: enableLogging),
+            return await CLIEnvironmentSnapshot(
+                environment: buildFinalEnvironment(captured: [:], baseEnv: baseEnv, enableLogging: enableLogging),
                 source: .enrichedFallback
             )
         }
@@ -185,7 +192,7 @@ package actor CLIEnvironmentCache {
             return await fallbackEnv("Login shell capture failed or timed out")
         }
         if captureMode == .interactiveLoginShell,
-           pathLooksInsufficient(captured["PATH"])
+           pathLooksInsufficient(captured[pathVariableKey(in: captured)])
         {
             log("Captured PATH is minimal; retrying without interactive flag", enabled: enableLogging)
             if let retry = await captureEnvironment(
@@ -198,8 +205,8 @@ package actor CLIEnvironmentCache {
                 captured = mergeEnvironments(primary: retry, fallback: captured)
             }
         }
-        return CLIEnvironmentSnapshot(
-            environment: await buildFinalEnvironment(captured: captured, baseEnv: baseEnv, enableLogging: enableLogging),
+        return await CLIEnvironmentSnapshot(
+            environment: buildFinalEnvironment(captured: captured, baseEnv: baseEnv, enableLogging: enableLogging),
             source: .capturedLoginShell
         )
     }
@@ -294,7 +301,11 @@ package actor CLIEnvironmentCache {
                 }
                 if needsKill, process.isRunning {
                     log("Login shell did not exit after SIGTERM; sending SIGKILL", enabled: enableLogging)
-                    kill(pid, SIGKILL)
+                    _ = ProcessTermination.signalProcessGroupOrPID(
+                        pid: pid_t(pid),
+                        processGroupID: nil,
+                        signal: SIGKILL
+                    )
                 }
                 finishWait(outcome)
             }
@@ -421,14 +432,22 @@ package actor CLIEnvironmentCache {
         var finalEnv = mergeEnvironments(primary: captured, fallback: baseEnv)
         let home = finalEnv["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
         finalEnv["HOME"] = home
-        let fallbackPath: String
-        if let existing = finalEnv["PATH"], !existing.isEmpty {
-            fallbackPath = existing
+        // Windows environment blocks are case-insensitive and carry the
+        // PATH variable as "Path". Reading only "PATH" misses it, and
+        // writing "PATH" next to the surviving "Path" creates duplicate
+        // block entries where the POSIX fallback string can shadow the
+        // real PATH for child processes (breaking git helper spawns).
+        let pathKey = Self.pathVariableKey(in: finalEnv)
+        let fallbackPath: String = if let existing = finalEnv[pathKey], !existing.isEmpty {
+            existing
         } else {
-            fallbackPath = await defaultSystemPathAsync() ?? fallbackSystemPath
+            await defaultSystemPathAsync() ?? fallbackSystemPath
         }
         let enriched = enrichedPath(existing: fallbackPath, home: home, enableLogging: enableLogging)
-        finalEnv["PATH"] = enriched
+        finalEnv[pathKey] = enriched
+        for duplicateKey in ["PATH", "Path"] where duplicateKey != pathKey {
+            finalEnv[duplicateKey] = nil
+        }
         return finalEnv
     }
 
@@ -438,6 +457,18 @@ package actor CLIEnvironmentCache {
                 continuation.resume(returning: defaultSystemPath())
             }
         }
+    }
+
+    /// The spelling under which the PATH variable is present in `environment`
+    /// ("PATH" anywhere, "Path" on Windows), or the platform default.
+    private static func pathVariableKey(in environment: [String: String]) -> String {
+        if environment["PATH"] != nil { return "PATH" }
+        if environment["Path"] != nil { return "Path" }
+        #if os(Windows)
+            return "Path"
+        #else
+            return "PATH"
+        #endif
     }
 
     private static func mergeEnvironments(primary: [String: String], fallback: [String: String]) -> [String: String] {
@@ -450,7 +481,7 @@ package actor CLIEnvironmentCache {
 
     private static func pathLooksInsufficient(_ pathValue: String?) -> Bool {
         guard let pathValue, !pathValue.isEmpty else { return true }
-        let components = pathValue.split(separator: ":").map(String.init)
+        let components = PlatformEnvironment.splitPathVariable(pathValue)
         let nonSystem = components.filter { !standardSystemPaths.contains($0) }
         return nonSystem.isEmpty
     }
@@ -465,8 +496,8 @@ package actor CLIEnvironmentCache {
             }
         }
         let basePath = (existing?.isEmpty == false ? existing : (defaultSystemPath() ?? fallbackSystemPath)) ?? fallbackSystemPath
-        for part in basePath.split(separator: ":") {
-            appendComponent(String(part))
+        for part in PlatformEnvironment.splitPathVariable(basePath) {
+            appendComponent(part)
         }
         var appendedFallback = false
         for candidate in fallbackPathCandidates {
@@ -479,31 +510,37 @@ package actor CLIEnvironmentCache {
             }
         }
         log("Added fallback PATH entries", enabled: enableLogging && appendedFallback)
-        return components.joined(separator: ":")
+        return components.joined(separator: String(PlatformEnvironment.pathSeparator))
     }
 
     private static func defaultSystemPath() -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/libexec/path_helper")
-        process.arguments = ["-s"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = Pipe()
-        do {
-            try process.run()
-            process.waitUntilExit()
-        } catch {
-            return nil
-        }
-        guard process.terminationStatus == 0 else { return nil }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        guard let output = String(data: data, encoding: .utf8) else { return nil }
-        if let range = output.range(of: "PATH=\"") {
-            let substring = output[range.upperBound...]
-            if let endQuote = substring.firstIndex(of: "\"") {
-                return String(substring[..<endQuote])
+        #if os(macOS)
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/libexec/path_helper")
+            process.arguments = ["-s"]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = FileHandle.nullDevice
+            defer {
+                try? pipe.fileHandleForReading.close()
+                try? pipe.fileHandleForWriting.close()
             }
-        }
+            do {
+                try process.run()
+            } catch {
+                return nil
+            }
+            let data = try? pipe.fileHandleForReading.readToEnd()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0, let data else { return nil }
+            guard let output = String(data: data, encoding: .utf8) else { return nil }
+            if let range = output.range(of: "PATH=\"") {
+                let substring = output[range.upperBound...]
+                if let endQuote = substring.firstIndex(of: "\"") {
+                    return String(substring[..<endQuote])
+                }
+            }
+        #endif
         return nil
     }
 
@@ -597,8 +634,12 @@ package actor CLIEnvironmentCache {
     }
 
     private static func userLoginShell() -> String? {
-        guard let passwdPointer = getpwuid(getuid()), let shellPointer = passwdPointer.pointee.pw_shell else { return nil }
-        return String(cString: shellPointer)
+        #if os(Windows)
+            return nil
+        #else
+            guard let passwdPointer = getpwuid(getuid()), let shellPointer = passwdPointer.pointee.pw_shell else { return nil }
+            return String(cString: shellPointer)
+        #endif
     }
 }
 
@@ -606,7 +647,7 @@ package actor CLIEnvironmentCache {
 /// retains the write end after the login shell exits. Buffer access stays on one
 /// serial queue; a completed drain is the only path that exposes its contents.
 final class ShellOutputCapture: @unchecked Sendable {
-    private let channel: DispatchIO
+    private let channel: DispatchIO?
     private let queue = DispatchQueue(label: "RepoPromptProcess.loginShellOutput", qos: .userInitiated)
     private let completion = DispatchGroup()
     private var data = Data()
@@ -618,13 +659,34 @@ final class ShellOutputCapture: @unchecked Sendable {
         onReadSubmitted: (@Sendable () -> Void)? = nil,
         onClosed: (@Sendable () -> Void)? = nil
     ) {
-        channel = DispatchIO(type: .stream, fileDescriptor: fileHandle.fileDescriptor, queue: queue) { _ in
-            try? fileHandle.close()
-            onClosed?()
-        }
+        #if os(Windows)
+            // FileHandle.fileDescriptor is unavailable on Windows; drain
+            // synchronously on the serial queue instead of via DispatchIO.
+            channel = nil
+            completion.enter()
+            queue.async { [self] in
+                beforeRead?()
+                do {
+                    while let chunk = try fileHandle.read(upToCount: 64 * 1024), !chunk.isEmpty {
+                        data.append(contentsOf: chunk)
+                    }
+                } catch {
+                    readError = EIO
+                }
+                completion.leave()
+                try? fileHandle.close()
+                onClosed?()
+            }
+            onReadSubmitted?()
+        #else
+            channel = DispatchIO(type: .stream, fileDescriptor: fileHandle.fileDescriptor, queue: queue) { _ in
+                try? fileHandle.close()
+                onClosed?()
+            }
         completion.enter()
         queue.async { [self] in
             beforeRead?()
+            guard let channel else { return }
             channel.read(offset: 0, length: Int.max, queue: queue) { [self] done, chunk, error in
                 if let chunk {
                     data.append(contentsOf: chunk)
@@ -638,6 +700,7 @@ final class ShellOutputCapture: @unchecked Sendable {
             }
             onReadSubmitted?()
         }
+        #endif
     }
 
     func drainedData(deadline: DispatchTime) -> Data? {
@@ -645,7 +708,7 @@ final class ShellOutputCapture: @unchecked Sendable {
         return queue.sync { readError == 0 ? data : nil }
     }
 
-    private struct AsyncDrainState: Sendable {
+    private struct AsyncDrainState {
         var resumed = false
         var continuation: CheckedContinuation<Data?, Never>?
         var timeout: CLIEnvironmentCache.CancellableDispatchTimer?
@@ -694,6 +757,6 @@ final class ShellOutputCapture: @unchecked Sendable {
     }
 
     func stop() {
-        channel.close(flags: .stop)
+        channel?.close(flags: .stop)
     }
 }

@@ -2,6 +2,7 @@ import Foundation
 import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
+import RepoPromptSettingsCore
 
 // MARK: - Run service dependencies and outcomes
 

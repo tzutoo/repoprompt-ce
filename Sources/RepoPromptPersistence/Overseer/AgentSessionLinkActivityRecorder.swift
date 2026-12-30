@@ -1,7 +1,11 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import OSLog
 import RepoPromptC
+import RepoPromptPlatform
 
 /// A disposable projection of accepted oversight activity. Never consulted by the app.
 package actor AgentSessionLinkActivityRecorder {
@@ -69,7 +73,7 @@ package actor AgentSessionLinkActivityRecorder {
     // A late rebind from an older grant must never move a newer grant's row.
     private var latestWrittenGeneration: [Link.Pair: UInt64] = [:]
     private(set) var scheduled = false
-    private static let logger = Logger(subsystem: "com.repoprompt.ce", category: "LinkActivity")
+    private static let logger = PlatformLogger(subsystem: "com.repoprompt.ce", category: "LinkActivity")
 
     package init(databaseURL: URL, interval: Duration = .seconds(5)) {
         self.databaseURL = databaseURL
@@ -172,18 +176,36 @@ package actor AgentSessionLinkActivityRecorder {
         )
         // Serialize recovery with other app instances using this directory. The advisory lock
         // requires no sidecar file and does not participate in continuity's locking.
-        let directoryFD = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let directoryFD = openat(AT_FDCWD, directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard directoryFD >= 0 else { throw SessionCatalogError.filesystem(errno) }
-        defer { close(directoryFD) }
+        defer { _ = rpce_close_fd(directoryFD) }
         var info = stat()
         guard fstat(directoryFD, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else {
             throw SessionCatalogError.invalidRecord
         }
-        var filesystem = statfs()
-        guard fstatfs(directoryFD, &filesystem) == 0, filesystem.f_flags & UInt32(MNT_LOCAL) != 0 else {
-            throw SessionCatalogError.invalidRecord
+        #if canImport(Darwin)
+            var filesystem = statfs()
+            guard fstatfs(directoryFD, &filesystem) == 0, filesystem.f_flags & UInt32(MNT_LOCAL) != 0 else {
+                throw SessionCatalogError.invalidRecord
+            }
+        #endif
+        var lockFD: Int32 = -1
+        if flock(directoryFD, LOCK_EX | LOCK_NB) != 0 {
+            // Windows LockFileEx refuses directory handles (EINVAL);
+            // lock a dedicated lock file inside the directory instead.
+            // POSIX flock on the directory succeeds above, so this
+            // fallback never runs there.
+            lockFD = openat(directoryFD, ".link-activity.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+            guard lockFD >= 0, flock(lockFD, LOCK_EX | LOCK_NB) == 0 else {
+                throw SessionCatalogError.filesystem(errno)
+            }
         }
-        guard flock(directoryFD, LOCK_EX | LOCK_NB) == 0 else { throw SessionCatalogError.filesystem(errno) }
+        defer {
+            if lockFD >= 0 {
+                _ = flock(lockFD, LOCK_UN)
+                _ = rpce_close_fd(lockFD)
+            }
+        }
         let existingSuffixes = try ["", "-journal", "-wal", "-shm"].compactMap { suffix -> String? in
             let path = url.path + suffix
             var info = stat()
@@ -205,7 +227,7 @@ package actor AgentSessionLinkActivityRecorder {
             // so preserve the files under a shared backup name. Move the main file last.
             let backup = url.path + ".corrupt-" + UUID().uuidString
             for suffix in existingSuffixes.reversed() {
-                if renamex_np(url.path + suffix, backup + suffix, UInt32(RENAME_EXCL)) != 0, errno != ENOENT {
+                if rpce_rename_exclusive(AT_FDCWD, url.path + suffix, AT_FDCWD, backup + suffix) != 0, errno != ENOENT {
                     throw SessionCatalogError.filesystem(errno)
                 }
             }

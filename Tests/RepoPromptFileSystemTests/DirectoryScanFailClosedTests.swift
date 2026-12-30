@@ -1,10 +1,33 @@
-import Combine
-import CoreServices
-import Darwin
+#if canImport(Combine)
+    import Combine
+#else
+    import RepoPromptPlatform
+#endif
+#if canImport(CoreServices)
+    import CoreServices
+#endif
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import os
+#if canImport(os)
+    import os
+#endif
 @testable import RepoPromptFileSystem
+import RepoPromptPlatform
 import XCTest
+
+/// Toolchain <errno.h> ELOOP; the rpce shim emits it for symlink loops on
+/// Windows, matching the FileSystem compat constant.
+private let loopErrno: Int32 = {
+    #if os(Windows)
+        return 114
+    #else
+        return ELOOP
+    #endif
+}()
 
 /// Incremental scans and authoritative full-tree recovery may remove tracked paths only on
 /// definitive evidence. Ambiguous `readdir` and `stat` failures must fail closed without leaking
@@ -288,7 +311,7 @@ final class DirectoryScanFailClosedTests: XCTestCase {
         )
         // ELOOP: non-ENOENT/ENOTDIR stat error must fail closed even when process bypasses DAC permissions
         XCTAssertThrowsError(try FileSystemService.directoryPresence(atPath: loopA.path)) { error in
-            XCTAssertEqual(error as? DirectoryListingError, .statFailed(loopA.path, posixCode: ELOOP))
+            XCTAssertEqual(error as? DirectoryListingError, .statFailed(loopA.path, posixCode: loopErrno))
         }
 
         // Authoritative directory identity probe:
@@ -298,7 +321,7 @@ final class DirectoryScanFailClosedTests: XCTestCase {
         // Symlink loop on a symlink entry is treated as a cycle skip; on a non-symlink it fails closed.
         XCTAssertNil(try FileSystemService.directoryIDIfPresent(followingSymlinksAtPath: loopA.path, isSymbolicLink: true))
         XCTAssertThrowsError(try FileSystemService.directoryIDIfPresent(followingSymlinksAtPath: loopA.path, isSymbolicLink: false)) { error in
-            XCTAssertEqual(error as? DirectoryListingError, .statFailed(loopA.path, posixCode: ELOOP))
+            XCTAssertEqual(error as? DirectoryListingError, .statFailed(loopA.path, posixCode: loopErrno))
         }
     }
 
@@ -407,7 +430,7 @@ final class DirectoryScanFailClosedTests: XCTestCase {
             _ = try await service.scanFoldersInParallel(["gone", "loop-a"])
             XCTFail("ELOOP precheck must fail the whole batch without mutating earlier missing folders")
         } catch {
-            XCTAssertEqual(error as? DirectoryListingError, .statFailed(absolutePath("loop-a"), posixCode: ELOOP))
+            XCTAssertEqual(error as? DirectoryListingError, .statFailed(absolutePath("loop-a"), posixCode: loopErrno))
         }
         await assertStateUnchanged(service, baseline)
     }
@@ -836,7 +859,7 @@ final class DirectoryScanFailClosedTests: XCTestCase {
     private func lockPermissions(_ relativeFolder: String, mode: mode_t, probing probe: String) throws {
         let folder = absolutePath(relativeFolder)
         lockedPaths.append(folder)
-        XCTAssertEqual(chmod(folder, mode), 0)
+        XCTAssertEqual(PlatformPOSIX.chmod(folder, mode), 0)
         var status = stat()
         let result = stat(absolutePath(probe), &status)
         let code = errno
@@ -893,6 +916,12 @@ private actor AsyncSignalGate {
 
     func wait() async {
         guard !signaled else { return }
+        // Bounded wait: a missed signal must fail the test's assertions, not
+        // hang the suite (Windows CI burned hours on an unbounded gate wait).
+        Task {
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            self.signal()
+        }
         await withCheckedContinuation { continuation in
             waiters.append(continuation)
         }
@@ -919,8 +948,23 @@ private actor AsyncStepGate {
 
     func waitUntilPaused(count: Int) async {
         guard pauseCount < count else { return }
+        // Bounded wait: if the expected pause never happens (e.g. a platform
+        // fault-injection gap), resume so assertions fail visibly instead of
+        // hanging the whole suite.
+        Task {
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            self.resumeAllTargetWaiters()
+        }
         await withCheckedContinuation { continuation in
             targetWaiters.append((count, continuation))
+        }
+    }
+
+    private func resumeAllTargetWaiters() {
+        let pending = targetWaiters
+        targetWaiters.removeAll()
+        for item in pending {
+            item.continuation.resume()
         }
     }
 

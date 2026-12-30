@@ -1,6 +1,12 @@
-import Combine
+#if canImport(Combine)
+    import Combine
+#else
+    import RepoPromptPlatform
+#endif
 import Foundation
-import os
+#if canImport(os)
+    import os
+#endif
 @testable import RepoPromptSettingsCore
 import XCTest
 
@@ -24,19 +30,26 @@ final class DeferredAgentModelsProfileSaveTests: XCTestCase {
         }))
         let initialBytes = try Data(contentsOf: url)
 
-        XCTAssertTrue(apply("first edit", to: store))
+        let hoistedValue14 = apply("first edit", to: store)
+        XCTAssertTrue(hoistedValue14)
         await fulfillment(of: [firstWriteStarted], timeout: 5)
-        XCTAssertEqual(store.globalAgentModelsProfile().oracleReconciliationGuidance, "first edit")
-        XCTAssertTrue(apply("second edit", to: store))
-        XCTAssertEqual(store.globalAgentModelsProfile().oracleReconciliationGuidance, "second edit")
+        let hoistedValue13 = store.globalAgentModelsProfile().oracleReconciliationGuidance
+        XCTAssertEqual(hoistedValue13, "first edit")
+        let hoistedValue12 = apply("second edit", to: store)
+        XCTAssertTrue(hoistedValue12)
+        let hoistedValue11 = store.globalAgentModelsProfile().oracleReconciliationGuidance
+        XCTAssertEqual(hoistedValue11, "second edit")
         XCTAssertEqual(try Data(contentsOf: url), initialBytes)
-        XCTAssertNil(store.reloadFontScaleBodySizeFromDisk(normalize: { $0 }))
+        let hoistedValue10 = store.reloadFontScaleBodySizeFromDisk(normalize: { $0 })
+        XCTAssertNil(hoistedValue10)
         store.freezeDeferredProfileSavesForTermination()
-        XCTAssertFalse(apply("late edit", to: store))
+        let hoistedValue9 = apply("late edit", to: store)
+        XCTAssertFalse(hoistedValue9)
         releaseFirstWrite.signal()
 
         await store.settleDeferredProfileSavesForTermination()
-        XCTAssertNil(store.persistenceBlockReason)
+        let hoisted6 = store.persistenceBlockReason
+        XCTAssertNil(hoisted6)
         let onDisk = try GlobalSettingsFileStore(fileURL: url).load()
         XCTAssertEqual(onDisk.scalarPreferences?.modelSelection?.oracleReconciliationGuidance, "second edit")
         let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
@@ -62,15 +75,20 @@ final class DeferredAgentModelsProfileSaveTests: XCTestCase {
         }
         defer { observation.cancel() }
 
-        XCTAssertTrue(apply("keep this edit", to: store))
+        let hoistedValue8 = apply("keep this edit", to: store)
+        XCTAssertTrue(hoistedValue8)
         await fulfillment(of: [failed], timeout: 5)
-        XCTAssertEqual(store.persistenceBlockReason, .saveFailed)
+        let hoisted5 = store.persistenceBlockReason
+        XCTAssertEqual(hoisted5, .saveFailed)
         XCTAssertEqual(try Data(contentsOf: url), initialBytes)
-        XCTAssertEqual(store.globalAgentModelsProfile().oracleReconciliationGuidance, "keep this edit")
+        let hoistedValue7 = store.globalAgentModelsProfile().oracleReconciliationGuidance
+        XCTAssertEqual(hoistedValue7, "keep this edit")
 
         rejectWrites.withLock { $0 = false }
-        XCTAssertTrue(store.retryBlockedPersistenceSave())
-        XCTAssertNil(store.persistenceBlockReason)
+        let hoistedValue6 = store.retryBlockedPersistenceSave()
+        XCTAssertTrue(hoistedValue6)
+        let hoisted4 = store.persistenceBlockReason
+        XCTAssertNil(hoisted4)
         let onDisk = try GlobalSettingsFileStore(fileURL: url).load()
         XCTAssertEqual(onDisk.scalarPreferences?.modelSelection?.oracleReconciliationGuidance, "keep this edit")
     }
@@ -82,11 +100,14 @@ final class DeferredAgentModelsProfileSaveTests: XCTestCase {
         externalStore.setAppearanceModeRaw("Dark")
         let externalBytes = try Data(contentsOf: url)
 
-        XCTAssertTrue(apply("stale edit", to: store))
+        let hoistedValue5 = apply("stale edit", to: store)
+        XCTAssertTrue(hoistedValue5)
         store.freezeDeferredProfileSavesForTermination()
         await store.settleDeferredProfileSavesForTermination()
-        XCTAssertEqual(store.persistenceBlockReason, .changedOnDisk)
-        XCTAssertFalse(store.retryBlockedPersistenceSave())
+        let hoisted3 = store.persistenceBlockReason
+        XCTAssertEqual(hoisted3, .changedOnDisk)
+        let hoistedValue4 = store.retryBlockedPersistenceSave()
+        XCTAssertFalse(hoistedValue4)
         XCTAssertEqual(try Data(contentsOf: url), externalBytes)
     }
 
@@ -96,42 +117,48 @@ final class DeferredAgentModelsProfileSaveTests: XCTestCase {
         let initialBytes = try Data(contentsOf: url)
         store.setModelTemperature(.infinity, commit: false)
 
-        XCTAssertTrue(apply("unencodable snapshot", to: store))
+        let hoistedValue3 = apply("unencodable snapshot", to: store)
+        XCTAssertTrue(hoistedValue3)
         store.freezeDeferredProfileSavesForTermination()
         await store.settleDeferredProfileSavesForTermination()
-        XCTAssertEqual(store.persistenceBlockReason, .saveFailed)
+        let hoisted2 = store.persistenceBlockReason
+        XCTAssertEqual(hoisted2, .saveFailed)
         XCTAssertEqual(try Data(contentsOf: url), initialBytes)
     }
 
     func testRecoveryAfterQueuedSaveClearsFailurePreservesUnknownFields() throws {
-        let url = try makeSettingsURL()
-        let rejectWrites = OSAllocatedUnfairLock(initialState: false)
-        let store = GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url, atomicWriter: { data, url in
-            if rejectWrites.withLock({ $0 }) { throw CocoaError(.fileWriteNoPermission) }
-            try data.write(to: url, options: .atomic)
-        }))
-        rejectWrites.withLock { $0 = true }
-        store.setAppearanceModeRaw("Dark")
-        XCTAssertEqual(store.persistenceBlockReason, .saveFailed)
-        rejectWrites.withLock { $0 = false }
+        try MainActor.assumeIsolated {
+            let url = try makeSettingsURL()
+            let rejectWrites = OSAllocatedUnfairLock(initialState: false)
+            let store = GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url, atomicWriter: { data, url in
+                if rejectWrites.withLock({ $0 }) { throw CocoaError(.fileWriteNoPermission) }
+                try data.write(to: url, options: .atomic)
+            }))
+            rejectWrites.withLock { $0 = true }
+            store.setAppearanceModeRaw("Dark")
+            XCTAssertEqual(store.persistenceBlockReason, .saveFailed)
+            rejectWrites.withLock { $0 = false }
 
-        XCTAssertTrue(apply("queued save", to: store))
-        XCTAssertTrue(store.recoverBlockedPersistenceAfterBackup())
-        XCTAssertNil(store.persistenceBlockReason)
-        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        XCTAssertEqual(raw["fixtureFutureField"] as? String, "keep me")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: url.deletingLastPathComponent().appendingPathComponent("Backups").path))
+            XCTAssertTrue(apply("queued save", to: store))
+            XCTAssertTrue(store.recoverBlockedPersistenceAfterBackup())
+            XCTAssertNil(store.persistenceBlockReason)
+            let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+            XCTAssertEqual(raw["fixtureFutureField"] as? String, "keep me")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.deletingLastPathComponent().appendingPathComponent("Backups").path))
+        }
     }
 
     func testSynchronousSaveCommitsAfterQueuedProfileSnapshot() throws {
-        let url = try makeSettingsURL()
-        let store = GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url))
-        XCTAssertTrue(apply("profile edit", to: store))
-        store.setAppearanceModeRaw("Dark")
+        try MainActor.assumeIsolated {
+            let url = try makeSettingsURL()
+            let store = GlobalSettingsStore(fileStore: GlobalSettingsFileStore(fileURL: url))
+            XCTAssertTrue(apply("profile edit", to: store))
+            store.setAppearanceModeRaw("Dark")
 
-        let onDisk = try GlobalSettingsFileStore(fileURL: url).load()
-        XCTAssertEqual(onDisk.scalarPreferences?.modelSelection?.oracleReconciliationGuidance, "profile edit")
-        XCTAssertEqual(onDisk.scalarPreferences?.ui?.appearanceMode, "Dark")
+            let onDisk = try GlobalSettingsFileStore(fileURL: url).load()
+            XCTAssertEqual(onDisk.scalarPreferences?.modelSelection?.oracleReconciliationGuidance, "profile edit")
+            XCTAssertEqual(onDisk.scalarPreferences?.ui?.appearanceMode, "Dark")
+        }
     }
 
     func testRapidDeferredEditsCoalesceIntermediateDiskWritesToLatestSnapshot() async throws {
@@ -157,18 +184,21 @@ final class DeferredAgentModelsProfileSaveTests: XCTestCase {
             try data.write(to: url, options: .atomic)
         }))
 
-        XCTAssertTrue(apply("edit 1", to: store))
+        let hoistedValue2 = apply("edit 1", to: store)
+        XCTAssertTrue(hoistedValue2)
         await fulfillment(of: [firstWriteStarted], timeout: 5)
 
         for index in 2 ... 11 {
-            XCTAssertTrue(apply("edit \(index)", to: store))
+            let hoistedValue1 = apply("edit \(index)", to: store)
+            XCTAssertTrue(hoistedValue1)
         }
         releaseFirstWrite.signal()
 
         store.freezeDeferredProfileSavesForTermination()
         await store.settleDeferredProfileSavesForTermination()
 
-        XCTAssertNil(store.persistenceBlockReason)
+        let hoisted1 = store.persistenceBlockReason
+        XCTAssertNil(hoisted1)
         XCTAssertEqual(
             writeCount.withLock { $0 },
             2,
@@ -211,12 +241,14 @@ final class DeferredAgentModelsProfileSaveTests: XCTestCase {
         XCTAssertEqual(initial.streamOverrides, ["old": false])
     }
 
+    @MainActor
     private func apply(_ guidance: String, to store: GlobalSettingsStore) -> Bool {
         var profile = store.globalAgentModelsProfile()
         profile.oracleReconciliationGuidance = guidance
         return store.setGlobalAgentModelsProfileWithDeferredSave(profile, contextBuilderWriteIntent: .userInitiated)
     }
 
+    @MainActor
     private func makeSettingsURL() throws -> URL {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("DeferredAgentModelsProfileSaveTests-\(UUID().uuidString)", isDirectory: true)

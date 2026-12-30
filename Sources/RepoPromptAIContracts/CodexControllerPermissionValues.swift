@@ -1,11 +1,11 @@
 import Foundation
 
-package enum CodexAppServerRequestValueStyle: CaseIterable {
+package enum CodexAppServerRequestValueStyle: CaseIterable, Hashable {
     case configStyle
     case camelCase
 }
 
-package enum CodexApprovalPolicy: CaseIterable {
+package enum CodexApprovalPolicy: CaseIterable, Hashable {
     case onRequest
     case unlessTrusted
     case never
@@ -71,7 +71,7 @@ package enum CodexApprovalPolicy: CaseIterable {
     }
 }
 
-package enum CodexSandboxMode: CaseIterable {
+package enum CodexSandboxMode: CaseIterable, Hashable {
     case readOnly
     case workspaceWrite
     case dangerFullAccess
@@ -135,7 +135,7 @@ package enum CodexSandboxMode: CaseIterable {
     }
 }
 
-package enum CodexApprovalReviewer: CaseIterable {
+package enum CodexApprovalReviewer: CaseIterable, Hashable {
     case user
     case autoReview
 

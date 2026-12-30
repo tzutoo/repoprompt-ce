@@ -1,0 +1,19 @@
+# False positives in the vendored SQLite 3.50.4 amalgamation (public domain,
+# checksums in ThirdPartyLicenses/sqlite/README.md). The generic-api-key rule
+# matches `sqlite3_key*` session-extension API names, not credentials.
+# Both fingerprint forms are listed: git-history findings carry the
+# introducing commit, directory-scan findings do not.
+2c885b2d13c15a9a681e6e81485ed000142617ec:Vendor/SQLite3/include/sqlite3ext.h:generic-api-key:418
+Vendor/SQLite3/include/sqlite3ext.h:generic-api-key:418
+2c885b2d13c15a9a681e6e81485ed000142617ec:Vendor/SQLite3/include/sqlite3ext.h:generic-api-key:574
+Vendor/SQLite3/include/sqlite3ext.h:generic-api-key:574
+2c885b2d13c15a9a681e6e81485ed000142617ec:Vendor/SQLite3/include/sqlite3ext.h:generic-api-key:666
+Vendor/SQLite3/include/sqlite3ext.h:generic-api-key:666
+2c885b2d13c15a9a681e6e81485ed000142617ec:Vendor/SQLite3/sqlite3.c:generic-api-key:138789
+Vendor/SQLite3/sqlite3.c:generic-api-key:138789
+2c885b2d13c15a9a681e6e81485ed000142617ec:Vendor/SQLite3/sqlite3.c:generic-api-key:138945
+Vendor/SQLite3/sqlite3.c:generic-api-key:138945
+2c885b2d13c15a9a681e6e81485ed000142617ec:Vendor/SQLite3/sqlite3.c:generic-api-key:139037
+Vendor/SQLite3/sqlite3.c:generic-api-key:139037
+2c885b2d13c15a9a681e6e81485ed000142617ec:Vendor/SQLite3/sqlite3.c:generic-api-key:252945
+Vendor/SQLite3/sqlite3.c:generic-api-key:252945

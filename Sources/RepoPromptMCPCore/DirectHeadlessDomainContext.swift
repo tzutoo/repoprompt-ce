@@ -1,6 +1,7 @@
 import Foundation
 import MCP
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 
 actor DirectHeadlessDomainContext {
     struct SessionRootOverlayPreparation {
@@ -307,7 +308,7 @@ actor DirectHeadlessDomainContext {
             throw MCPError.invalidParams("path must not be empty")
         }
         let candidate: URL
-        if rawPath.hasPrefix("/") {
+        if PlatformPath.isAbsoluteNativePath(rawPath) {
             candidate = URL(fileURLWithPath: rawPath)
         } else if roots.count == 1, let root = roots.first {
             candidate = root.appendingPathComponent(rawPath)
@@ -374,7 +375,7 @@ actor DirectHeadlessDomainContext {
         mappings: [DirectHeadlessRootMapping]
     ) throws -> [String] {
         try paths.map { rawPath in
-            guard rawPath.hasPrefix("/") else { return rawPath }
+            guard PlatformPath.isAbsoluteNativePath(rawPath) else { return rawPath }
             let path = URL(fileURLWithPath: rawPath).standardizedFileURL.path
             if let translated = translateAbsolutePathPreservingSuffix(
                 path,
@@ -400,7 +401,7 @@ actor DirectHeadlessDomainContext {
         to destination: KeyPath<DirectHeadlessRootMapping, URL>
     ) -> [String] {
         paths.map { rawPath in
-            guard rawPath.hasPrefix("/") else { return rawPath }
+            guard PlatformPath.isAbsoluteNativePath(rawPath) else { return rawPath }
             let path = URL(fileURLWithPath: rawPath).standardizedFileURL.path
             return translateAbsolutePathPreservingSuffix(
                 path,

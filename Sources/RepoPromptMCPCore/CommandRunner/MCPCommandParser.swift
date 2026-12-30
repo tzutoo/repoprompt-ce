@@ -8,6 +8,7 @@
 
 import Foundation
 import MCP
+import RepoPromptPlatform
 
 // MARK: - Command Types
 
@@ -2243,7 +2244,7 @@ enum MCPCommandParser {
             return UncheckedSendableValue(str)
         case let num as NSNumber:
             // Check if it's a boolean (NSNumber wraps both)
-            if CFGetTypeID(num) == CFBooleanGetTypeID() {
+            if PlatformJSON.isBoolean(num) {
                 return UncheckedSendableValue(num.boolValue)
             }
             // Check if it's an integer

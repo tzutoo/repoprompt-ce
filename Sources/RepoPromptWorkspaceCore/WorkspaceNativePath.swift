@@ -38,15 +38,32 @@ package enum WorkspaceNativePathInput: Hashable {
 
     package static func userText(_ text: String, homeDirectory: WorkspaceAbsolutePath) throws -> Self {
         if text == "~" { return .absolute(homeDirectory.requiringDirectory()) }
-        if text.hasPrefix("/") { return try .absolute(WorkspaceAbsolutePath.nativeText(text)) }
-        if text.hasPrefix("~/") {
-            // Separators repeated after `~/` are redundant native separators, not an absolute suffix.
-            // Trim separator bytes, never grapheme clusters: "/\u{0301}" still begins with one.
-            let suffix = String(decoding: text.utf8.dropFirst(2).drop { $0 == 0x2F }, as: UTF8.self)
-            if suffix.isEmpty { return .absolute(homeDirectory.requiringDirectory()) }
-            return try .absolute(homeDirectory.appending(WorkspaceRelativePath.nativeText(suffix)))
-        }
-        return try .relative(WorkspaceRelativePath.nativeText(text))
+        #if os(Windows)
+            if text.hasPrefix("~/") || text.hasPrefix("~\\") {
+                let suffix = String(decoding: text.utf8.dropFirst(2).drop { $0 == 0x2F || $0 == 0x5C }, as: UTF8.self)
+                if suffix.isEmpty { return .absolute(homeDirectory.requiringDirectory()) }
+                return try .absolute(homeDirectory.appending(WorkspaceRelativePath.nativeText(suffix)))
+            }
+            let parsed = FilePath(text)
+            if parsed.isAbsolute {
+                return try .absolute(WorkspaceAbsolutePath.nativeText(text))
+            }
+            if parsed.root != nil {
+                // Drive-relative paths such as "C:foo" are not absolute.
+                throw WorkspaceNativePathError.absolutePathRequired
+            }
+            return try .relative(WorkspaceRelativePath.nativeText(text))
+        #else
+            if text.hasPrefix("/") { return try .absolute(WorkspaceAbsolutePath.nativeText(text)) }
+            if text.hasPrefix("~/") {
+                // Separators repeated after `~/` are redundant native separators, not an absolute suffix.
+                // Trim separator bytes, never grapheme clusters: "/\u{0301}" still begins with one.
+                let suffix = String(decoding: text.utf8.dropFirst(2).drop { $0 == 0x2F }, as: UTF8.self)
+                if suffix.isEmpty { return .absolute(homeDirectory.requiringDirectory()) }
+                return try .absolute(homeDirectory.appending(WorkspaceRelativePath.nativeText(suffix)))
+            }
+            return try .relative(WorkspaceRelativePath.nativeText(text))
+        #endif
     }
 
     package func utf8ForPlatform() throws -> String {
@@ -305,8 +322,38 @@ package struct WorkspaceFilename: Hashable, Codable {
         guard !bytes.contains(0x2F), bytes != [0x2E], bytes != [0x2E, 0x2E] else {
             throw WorkspaceNativePathError.invalidFilename
         }
+        #if os(Windows)
+            if isInvalidWindowsFilename(bytes) {
+                throw WorkspaceNativePathError.invalidFilename
+            }
+        #endif
         return try Self(storage: WorkspaceNativePathStorage(bytes: bytes))
     }
+
+    #if os(Windows)
+        private static let windowsReservedDeviceNames: Set<String> = [
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+        ]
+
+        private static func isInvalidWindowsFilename(_ bytes: [UInt8]) -> Bool {
+            // Reject backslash, control chars < 0x20, and Win32 forbidden chars: < > : " | ? *
+            for byte in bytes {
+                if byte < 0x20 || byte == 0x5C || byte == 0x3C || byte == 0x3E || byte == 0x3A
+                    || byte == 0x22 || byte == 0x7C || byte == 0x3F || byte == 0x2A
+                {
+                    return true
+                }
+            }
+            if bytes.last == 0x20 || bytes.last == 0x2E {
+                return true
+            }
+            guard let decoded = String(bytes: bytes, encoding: .utf8) else { return false }
+            let stem = decoded.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? decoded
+            return windowsReservedDeviceNames.contains(stem.uppercased())
+        }
+    #endif
 
     package var display: WorkspacePathDisplay {
         storage.display
@@ -337,10 +384,21 @@ private struct WorkspaceNativePathStorage: Hashable {
     init(bytes: [UInt8]) throws {
         guard !bytes.isEmpty else { throw WorkspaceNativePathError.emptyPath }
         guard !bytes.contains(0) else { throw WorkspaceNativePathError.embeddedNUL }
-        path = FilePath(platformString: bytes.map { CChar(bitPattern: $0) } + [0])
-        guard !path.isEmpty else { throw WorkspaceNativePathError.emptyPath }
-        requiresDirectory = bytes.last == 0x2F || path.lastComponent?.kind == .currentDirectory
-            || path.lastComponent?.kind == .parentDirectory
+        #if os(Windows)
+            guard let decoded = String(bytes: bytes, encoding: .utf8) else {
+                throw WorkspaceNativePathError.unsupportedTextEncoding
+            }
+            path = FilePath(decoded)
+            guard !path.isEmpty else { throw WorkspaceNativePathError.emptyPath }
+            requiresDirectory = bytes.last == 0x2F || bytes.last == 0x5C
+                || path.lastComponent?.kind == .currentDirectory
+                || path.lastComponent?.kind == .parentDirectory
+        #else
+            path = FilePath(platformString: bytes.map { CChar(bitPattern: $0) } + [0])
+            guard !path.isEmpty else { throw WorkspaceNativePathError.emptyPath }
+            requiresDirectory = bytes.last == 0x2F || path.lastComponent?.kind == .currentDirectory
+                || path.lastComponent?.kind == .parentDirectory
+        #endif
     }
 
     init(path: FilePath, requiresDirectory: Bool) {
@@ -350,13 +408,21 @@ private struct WorkspaceNativePathStorage: Hashable {
 
     func validatedUTF8() throws -> String {
         guard var text = String(validating: path) else { throw WorkspaceNativePathError.unsupportedTextEncoding }
-        if requiresDirectory, !text.hasSuffix("/") { text.append("/") }
+        #if os(Windows)
+            if requiresDirectory, !text.hasSuffix("/"), !text.hasSuffix("\\") { text.append("\\") }
+        #else
+            if requiresDirectory, !text.hasSuffix("/") { text.append("/") }
+        #endif
         return text
     }
 
     var display: WorkspacePathDisplay {
         var text = String(decoding: path)
-        if requiresDirectory, !text.hasSuffix("/") { text.append("/") }
+        #if os(Windows)
+            if requiresDirectory, !text.hasSuffix("/"), !text.hasSuffix("\\") { text.append("\\") }
+        #else
+            if requiresDirectory, !text.hasSuffix("/") { text.append("/") }
+        #endif
         return WorkspacePathDisplay(text: StandardizedPath.diagnosticEscaped(text))
     }
 }

@@ -1,4 +1,6 @@
-import Combine
+#if canImport(Combine)
+    import Combine
+#endif
 import Foundation
 import RepoPromptACPProviders
 import RepoPromptAgentProviderContracts
@@ -6,6 +8,7 @@ import RepoPromptAIContracts
 import RepoPromptCodexProvider
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
+import RepoPromptPlatform
 import RepoPromptSettingsCore
 
 package extension AgentQuietMarkerProducerLifetime {

@@ -1,8 +1,13 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptC
 import RepoPromptCodeMapCore
 import RepoPromptFileSystem
+import RepoPromptPlatform
 
 package enum CodeMapArtifactFileStoreError: Error, Equatable {
     case invalidRoot
@@ -114,10 +119,10 @@ package struct CodeMapArtifactFileStore {
         removalHooks: CodeMapSecureFileRemovalHooks? = nil
     ) throws {
         guard rootURL.isFileURL,
-              rootURL.path.hasPrefix("/"),
-              rootURL.path != "/",
+              let (_, rootComponents) = rpceTraversalAnchor(forPOSIXPath: rootURL.path),
+              !rootComponents.isEmpty,
               !rootURL.path.contains("//"),
-              rootURL.path.split(separator: "/").allSatisfy({ Self.isSafeComponent(String($0)) })
+              rootComponents.allSatisfy({ Self.isSafeComponent($0) })
         else {
             throw CodeMapArtifactFileStoreError.invalidRoot
         }
@@ -150,7 +155,7 @@ package struct CodeMapArtifactFileStore {
             return nil
         }
         guard descriptor >= 0 else { throw Self.ioError("maintenance-cost-open") }
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
         let identity = try Self.validatedFileIdentity(
             descriptor,
             parent: shard,
@@ -234,7 +239,7 @@ package struct CodeMapArtifactFileStore {
             return .miss
         }
         guard descriptor >= 0 else { throw Self.ioError("orphan-open") }
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
         let identity = try Self.validatedFileIdentity(
             descriptor,
             parent: shard,
@@ -314,7 +319,7 @@ package struct CodeMapArtifactFileStore {
             return nil
         }
         guard descriptor >= 0 else { throw Self.ioError("orphan-quarantine-open") }
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
         let identity = try Self.validatedFileIdentity(
             descriptor,
             parent: shard,
@@ -516,7 +521,7 @@ package struct CodeMapArtifactFileStore {
             }
             return result
         } catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }
@@ -536,7 +541,7 @@ package struct CodeMapArtifactFileStore {
             descriptor = openat(parent.rawValue, name, O_RDWR | O_NOFOLLOW | O_CLOEXEC)
         }
         guard descriptor >= 0 else { throw Self.ioError("maintenance-open") }
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
         if created, fchmod(descriptor, Self.fileMode) != 0 {
             throw Self.ioError("maintenance-mode")
         }
@@ -561,7 +566,7 @@ package struct CodeMapArtifactFileStore {
             O_RDWR | O_NOFOLLOW | O_CLOEXEC
         )
         guard descriptor >= 0 else { throw Self.ioError("maintenance-open") }
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
         let lockIdentity = try Self.validatedFileIdentity(
             descriptor,
             parent: layout.version,
@@ -598,7 +603,7 @@ package struct CodeMapArtifactFileStore {
             return .missing
         }
         guard descriptor >= 0 else { throw Self.ioError("artifact-open") }
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
 
         let identity = try Self.validatedFileIdentity(
             descriptor,
@@ -677,7 +682,7 @@ package struct CodeMapArtifactFileStore {
                     identity: temporaryIdentity
                 )
             }
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
         }
         guard fchmod(descriptor, Self.fileMode) == 0 else { throw Self.ioError("temp-mode") }
         temporaryIdentity = try Self.validatedFileIdentity(
@@ -701,12 +706,11 @@ package struct CodeMapArtifactFileStore {
             throw CodeMapArtifactFileStoreError.insecureLeaf
         }
         try Self.validateDirectoryPath(parent, parent: artifactsParent, name: shardName)
-        let renameResult = renameatx_np(
+        let renameResult = rpce_rename_exclusive(
             parent.rawValue,
             temporaryName,
             parent.rawValue,
-            destination,
-            UInt32(RENAME_EXCL)
+            destination
         )
         guard renameResult == 0 else {
             if errno == EEXIST {
@@ -748,7 +752,7 @@ package struct CodeMapArtifactFileStore {
             return
         }
         guard sourceDescriptor >= 0 else { throw Self.ioError("quarantine-source-open") }
-        defer { Darwin.close(sourceDescriptor) }
+        defer { PlatformPOSIX.close(sourceDescriptor) }
         guard try Self.validatedFileIdentity(
             sourceDescriptor,
             parent: parent,
@@ -762,12 +766,11 @@ package struct CodeMapArtifactFileStore {
         let shard = try requireOwnedDirectory(parent: artifacts, name: key.shard)
         for _ in 0 ..< Self.maximumPublishAttempts {
             let destination = "\(key.storageDigestHex).\(UUID().uuidString.lowercased())"
-            if renameatx_np(
+            if rpce_rename_exclusive(
                 parent.rawValue,
                 key.storageDigestHex,
                 shard.rawValue,
-                destination,
-                UInt32(RENAME_EXCL)
+                destination
             ) == 0 {
                 let quarantinedIdentity = try Self.validatedFileIdentity(
                     sourceDescriptor,
@@ -812,7 +815,7 @@ package struct CodeMapArtifactFileStore {
             return nil
         }
         guard sourceDescriptor >= 0 else { throw Self.ioError("orphan-quarantine-source-open") }
-        defer { Darwin.close(sourceDescriptor) }
+        defer { PlatformPOSIX.close(sourceDescriptor) }
         guard try Self.validatedFileIdentity(
             sourceDescriptor,
             parent: parent,
@@ -825,12 +828,11 @@ package struct CodeMapArtifactFileStore {
         let destinationShard = try requireOwnedDirectory(parent: artifacts, name: shardName)
         for _ in 0 ..< Self.maximumPublishAttempts {
             let destination = "\(artifactName).\(UUID().uuidString.lowercased())"
-            if renameatx_np(
+            if rpce_rename_exclusive(
                 parent.rawValue,
                 artifactName,
                 destinationShard.rawValue,
-                destination,
-                UInt32(RENAME_EXCL)
+                destination
             ) == 0 {
                 let quarantined = try Self.validatedFileIdentity(
                     sourceDescriptor,
@@ -945,7 +947,7 @@ package struct CodeMapArtifactFileStore {
         let duplicate = dup(directory.rawValue)
         guard duplicate >= 0 else { throw Self.ioError("directory-duplicate") }
         guard let stream = fdopendir(duplicate) else {
-            Darwin.close(duplicate)
+            PlatformPOSIX.close(duplicate)
             throw Self.ioError("directory-stream")
         }
         defer { closedir(stream) }
@@ -965,9 +967,10 @@ package struct CodeMapArtifactFileStore {
     }
 
     private static func openVerifiedRoot(at url: URL) throws -> DirectoryDescriptor {
-        let components = url.path.split(separator: "/").map(String.init)
-        guard !components.isEmpty else { throw CodeMapArtifactFileStoreError.invalidRoot }
-        let rootDescriptor = Darwin.open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard let (anchorPath, components) = rpceTraversalAnchor(forPOSIXPath: url.path),
+              !components.isEmpty
+        else { throw CodeMapArtifactFileStoreError.invalidRoot }
+        let rootDescriptor = PlatformPOSIX.open(anchorPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard rootDescriptor >= 0 else { throw ioError("root-open") }
         var current = try descriptorForAlreadyOpenDirectory(rootDescriptor)
         for (index, component) in components.enumerated() {
@@ -984,7 +987,7 @@ package struct CodeMapArtifactFileStore {
                     requireSameDevice: false
                 )
             } catch {
-                Darwin.close(descriptor)
+                PlatformPOSIX.close(descriptor)
                 throw error
             }
         }
@@ -1126,7 +1129,7 @@ package struct CodeMapArtifactFileStore {
         var completed = 0
         try data.withUnsafeMutableBytes { rawBuffer in
             while completed < byteCount {
-                let result = Darwin.read(descriptor, rawBuffer.baseAddress!.advanced(by: completed), byteCount - completed)
+                let result = PlatformPOSIX.read(descriptor, rawBuffer.baseAddress!.advanced(by: completed), byteCount - completed)
                 if result > 0 {
                     completed += result
                 } else if result == 0 {
@@ -1163,7 +1166,7 @@ package struct CodeMapArtifactFileStore {
     }
 
     private static func streamSHA256(_ descriptor: Int32, byteCount: Int, offset: off_t) throws -> Data {
-        var hasher = SHA256()
+        var hasher = PlatformSHA256Hasher()
         var completed = 0
         let chunkByteCount = 64 * 1024
         while completed < byteCount {
@@ -1172,7 +1175,7 @@ package struct CodeMapArtifactFileStore {
             hasher.update(data: chunk)
             completed += count
         }
-        return Data(hasher.finalize())
+        return hasher.finalizeData()
     }
 
     private static func readUInt32(_ data: Data, at offset: Int) -> UInt32 {
@@ -1185,7 +1188,7 @@ package struct CodeMapArtifactFileStore {
         try data.withUnsafeBytes { rawBuffer in
             var completed = 0
             while completed < rawBuffer.count {
-                let result = Darwin.write(
+                let result = PlatformPOSIX.write(
                     descriptor,
                     rawBuffer.baseAddress!.advanced(by: completed),
                     rawBuffer.count - completed
@@ -1266,7 +1269,7 @@ private final class DirectoryDescriptor {
     }
 
     deinit {
-        Darwin.close(rawValue)
+        PlatformPOSIX.close(rawValue)
     }
 }
 
@@ -1315,10 +1318,17 @@ private struct FileIdentity: Equatable {
         permissions = status.st_mode & mode_t(0o777)
         linkCount = status.st_nlink
         size = status.st_size
-        modificationSeconds = Int64(status.st_mtimespec.tv_sec)
-        modificationNanoseconds = Int64(status.st_mtimespec.tv_nsec)
-        statusChangeSeconds = Int64(status.st_ctimespec.tv_sec)
-        statusChangeNanoseconds = Int64(status.st_ctimespec.tv_nsec)
+        #if canImport(Darwin)
+            modificationSeconds = Int64(status.st_mtimespec.tv_sec)
+            modificationNanoseconds = Int64(status.st_mtimespec.tv_nsec)
+            statusChangeSeconds = Int64(status.st_ctimespec.tv_sec)
+            statusChangeNanoseconds = Int64(status.st_ctimespec.tv_nsec)
+        #else
+            modificationSeconds = Int64(status.st_mtim.tv_sec)
+            modificationNanoseconds = Int64(status.st_mtim.tv_nsec)
+            statusChangeSeconds = Int64(status.st_ctim.tv_sec)
+            statusChangeNanoseconds = Int64(status.st_ctim.tv_nsec)
+        #endif
     }
 
     func isSecureRegularFile(in expectedDevice: dev_t) throws -> Bool {

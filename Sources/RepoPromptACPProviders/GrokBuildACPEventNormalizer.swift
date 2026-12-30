@@ -1,5 +1,6 @@
 import Foundation
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 
 /// Grok Build session-update normalizer. Native search_replace/write calls are
 /// classified as edit before shared transcript merging. Terminal tool updates reuse
@@ -90,7 +91,7 @@ package enum GrokBuildACPEventNormalizer {
     }
 
     private static func positiveLineNumber(_ value: Any?) -> Int? {
-        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+        guard let number = value as? NSNumber, !PlatformJSON.isBoolean(number),
               let integer = number as? Int, integer > 0
         else { return nil }
         return integer

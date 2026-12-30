@@ -40,8 +40,37 @@ public protocol FileSystemProviding {
 
 extension FileManager: FileSystemProviding {
     public func moveItemToTrash(at url: URL) throws -> URL? {
-        var resultingItemURL: NSURL?
-        try trashItem(at: url, resultingItemURL: &resultingItemURL)
-        return resultingItemURL as URL?
+        #if canImport(Darwin)
+            var resultingItemURL: NSURL?
+            try trashItem(at: url, resultingItemURL: &resultingItemURL)
+            return resultingItemURL as URL?
+        #else
+            // No platform trash API off-Darwin: move into a Trash/files
+            // directory under the user's data home (freedesktop layout on
+            // Linux), which keeps the delete reversible.
+            let trashFiles: URL
+            #if os(Linux)
+                let dataHome = ProcessInfo.processInfo.environment["XDG_DATA_HOME"]
+                    .flatMap { $0.isEmpty ? nil : $0 }
+                    .map { URL(fileURLWithPath: $0) }
+                    ?? homeDirectoryForCurrentUser.appendingPathComponent(".local/share", isDirectory: true)
+                trashFiles = dataHome.appendingPathComponent("Trash/files", isDirectory: true)
+            #else
+                let localAppData = ProcessInfo.processInfo.environment["LOCALAPPDATA"]
+                    .flatMap { $0.isEmpty ? nil : $0 }
+                    .map { URL(fileURLWithPath: $0) }
+                    ?? homeDirectoryForCurrentUser.appendingPathComponent("AppData/Local", isDirectory: true)
+                trashFiles = localAppData.appendingPathComponent("Trash/files", isDirectory: true)
+            #endif
+            try createDirectory(at: trashFiles, withIntermediateDirectories: true, attributes: nil)
+            var destination = trashFiles.appendingPathComponent(url.lastPathComponent)
+            if fileExists(atPath: destination.path) {
+                destination = trashFiles.appendingPathComponent(
+                    url.lastPathComponent + "." + UUID().uuidString
+                )
+            }
+            try moveItem(at: url, to: destination)
+            return destination
+        #endif
     }
 }

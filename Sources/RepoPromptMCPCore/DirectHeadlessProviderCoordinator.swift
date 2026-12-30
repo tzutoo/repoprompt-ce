@@ -1,6 +1,7 @@
 import Foundation
 import MCP
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 import RepoPromptShared
 
 actor DirectHeadlessProviderCoordinator {
@@ -752,8 +753,8 @@ actor DirectHeadlessProviderCoordinator {
     }
 
     private nonisolated static func findExecutable(named command: String, path: String?) -> String? {
-        if command.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: command) { return command }
-        let paths = path?.split(separator: ":").map(String.init) ?? []
+        if PlatformPath.isAbsoluteNativePath(command), FileManager.default.isExecutableFile(atPath: command) { return command }
+        let paths = PlatformEnvironment.splitPathVariable(path ?? "")
         return paths.map { URL(fileURLWithPath: $0).appendingPathComponent(command).path }
             .first(where: FileManager.default.isExecutableFile)
     }

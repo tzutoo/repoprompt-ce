@@ -34,8 +34,12 @@ package enum RepoRoot {
     }
 
     package static func relativePath(for fileURL: URL, relativeTo rootURL: URL) -> String {
+        // Normalize to forward slashes: Windows paths use backslashes,
+        // and callers compare against "/"-joined repository paths.
         let rootPath = rootURL.resolvingSymlinksInPath().standardizedFileURL.path
+            .replacingOccurrences(of: "\\", with: "/")
         let filePath = fileURL.resolvingSymlinksInPath().standardizedFileURL.path
+            .replacingOccurrences(of: "\\", with: "/")
         let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
 
         guard filePath.hasPrefix(prefix) else { return filePath }

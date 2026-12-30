@@ -1,5 +1,8 @@
 import Foundation
-import os
+import RepoPromptPlatform
+#if canImport(os)
+    import os
+#endif
 
 package enum CLIProcessLogCollectorError: Error {
     case noEntries

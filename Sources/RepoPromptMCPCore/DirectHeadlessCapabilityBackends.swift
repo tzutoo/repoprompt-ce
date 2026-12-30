@@ -1,6 +1,7 @@
 import Foundation
 import MCP
 import RepoPromptDomainRuntime
+import RepoPromptProcess
 import RepoPromptShared
 import RepoPromptVCS
 
@@ -307,7 +308,7 @@ actor DirectHeadlessVersionControlBackend: DomainVersionControlCapabilityBackend
             if let branch = args["branch"]?.stringValue { command += ["-b", branch] }
             command.append(url.path)
             if let base = args["base_ref"]?.stringValue { command.append(base) }
-            let output = try await DirectProcess.run("/usr/bin/git", arguments: command, isProvider: false)
+            let output = try await DirectProcess.run(DirectProcess.gitExecutablePath, arguments: command, isProvider: false)
             return try .object(["op": .string(op), "path": .string(url.path), "output": .string(output)])
         case "bind", "select":
             let sessionID = try sessionID(args: args, request: request)
@@ -398,7 +399,7 @@ actor DirectHeadlessVersionControlBackend: DomainVersionControlCapabilityBackend
             )
             let message = args["commit_message"]?.stringValue ?? "Merge headless worktree \(operation.sourceHead.prefix(12))"
             let output = try await DirectProcess.run(
-                "/usr/bin/git",
+                DirectProcess.gitExecutablePath,
                 arguments: Self.mergeMutationArguments(
                     targetRoot: targets.targetRoot,
                     gitDirectory: targets.targetGitDirectory,
@@ -435,7 +436,7 @@ actor DirectHeadlessVersionControlBackend: DomainVersionControlCapabilityBackend
             )
             let command = op == "continue" ? ["merge", "--continue"] : ["merge", "--abort"]
             let output = try await DirectProcess.run(
-                "/usr/bin/git",
+                DirectProcess.gitExecutablePath,
                 arguments: Self.mergeMutationArguments(
                     targetRoot: targets.targetRoot,
                     gitDirectory: targets.targetGitDirectory,
@@ -655,12 +656,12 @@ actor DirectHeadlessVersionControlBackend: DomainVersionControlCapabilityBackend
         }
         let binding = try GitReadRepositoryBinding(layout: layout)
         let probe = try await DirectProcess.runCapturingOutput(
-            "/usr/bin/git", arguments: binding.ownershipProbeArguments,
+            DirectProcess.gitExecutablePath, arguments: binding.ownershipProbeArguments,
             isProvider: false, readBinding: binding
         )
         try binding.validateOwnershipProbe(probe.standardOutput)
         return try await DirectProcess.run(
-            "/usr/bin/git", arguments: binding.boundArguments(arguments),
+            DirectProcess.gitExecutablePath, arguments: binding.boundArguments(arguments),
             isProvider: false, readBinding: binding
         )
     }
@@ -1108,6 +1109,25 @@ actor DirectHeadlessHistoryBackend: DomainHistoryCapabilityBackend {
 }
 
 enum DirectProcess {
+    static let gitExecutablePath: String = {
+        #if os(Windows)
+            let executableName = "git.exe"
+            let additionalPaths: [String] = []
+            let fallback = "git.exe"
+        #else
+            let executableName = "git"
+            let additionalPaths = ["/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"]
+            let fallback = "/usr/bin/git"
+        #endif
+        let resolved = CommandPathResolver.resolve(
+            executableName,
+            environment: ProcessInfo.processInfo.environment,
+            additionalPaths: additionalPaths,
+            shellLookupMode: .disabled
+        )
+        return resolved == executableName ? fallback : resolved
+    }()
+
     struct Output {
         let standardOutput: String
         let standardError: String

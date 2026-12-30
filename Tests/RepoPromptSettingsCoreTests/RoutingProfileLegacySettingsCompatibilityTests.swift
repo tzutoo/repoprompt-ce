@@ -2,41 +2,47 @@ import Foundation
 @testable import RepoPromptSettingsCore
 import XCTest
 
-@MainActor
+#if canImport(Darwin)
+    @MainActor
+#endif
 final class RoutingProfileLegacySettingsCompatibilityTests: XCTestCase {
     func testSchemaV12LegacyProfileFieldsSurviveUnrelatedEditAndReload() throws {
-        let fixture = try makeStore()
-        let lastCheckAt = Date(timeIntervalSince1970: 1_790_000_000)
-        try fixture.file.save(
-            GlobalSettingsDocument(
-                schemaVersion: GlobalSettingsDocument.routingProfileUpdatePreferenceSchemaVersion,
-                scalarPreferences: .init(
-                    modelRoutingProfiles: .init(remoteUpdatesDisabled: true, lastCheckAt: lastCheckAt)
+        try MainActor.assumeIsolated {
+            let fixture = try makeStore()
+            let lastCheckAt = Date(timeIntervalSince1970: 1_790_000_000)
+            try fixture.file.save(
+                GlobalSettingsDocument(
+                    schemaVersion: GlobalSettingsDocument.routingProfileUpdatePreferenceSchemaVersion,
+                    scalarPreferences: .init(
+                        modelRoutingProfiles: .init(remoteUpdatesDisabled: true, lastCheckAt: lastCheckAt)
+                    )
                 )
             )
-        )
-        XCTAssertTrue(fixture.store.reloadFromDisk())
+            XCTAssertTrue(fixture.store.reloadFromDisk())
 
-        fixture.store.setModelRouterCustomInstructions("Unrelated edit")
-        XCTAssertTrue(fixture.store.reloadFromDisk())
+            fixture.store.setModelRouterCustomInstructions("Unrelated edit")
+            XCTAssertTrue(fixture.store.reloadFromDisk())
 
-        let document = try fixture.file.load()
-        XCTAssertEqual(document.schemaVersion, GlobalSettingsDocument.routingProfileUpdatePreferenceSchemaVersion)
-        XCTAssertEqual(document.scalarPreferences?.modelRoutingProfiles?.remoteUpdatesDisabled, true)
-        XCTAssertEqual(document.scalarPreferences?.modelRoutingProfiles?.lastCheckAt, lastCheckAt)
+            let document = try fixture.file.load()
+            XCTAssertEqual(document.schemaVersion, GlobalSettingsDocument.routingProfileUpdatePreferenceSchemaVersion)
+            XCTAssertEqual(document.scalarPreferences?.modelRoutingProfiles?.remoteUpdatesDisabled, true)
+            XCTAssertEqual(document.scalarPreferences?.modelRoutingProfiles?.lastCheckAt, lastCheckAt)
+        }
     }
 
     func testEitherLegacyFieldKeepsTheContentDerivedV12Fence() {
-        let date = Date(timeIntervalSince1970: 1_790_000_000)
-        let optedOut = GlobalSettingsDocument(
-            scalarPreferences: .init(modelRoutingProfiles: .init(remoteUpdatesDisabled: true))
-        )
-        let checked = GlobalSettingsDocument(
-            scalarPreferences: .init(modelRoutingProfiles: .init(lastCheckAt: date))
-        )
+        MainActor.assumeIsolated {
+            let date = Date(timeIntervalSince1970: 1_790_000_000)
+            let optedOut = GlobalSettingsDocument(
+                scalarPreferences: .init(modelRoutingProfiles: .init(remoteUpdatesDisabled: true))
+            )
+            let checked = GlobalSettingsDocument(
+                scalarPreferences: .init(modelRoutingProfiles: .init(lastCheckAt: date))
+            )
 
-        XCTAssertEqual(optedOut.requiredSchemaVersion, GlobalSettingsDocument.routingProfileUpdatePreferenceSchemaVersion)
-        XCTAssertEqual(checked.requiredSchemaVersion, GlobalSettingsDocument.routingProfileUpdatePreferenceSchemaVersion)
+            XCTAssertEqual(optedOut.requiredSchemaVersion, GlobalSettingsDocument.routingProfileUpdatePreferenceSchemaVersion)
+            XCTAssertEqual(checked.requiredSchemaVersion, GlobalSettingsDocument.routingProfileUpdatePreferenceSchemaVersion)
+        }
     }
 
     private struct Fixture {
@@ -44,6 +50,7 @@ final class RoutingProfileLegacySettingsCompatibilityTests: XCTestCase {
         let file: GlobalSettingsFileStore
     }
 
+    @MainActor
     private func makeStore() throws -> Fixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

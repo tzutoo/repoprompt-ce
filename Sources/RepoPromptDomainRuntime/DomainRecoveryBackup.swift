@@ -1,6 +1,11 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import os
+import RepoPromptC
+import RepoPromptPlatform
 
 /// One durable replacement that would discard `discardedBytes` (#335).
 ///
@@ -9,8 +14,8 @@ import os
 /// exists (writing one if needed) or refuses the replacement. The backup file is the only record
 /// that the obligation was met, so the check is recomputed from the bytes on every replacement and
 /// survives restarts and process boundaries.
-package struct DomainDurableReplacement: Sendable {
-    package enum Location: String, Codable, Sendable {
+package struct DomainDurableReplacement {
+    package enum Location: String, Codable {
         /// The canonical `workspace.json` bytes on disk.
         case savedDocument = "saved_document"
         /// The working-journal document bytes (the dirty working copy startup would restore).
@@ -42,7 +47,7 @@ package struct DomainDurableReplacement: Sendable {
 /// Host-provided policy that runs inside the domain workspace locks, before any journal or document
 /// mutation. Throwing refuses the replacement; nothing durable changes. Implementations must not
 /// call back into the domain runtime and must not require the main actor.
-package struct DomainDurableReplacementGuard: Sendable {
+package struct DomainDurableReplacementGuard {
     package let protect: @Sendable (DomainDurableReplacement) throws -> Void
 
     package init(protect: @escaping @Sendable (DomainDurableReplacement) throws -> Void) {
@@ -73,7 +78,7 @@ package struct DomainDurableReplacementGuard: Sendable {
     }
 }
 
-package enum DomainRecoveryBackupError: Error, Equatable, Sendable {
+package enum DomainRecoveryBackupError: Error, Equatable {
     /// Something other than a regular file occupies the backup locator. It is never removed.
     case conflictingEntry(String)
     case writeFailed(String)
@@ -133,8 +138,8 @@ package enum DomainRecoveryBackup {
         } catch {
             throw DomainRecoveryBackupError.writeFailed("directory_create_failed: \(error.localizedDescription)")
         }
-        var info = stat()
-        if lstat(url.path, &info) == 0, info.st_mode & S_IFMT != S_IFREG {
+        var info = rpce_stat_t()
+        if rpce_lstat_path(url.path, &info) == 0, info.st_mode & UInt32(S_IFMT) != UInt32(S_IFREG) {
             // A directory, symlink, or special file is never removed or followed.
             throw DomainRecoveryBackupError.conflictingEntry(url.lastPathComponent)
         }
@@ -219,8 +224,8 @@ package enum DomainRecoveryBackup {
     }
 
     private static func isRegularFile(_ url: URL) -> Bool {
-        var info = stat()
-        return lstat(url.path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
+        var info = rpce_stat_t()
+        return rpce_lstat_path(url.path, &info) == 0 && info.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG)
     }
 
     private static func jsonObject(_ data: Data) -> [String: Any]? {
@@ -245,12 +250,12 @@ package enum DomainRecoveryBackup {
     }
 
     private static func syncExisting(_ url: URL) throws {
-        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        let descriptor = rpce_open_at(AT_FDCWD, url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC, 0)
         guard descriptor >= 0 else {
             throw DomainRecoveryBackupError.writeFailed("existing_open_failed_\(errno)")
         }
-        defer { close(descriptor) }
-        guard fsync(descriptor) == 0 else {
+        defer { rpce_close_fd(descriptor) }
+        guard rpce_fsync_fd(descriptor) == 0 else {
             throw DomainRecoveryBackupError.writeFailed("existing_fsync_failed_\(errno)")
         }
         try syncDirectory(url.deletingLastPathComponent())
@@ -262,18 +267,18 @@ package enum DomainRecoveryBackup {
                 throw DomainRecoveryBackupError.writeFailed("directory_fsync_failed_\(injected)")
             }
         #endif
-        let directoryDescriptor = open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        let directoryDescriptor = rpce_open_at(AT_FDCWD, directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0)
         guard directoryDescriptor >= 0 else {
             throw DomainRecoveryBackupError.writeFailed("directory_open_failed_\(errno)")
         }
-        defer { close(directoryDescriptor) }
-        guard fsync(directoryDescriptor) == 0 else {
+        defer { rpce_close_fd(directoryDescriptor) }
+        guard rpce_fsync_fd(directoryDescriptor) == 0 else {
             throw DomainRecoveryBackupError.writeFailed("directory_fsync_failed_\(errno)")
         }
     }
 
     #if DEBUG
-        private static let directorySyncFailureForTesting = OSAllocatedUnfairLock<Int32?>(initialState: nil)
+        private static let directorySyncFailureForTesting = PlatformLockedState<Int32?>(initialState: nil)
 
         /// Makes every directory sync fail with `errno` (nil restores real syncing).
         package static func setDirectorySyncFailureForTesting(_ errno: Int32?) {
@@ -282,10 +287,11 @@ package enum DomainRecoveryBackup {
     #endif
 
     private static func publishDurably(_ data: Data, to destination: URL, in directory: URL) throws {
-        let temporary = directory.appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).tmp")
-        let descriptor = open(temporary.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR)
+        try DomainPersistenceLock.ensureDirectoryExists(directory)
+        let temporary = DomainPersistenceLock.temporarySibling(of: destination).temporary
+        let descriptor = rpce_open_at(AT_FDCWD, temporary.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, UInt32(S_IRUSR | S_IWUSR))
         guard descriptor >= 0 else {
-            throw DomainRecoveryBackupError.writeFailed("temp_open_failed_\(errno)")
+            throw DomainRecoveryBackupError.writeFailed("temp_open_failed_\(errno):\(temporary.path)")
         }
         var descriptorIsOpen = true
         do {
@@ -293,28 +299,28 @@ package enum DomainRecoveryBackup {
                 guard let baseAddress = rawBuffer.baseAddress else { return }
                 var written = 0
                 while written < rawBuffer.count {
-                    let count = Darwin.write(descriptor, baseAddress.advanced(by: written), rawBuffer.count - written)
+                    let count = rpce_write_fd(descriptor, baseAddress.advanced(by: written), rawBuffer.count - written)
                     guard count > 0 else {
                         throw DomainRecoveryBackupError.writeFailed("write_failed_\(errno)")
                     }
-                    written += count
+                    written += Int(count)
                 }
             }
-            guard fsync(descriptor) == 0 else {
+            guard rpce_fsync_fd(descriptor) == 0 else {
                 throw DomainRecoveryBackupError.writeFailed("fsync_failed_\(errno)")
             }
-            close(descriptor)
+            rpce_close_fd(descriptor)
             descriptorIsOpen = false
             // rename(2) replaces a regular file but fails on a directory; nothing is ever removed.
-            guard rename(temporary.path, destination.path) == 0 else {
+            guard rpce_rename_path(temporary.path, destination.path) == 0 else {
                 throw DomainRecoveryBackupError.writeFailed("rename_failed_\(errno)")
             }
             try syncDirectory(directory)
         } catch {
             if descriptorIsOpen {
-                close(descriptor)
+                rpce_close_fd(descriptor)
             }
-            unlink(temporary.path)
+            rpce_unlink_path(temporary.path)
             throw error
         }
     }

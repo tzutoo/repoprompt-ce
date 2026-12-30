@@ -3,15 +3,18 @@ import RepoPromptAgentRuntime
 import RepoPromptDomainRuntime
 import XCTest
 
-/// The oversight read boundary must be the *canonical* user-visible projection: archived plus
-/// working rows in stable order, taken from the runtime transcript and the projection builder.
-///
-/// It must never be the target window's presentation state, whose row set changes when the target's
-/// user expands compressed history or when a load degrades collapsed blocks.
-@MainActor
+// The oversight read boundary must be the *canonical* user-visible projection: archived plus
+// working rows in stable order, taken from the runtime transcript and the projection builder.
+//
+// It must never be the target window's presentation state, whose row set changes when the target's
+// user expands compressed history or when a load degrades collapsed blocks.
+#if canImport(Darwin)
+    @MainActor
+#endif
 final class AgentSessionLinkCanonicalTranscriptTests: XCTestCase {
     // MARK: - Fixtures
 
+    @MainActor
     private func makeFullTurn(index: Int) -> AgentTranscriptTurn {
         let startedAt = Date(timeIntervalSince1970: TimeInterval(index * 10))
         let user = AgentChatItem.user("request \(index)", sequenceIndex: index * 3)
@@ -40,6 +43,7 @@ final class AgentSessionLinkCanonicalTranscriptTests: XCTestCase {
         )
     }
 
+    @MainActor
     private func makeArchivedTurn(index: Int) -> AgentTranscriptTurn {
         let startedAt = Date(timeIntervalSince1970: TimeInterval(index * 10))
         let user = AgentChatItem.user("archived request \(index)", sequenceIndex: index * 3)
@@ -72,67 +76,75 @@ final class AgentSessionLinkCanonicalTranscriptTests: XCTestCase {
     // MARK: - Canonical projection
 
     func testCanonicalProjectionIncludesArchivedAndWorkingRowsInStableOrder() {
-        let transcript = AgentTranscript(
-            turns: [makeArchivedTurn(index: 0), makeFullTurn(index: 1), makeFullTurn(index: 2)],
-            nextSequenceIndex: 9
-        )
-        let canonical = AgentSessionLinkCanonicalTranscript.make(from: transcript, sourceItemsRevision: 7)
+        MainActor.assumeIsolated {
+            let transcript = AgentTranscript(
+                turns: [makeArchivedTurn(index: 0), makeFullTurn(index: 1), makeFullTurn(index: 2)],
+                nextSequenceIndex: 9
+            )
+            let canonical = AgentSessionLinkCanonicalTranscript.make(from: transcript, sourceItemsRevision: 7)
 
-        XCTAssertFalse(canonical.rows.isEmpty)
-        XCTAssertEqual(canonical.sourceItemsRevision, 7)
-        XCTAssertEqual(
-            canonical.rows.map(\.sequenceIndex),
-            canonical.rows.map(\.sequenceIndex).sorted(),
-            "Rows must arrive in stable sequence order for cursor anchoring to be meaningful"
-        )
-        // Archived history is part of the canonical conversation, independent of any reveal toggle.
-        XCTAssertTrue(canonical.rows.contains { $0.text.contains("archived request 0") })
-        XCTAssertTrue(canonical.rows.contains { $0.text.contains("request 1") })
-        XCTAssertTrue(canonical.rows.contains { $0.text.contains("response 2") })
-        XCTAssertTrue(canonical.summaryRowIDs.isSubset(of: Set(canonical.rows.map(\.id))))
+            XCTAssertFalse(canonical.rows.isEmpty)
+            XCTAssertEqual(canonical.sourceItemsRevision, 7)
+            XCTAssertEqual(
+                canonical.rows.map(\.sequenceIndex),
+                canonical.rows.map(\.sequenceIndex).sorted(),
+                "Rows must arrive in stable sequence order for cursor anchoring to be meaningful"
+            )
+            // Archived history is part of the canonical conversation, independent of any reveal toggle.
+            XCTAssertTrue(canonical.rows.contains { $0.text.contains("archived request 0") })
+            XCTAssertTrue(canonical.rows.contains { $0.text.contains("request 1") })
+            XCTAssertTrue(canonical.rows.contains { $0.text.contains("response 2") })
+            XCTAssertTrue(canonical.summaryRowIDs.isSubset(of: Set(canonical.rows.map(\.id))))
+        }
     }
 
     func testEmptyTranscriptProducesAnEmptyCanonicalProjection() {
-        let canonical = AgentSessionLinkCanonicalTranscript.make(from: .empty, sourceItemsRevision: nil)
-        XCTAssertTrue(canonical.rows.isEmpty)
-        XCTAssertTrue(canonical.summaryRowIDs.isEmpty)
-        XCTAssertNil(canonical.sourceItemsRevision)
+        MainActor.assumeIsolated {
+            let canonical = AgentSessionLinkCanonicalTranscript.make(from: .empty, sourceItemsRevision: nil)
+            XCTAssertTrue(canonical.rows.isEmpty)
+            XCTAssertTrue(canonical.summaryRowIDs.isEmpty)
+            XCTAssertNil(canonical.sourceItemsRevision)
+        }
     }
 
     func testSanitizedPageOverTheCanonicalProjectionDropsThinkingAndKeepsNarrative() {
-        let transcript = AgentTranscript(turns: [makeFullTurn(index: 0)], nextSequenceIndex: 3)
-        let canonical = AgentSessionLinkCanonicalTranscript.make(from: transcript, sourceItemsRevision: 1)
-        let page = AgentSessionLinkTranscriptSanitizer.page(
-            rows: canonical.rows,
-            summaryRowIDs: canonical.summaryRowIDs,
-            anchor: nil,
-            direction: .start,
-            maxItems: 100,
-            maxOutputBytes: 20000
-        )
-        XCTAssertFalse(page.items.contains { $0.text?.contains("private 0") == true })
-        XCTAssertTrue(page.items.contains { $0.role == .user && $0.text == "request 0" })
-        XCTAssertTrue(page.items.contains { $0.role == .assistant && $0.text == "response 0" })
+        MainActor.assumeIsolated {
+            let transcript = AgentTranscript(turns: [makeFullTurn(index: 0)], nextSequenceIndex: 3)
+            let canonical = AgentSessionLinkCanonicalTranscript.make(from: transcript, sourceItemsRevision: 1)
+            let page = AgentSessionLinkTranscriptSanitizer.page(
+                rows: canonical.rows,
+                summaryRowIDs: canonical.summaryRowIDs,
+                anchor: nil,
+                direction: .start,
+                maxItems: 100,
+                maxOutputBytes: 20000
+            )
+            XCTAssertFalse(page.items.contains { $0.text?.contains("private 0") == true })
+            XCTAssertTrue(page.items.contains { $0.role == .user && $0.text == "request 0" })
+            XCTAssertTrue(page.items.contains { $0.role == .assistant && $0.text == "response 0" })
+        }
     }
 
     // MARK: - Role policy
 
     func testRoleDeniedObserverCannotAddMonitors() {
-        let denied = AgentSessionLinkEndpointEligibility.Input(
-            hasDurableBinding: true,
-            hasLoadedPersistedState: true,
-            isChildSession: false,
-            isMCPControlled: false,
-            isMCPOriginated: false,
-            bindingTransitionInProgress: false,
-            isClosing: false
-        )
-        XCTAssertEqual(
-            AgentSessionLinkEndpointEligibility.addDisabledReason(denied, roleAllowsOutboundMonitoring: false),
-            AgentSessionLinkEndpointEligibility.roleDeniedReason
-        )
-        XCTAssertNil(
-            AgentSessionLinkEndpointEligibility.addDisabledReason(denied, roleAllowsOutboundMonitoring: true)
-        )
+        MainActor.assumeIsolated {
+            let denied = AgentSessionLinkEndpointEligibility.Input(
+                hasDurableBinding: true,
+                hasLoadedPersistedState: true,
+                isChildSession: false,
+                isMCPControlled: false,
+                isMCPOriginated: false,
+                bindingTransitionInProgress: false,
+                isClosing: false
+            )
+            XCTAssertEqual(
+                AgentSessionLinkEndpointEligibility.addDisabledReason(denied, roleAllowsOutboundMonitoring: false),
+                AgentSessionLinkEndpointEligibility.roleDeniedReason
+            )
+            XCTAssertNil(
+                AgentSessionLinkEndpointEligibility.addDisabledReason(denied, roleAllowsOutboundMonitoring: true)
+            )
+        }
     }
 }

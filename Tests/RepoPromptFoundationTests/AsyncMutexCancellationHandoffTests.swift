@@ -2,7 +2,9 @@ import Foundation
 @testable import RepoPromptFoundation
 import XCTest
 
-@MainActor
+#if canImport(Darwin)
+    @MainActor
+#endif
 final class AsyncMutexCancellationHandoffTests: XCTestCase {
     private func requireFulfillment(
         of expectations: [XCTestExpectation],

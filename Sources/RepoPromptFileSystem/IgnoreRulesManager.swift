@@ -1,9 +1,10 @@
-import CryptoKit
 import Foundation
+import RepoPromptC
 import RepoPromptFoundation
-#if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
+import RepoPromptPlatform
+#if canImport(Darwin)
     import Darwin // for stat()
-#else
+#elseif canImport(Glibc)
     import Glibc
 #endif
 
@@ -115,15 +116,11 @@ package actor IgnoreRulesManager {
     /// Compute a unique cache key based on (device, inode, modification time).
     /// Falls back to a hash of the path if `stat()` fails.
     private func fileMetaKey(for url: URL) -> FileMetaKey {
-        var st = stat()
-        if stat(url.path, &st) == 0 {
+        var st = rpce_stat_t()
+        if rpce_stat_path(url.path, &st) == 0 {
             let dev = safeDeviceID(st.st_dev)
             let ino = UInt64(st.st_ino)
-            #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
-                let mtime = UInt64(st.st_mtimespec.tv_sec)
-            #else
-                let mtime = UInt64(st.st_mtim.tv_sec)
-            #endif
+            let mtime = UInt64(st.st_mtim.tv_sec)
             return FileMetaKey(dev: dev, ino: ino, mtime: mtime)
         }
         // Fallback – rare (e.g. file deleted between calls)
@@ -308,34 +305,32 @@ package actor IgnoreRulesManager {
         }
         // Preserve catalog identities when respecting .gitignore. A leading non-UTF-8
         // byte isolates the opt-out catalogs from the unadorned UTF-8 ignore defaults.
-        return SHA256.hash(data: Data([0xFF]) + Data(content.utf8)).map { String(format: "%02x", $0) }.joined()
+        return PlatformCrypto.sha256Hex(Data([0xFF]) + Data(content.utf8))
     }
 
     package nonisolated static func globalIgnoreDefaultsDigest(for content: String) -> String {
-        Data(SHA256.hash(data: Data(content.utf8)))
-            .map { String(format: "%02x", $0) }
-            .joined()
+        PlatformCrypto.sha256Hex(Data(content.utf8))
     }
 
     package nonisolated static func loadMandatoryGitIgnoreContent(
         at url: URL,
         maximumBytes: Int = 4 * 1024 * 1024
     ) throws -> String {
-        let descriptor = Darwin.open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        let descriptor = PlatformPOSIX.open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         guard descriptor >= 0 else { throw MandatoryGitIgnoreControlError.unavailable }
-        defer { Darwin.close(descriptor) }
-        var before = stat()
-        guard fstat(descriptor, &before) == 0 else {
+        defer { PlatformPOSIX.close(descriptor) }
+        var before = rpce_stat_t()
+        guard rpce_fstat_fd(descriptor, &before) == 0 else {
             throw MandatoryGitIgnoreControlError.unavailable
         }
-        guard before.st_mode & S_IFMT == S_IFREG else {
+        guard before.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG) else {
             throw MandatoryGitIgnoreControlError.notRegularFile
         }
         var data = Data()
         var buffer = Data(count: 64 * 1024)
         while true {
             try Task.checkCancellation()
-            let amount = buffer.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
+            let amount = buffer.withUnsafeMutableBytes { PlatformPOSIX.read(descriptor, $0.baseAddress, $0.count) }
             if amount == 0 {
                 break
             }
@@ -351,20 +346,21 @@ package actor IgnoreRulesManager {
             }
             data.append(buffer.prefix(amount))
         }
-        var after = stat()
-        var rebound = stat()
-        guard fstat(descriptor, &after) == 0,
-              lstat(url.path, &rebound) == 0,
-              rebound.st_mode & S_IFMT == S_IFREG,
+        var after = rpce_stat_t()
+        var rebound = rpce_stat_t()
+        guard rpce_fstat_fd(descriptor, &after) == 0,
+              rpce_lstat_path(url.path, &rebound) == 0,
+              rebound.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG),
               before.st_dev == after.st_dev,
               before.st_ino == after.st_ino,
               before.st_size == after.st_size,
-              before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
-              before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
-              before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec,
-              before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec,
               rebound.st_dev == before.st_dev,
               rebound.st_ino == before.st_ino
+        else { throw MandatoryGitIgnoreControlError.changedDuringRead }
+        guard before.st_mtim.tv_sec == after.st_mtim.tv_sec,
+              before.st_mtim.tv_nsec == after.st_mtim.tv_nsec,
+              before.st_ctim.tv_sec == after.st_ctim.tv_sec,
+              before.st_ctim.tv_nsec == after.st_ctim.tv_nsec
         else { throw MandatoryGitIgnoreControlError.changedDuringRead }
         return try decodeMandatoryGitIgnoreContent(data, maximumBytes: maximumBytes)
     }
@@ -383,8 +379,8 @@ package actor IgnoreRulesManager {
     }
 
     private nonisolated static func mandatoryGitIgnoreControlExists(at url: URL) throws -> Bool {
-        var value = stat()
-        if lstat(url.path, &value) == 0 {
+        var value = rpce_stat_t()
+        if rpce_lstat_path(url.path, &value) == 0 {
             return true
         }
         guard errno == ENOENT else { throw MandatoryGitIgnoreControlError.unavailable }

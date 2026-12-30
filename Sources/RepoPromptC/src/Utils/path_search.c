@@ -2,11 +2,134 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
-#include <regex.h>
 #include <stdio.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include "wildmatch.h"
+
+#if !defined(_WIN32)
+#include <regex.h>
+#endif
+
+static char* rpce_strdup(const char* s) {
+    if (!s) return NULL;
+    size_t len = strlen(s);
+    char* copy = malloc(len + 1);
+    if (!copy) return NULL;
+    memcpy(copy, s, len + 1);
+    return copy;
+}
+
+static char* rpce_strndup(const char* s, size_t max_len) {
+    if (!s) return NULL;
+    size_t len = 0;
+    while (len < max_len && s[len] != '\0') len++;
+    char* copy = malloc(len + 1);
+    if (!copy) return NULL;
+    memcpy(copy, s, len);
+    copy[len] = '\0';
+    return copy;
+}
+
+static const char* rpce_strcasestr(const char* haystack, const char* needle) {
+    if (!haystack || !needle) return NULL;
+    if (*needle == '\0') return haystack;
+    size_t needle_len = strlen(needle);
+    for (const char* p = haystack; *p != '\0'; p++) {
+        size_t i = 0;
+        while (i < needle_len && p[i] != '\0'
+               && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
+            i++;
+        }
+        if (i == needle_len) return p;
+    }
+    return NULL;
+}
+
+#if defined(_WIN32)
+#define rpce_strtok_r strtok_s
+#else
+#define rpce_strtok_r strtok_r
+#endif
+
+static rpce_path_regex_compile_fn g_rpce_regex_compile = NULL;
+static rpce_path_regex_match_fn g_rpce_regex_match = NULL;
+static rpce_path_regex_destroy_fn g_rpce_regex_destroy = NULL;
+
+void rpce_path_search_register_regex_backend(
+    rpce_path_regex_compile_fn compile_fn,
+    rpce_path_regex_match_fn match_fn,
+    rpce_path_regex_destroy_fn destroy_fn
+) {
+    g_rpce_regex_compile = compile_fn;
+    g_rpce_regex_match = match_fn;
+    g_rpce_regex_destroy = destroy_fn;
+}
+
+typedef struct rpce_compiled_regex {
+#if !defined(_WIN32)
+    regex_t posix_regex;
+    bool using_posix;
+#endif
+    void* external_handle;
+    char* fallback_pattern;
+    bool valid;
+} rpce_compiled_regex_t;
+
+static bool rpce_compiled_regex_init(rpce_compiled_regex_t* out, const char* pattern) {
+    memset(out, 0, sizeof(*out));
+    if (!pattern) return false;
+    if (g_rpce_regex_compile && g_rpce_regex_match && g_rpce_regex_destroy) {
+        out->external_handle = g_rpce_regex_compile(pattern);
+        out->valid = (out->external_handle != NULL);
+        return out->valid;
+    }
+#if !defined(_WIN32)
+    if (regcomp(&out->posix_regex, pattern, REG_EXTENDED | REG_ICASE) == 0) {
+        out->using_posix = true;
+        out->valid = true;
+        return true;
+    }
+    return false;
+#else
+    out->fallback_pattern = rpce_strdup(pattern);
+    out->valid = (out->fallback_pattern != NULL);
+    return out->valid;
+#endif
+}
+
+static bool rpce_compiled_regex_exec(const rpce_compiled_regex_t* compiled, const char* text) {
+    if (!compiled || !compiled->valid || !text) return false;
+    if (compiled->external_handle && g_rpce_regex_match) {
+        return g_rpce_regex_match(compiled->external_handle, text);
+    }
+#if !defined(_WIN32)
+    if (compiled->using_posix) {
+        return regexec(&compiled->posix_regex, text, 0, NULL, 0) == 0;
+    }
+#endif
+    if (compiled->fallback_pattern) {
+        return rpce_strcasestr(text, compiled->fallback_pattern) != NULL;
+    }
+    return false;
+}
+
+static void rpce_compiled_regex_destroy(rpce_compiled_regex_t* compiled) {
+    if (!compiled) return;
+    if (compiled->external_handle && g_rpce_regex_destroy) {
+        g_rpce_regex_destroy(compiled->external_handle);
+        compiled->external_handle = NULL;
+    }
+#if !defined(_WIN32)
+    if (compiled->using_posix) {
+        regfree(&compiled->posix_regex);
+        compiled->using_posix = false;
+    }
+#endif
+    free(compiled->fallback_pattern);
+    compiled->fallback_pattern = NULL;
+    compiled->valid = false;
+}
 
 // Debug logging macros
 //#define DEBUG_SEARCH 1
@@ -46,7 +169,7 @@ path_search_index_t* path_search_create(const char** paths, size_t count) {
     
     // Copy original paths
     for (size_t i = 0; i < count; i++) {
-        index->original_paths[i] = strdup(paths[i]);
+        index->original_paths[i] = rpce_strdup(paths[i]);
         size_t path_length = strlen(paths[i]);
         if (path_length > index->maximum_path_length) {
             index->maximum_path_length = path_length;
@@ -55,7 +178,7 @@ path_search_index_t* path_search_create(const char** paths, size_t count) {
     
     // Copy and sort forward paths
     for (size_t i = 0; i < count; i++) {
-        index->forward_paths[i] = strdup(paths[i]);
+        index->forward_paths[i] = rpce_strdup(paths[i]);
         index->forward_indices[i] = i;
     }
     
@@ -156,8 +279,8 @@ pattern_parts_t* pattern_decompose(const char* pattern) {
     
     // For non-wildcard patterns, use empty prefix/suffix to search all files
     if (!parts->is_wildcard) {
-        parts->prefix = strdup("");
-        parts->suffix = strdup("");
+        parts->prefix = rpce_strdup("");
+        parts->suffix = rpce_strdup("");
     } else {
         // Find prefix (longest literal before first metachar)
         size_t prefix_len = 0;
@@ -168,7 +291,7 @@ pattern_parts_t* pattern_decompose(const char* pattern) {
             prefix_len++;
         }
         
-        parts->prefix = strndup(pattern, prefix_len);
+        parts->prefix = rpce_strndup(pattern, prefix_len);
         
         // Find suffix (longest literal after last metachar)
         // For *.swift, we want suffix="swift" not ".swift"
@@ -181,9 +304,9 @@ pattern_parts_t* pattern_decompose(const char* pattern) {
         }
         
         if (suffix_start < len) {
-            parts->suffix = strdup(pattern + suffix_start);
+            parts->suffix = rpce_strdup(pattern + suffix_start);
         } else {
-            parts->suffix = strdup("");
+            parts->suffix = rpce_strdup("");
         }
     }
     
@@ -436,17 +559,18 @@ search_result_t* path_search_find(
         SEARCH_LOG("path_search_find: handling space-separated AND pattern '%s'\n", space_pattern);
         
         // Split the pattern and check each term
-        char* pattern_copy = strdup(space_pattern);
+        char* pattern_copy = rpce_strdup(space_pattern);
         
         // First, collect all terms
         char* terms[20]; // Max 20 terms
         int term_count = 0;
-        char* token = strtok(pattern_copy, " ");
+        char* tok_state = NULL;
+        char* token = rpce_strtok_r(pattern_copy, " ", &tok_state);
         while (token != NULL && term_count < 20) {
             if (strlen(token) > 0) {
-                terms[term_count++] = strdup(token);
+                terms[term_count++] = rpce_strdup(token);
             }
-            token = strtok(NULL, " ");
+            token = rpce_strtok_r(NULL, " ", &tok_state);
         }
         free(pattern_copy);
         
@@ -460,7 +584,7 @@ search_result_t* path_search_find(
                 // Check if all terms are present (case-insensitive)
                 int all_match = 1;
                 for (int j = 0; j < term_count; j++) {
-                    if (strcasestr(path, terms[j]) == NULL) {
+                    if (rpce_strcasestr(path, terms[j]) == NULL) {
                         all_match = 0;
                         break;
                     }
@@ -484,17 +608,15 @@ search_result_t* path_search_find(
         }
     } else {
         // Regular regex matching
-        regex_t regex;
-        int ret = regcomp(&regex, parts->regex_pattern, REG_EXTENDED | REG_ICASE);
-        
-        if (ret == 0) {
+        rpce_compiled_regex_t regex;
+        if (rpce_compiled_regex_init(&regex, parts->regex_pattern)) {
             SEARCH_LOG("path_search_find: testing %zu candidates with regex\n", candidate_count);
             for (size_t i = 0; i < candidate_count && result->count < limit; i++) {
                 size_t orig_idx = candidates[i];
                 // Get the original path using the index
                 const char* path = index->original_paths[orig_idx];
                 
-                if (path && regexec(&regex, path, 0, NULL, 0) == 0) {
+                if (path && rpce_compiled_regex_exec(&regex, path)) {
                     size_t result_index = result->count++;
                     result->indices[result_index] = orig_idx;
                     result->scores[result_index] = 1;
@@ -504,11 +626,9 @@ search_result_t* path_search_find(
                     }
                 }
             }
-            regfree(&regex);
+            rpce_compiled_regex_destroy(&regex);
         } else {
-            char errbuf[256];
-            regerror(ret, &regex, errbuf, sizeof(errbuf));
-            SEARCH_LOG("path_search_find: regex compilation failed: %s (error code: %d)\n", errbuf, ret);
+            SEARCH_LOG("path_search_find: regex compilation failed\n");
         }
     }
     
@@ -638,7 +758,7 @@ static void projected_heap_sift_down(
 
 static bool projected_space_and_matches(const char* key, char* const* terms, size_t term_count) {
     for (size_t index = 0; index < term_count; index++) {
-        if (strcasestr(key, terms[index]) == NULL) return false;
+        if (rpce_strcasestr(key, terms[index]) == NULL) return false;
     }
     return true;
 }
@@ -680,28 +800,29 @@ search_result_t* path_search_projected_find_cancellable(
     char* terms[20] = {0};
     size_t term_count = 0;
     if (is_space_and) {
-        pattern_copy = strdup(parts->regex_pattern + 10);
+        pattern_copy = rpce_strdup(parts->regex_pattern + 10);
         if (!pattern_copy) {
             pattern_parts_destroy(parts);
             return NULL;
         }
         char* state = NULL;
-        char* term = strtok_r(pattern_copy, " ", &state);
+        char* term = rpce_strtok_r(pattern_copy, " ", &state);
         while (term && term_count < 20) {
             if (*term != '\0') terms[term_count++] = term;
-            term = strtok_r(NULL, " ", &state);
+            term = rpce_strtok_r(NULL, " ", &state);
         }
     }
-    regex_t regex;
+    rpce_compiled_regex_t regex;
+    memset(&regex, 0, sizeof(regex));
     bool has_regex = false;
     if (!is_space_and) {
-        has_regex = regcomp(&regex, parts->regex_pattern, REG_EXTENDED | REG_ICASE) == 0;
+        has_regex = rpce_compiled_regex_init(&regex, parts->regex_pattern);
     }
 
     search_result_t* result = calloc(1, sizeof(search_result_t));
     if (!result) {
         free(pattern_copy);
-        if (has_regex) regfree(&regex);
+        if (has_regex) rpce_compiled_regex_destroy(&regex);
         pattern_parts_destroy(parts);
         return NULL;
     }
@@ -716,7 +837,7 @@ search_result_t* path_search_projected_find_cancellable(
             free(heap);
             search_result_destroy(result);
             free(pattern_copy);
-            if (has_regex) regfree(&regex);
+            if (has_regex) rpce_compiled_regex_destroy(&regex);
             pattern_parts_destroy(parts);
             return NULL;
         }
@@ -728,7 +849,7 @@ search_result_t* path_search_projected_find_cancellable(
         free(heap);
         search_result_destroy(result);
         free(pattern_copy);
-        if (has_regex) regfree(&regex);
+        if (has_regex) rpce_compiled_regex_destroy(&regex);
         pattern_parts_destroy(parts);
         return NULL;
     }
@@ -739,7 +860,7 @@ search_result_t* path_search_projected_find_cancellable(
         free(heap);
         search_result_destroy(result);
         free(pattern_copy);
-        if (has_regex) regfree(&regex);
+        if (has_regex) rpce_compiled_regex_destroy(&regex);
         pattern_parts_destroy(parts);
         return NULL;
     }
@@ -768,7 +889,7 @@ search_result_t* path_search_projected_find_cancellable(
 
         bool matched = is_space_and
             ? projected_space_and_matches(scratch, terms, term_count)
-            : (has_regex && regexec(&regex, scratch, 0, NULL, 0) == 0);
+            : (has_regex && rpce_compiled_regex_exec(&regex, scratch));
         if (matched) {
             if (stats) stats->matched_count++;
             if (heap_count < result->capacity) {
@@ -800,7 +921,7 @@ search_result_t* path_search_projected_find_cancellable(
     free(scratch);
     free(heap);
     free(pattern_copy);
-    if (has_regex) regfree(&regex);
+    if (has_regex) rpce_compiled_regex_destroy(&regex);
     pattern_parts_destroy(parts);
     return result;
 }

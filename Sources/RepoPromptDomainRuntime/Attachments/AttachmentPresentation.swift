@@ -1,5 +1,5 @@
 import Foundation
-import UniformTypeIdentifiers
+import RepoPromptPlatform
 
 package struct AttachmentFacts: Equatable {
     package let kind: AttachmentKind
@@ -132,35 +132,37 @@ package struct AttachmentPresentation: Equatable {
     }
 
     /// The type named by the file extension, trusted only where the content kind leaves it open.
-    private static func extensionType(for facts: AttachmentFacts) -> UTType? {
+    private static func extensionInfo(for facts: AttachmentFacts) -> PlatformUTType.ExtensionInfo? {
         let fileExtension = (facts.fileName as NSString).pathExtension
-        guard !fileExtension.isEmpty, let type = UTType(filenameExtension: fileExtension) else { return nil }
+        guard !fileExtension.isEmpty, let info = PlatformUTType.info(forFilenameExtension: fileExtension) else {
+            return nil
+        }
         switch facts.kind {
-        case .image: return type.conforms(to: .image) ? type : nil
+        case .image: return info.isImage ? info : nil
         case .pdf: return nil
-        case .text, .binary: return type
+        case .text, .binary: return info
         }
     }
 
     private static func badge(for facts: AttachmentFacts) -> String? {
-        let type: UTType? = switch facts.kind {
-        case .pdf: .pdf
-        case .image, .text, .binary: extensionType(for: facts)
+        let preferredExtension: String? = switch facts.kind {
+        case .pdf: PlatformUTType.info(forFilenameExtension: "pdf")?.preferredExtension ?? "pdf"
+        case .image, .text, .binary: extensionInfo(for: facts)?.preferredExtension
         }
         let fileExtension = (facts.fileName as NSString).pathExtension
-        let raw = type?.preferredFilenameExtension
+        let raw = preferredExtension
             ?? (fileExtension.isEmpty ? nil : fileExtension)
-            ?? (facts.kind == .text ? UTType.plainText.preferredFilenameExtension : nil)
+            ?? (facts.kind == .text ? (PlatformUTType.info(forFilenameExtension: "txt")?.preferredExtension ?? "txt") : nil)
         guard let raw, !raw.isEmpty else { return nil }
         return String(raw.uppercased().prefix(maxBadgeLength))
     }
 
     private static func typeDescription(for facts: AttachmentFacts) -> String {
-        let type: UTType? = switch facts.kind {
-        case .pdf: .pdf
-        case .image, .text, .binary: extensionType(for: facts)
+        let description: String? = switch facts.kind {
+        case .pdf: PlatformUTType.info(forFilenameExtension: "pdf")?.localizedDescription
+        case .image, .text, .binary: extensionInfo(for: facts)?.localizedDescription
         }
-        if let description = type?.localizedDescription, !description.isEmpty {
+        if let description, !description.isEmpty {
             return description
         }
         return fallbackTitle(for: facts.kind)

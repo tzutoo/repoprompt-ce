@@ -1,4 +1,30 @@
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#elseif canImport(ucrt)
+    import ucrt
+#endif
 import Foundation
+
+/// Write all bytes to `fd` via C `write` (free-function scope avoids the
+/// fixture class's own `write` method shadowing the C symbol).
+private func fixtureWriteAll(_ fd: Int32, _ bytes: [UInt8]) -> Bool {
+    var offset = 0
+    while offset < bytes.count {
+        let written = bytes.withUnsafeBufferPointer { buffer -> Int in
+            #if os(Windows)
+                // ucrt write() takes UInt32 counts, unlike Darwin/Glibc size_t.
+                return Int(write(fd, buffer.baseAddress! + offset, UInt32(bytes.count - offset)))
+            #else
+                return write(fd, buffer.baseAddress! + offset, bytes.count - offset)
+            #endif
+        }
+        guard written > 0 else { return false }
+        offset += written
+    }
+    return true
+}
 
 public final class ReviewGitRepositoryFixture: Sendable {
     public let sandbox: URL
@@ -50,12 +76,41 @@ public final class ReviewGitRepositoryFixture: Sendable {
     }
 
     public func write(_ contents: String, to relativePath: String, at root: URL) throws {
-        let file = root.appendingPathComponent(relativePath)
-        try FileManager.default.createDirectory(
-            at: file.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try contents.write(to: file, atomically: true, encoding: .utf8)
+        // Join and write by raw path string through C open/write: every
+        // Foundation path API (URL components, NSString writes) on Windows
+        // corelibs rewrites leading-space components and loses the space.
+        let separator = root.path.hasSuffix("/") || root.path.hasSuffix("\\") ? "" : "/"
+        let fullPath = root.path + separator + relativePath
+        if let lastSeparator = fullPath.lastIndex(where: { $0 == "/" || $0 == "\\" }) {
+            try FileManager.default.createDirectory(
+                atPath: String(fullPath[..<lastSeparator]),
+                withIntermediateDirectories: true
+            )
+        }
+        let bytes = Array(contents.utf8)
+        #if os(Windows)
+            // The variadic ucrt open() called from Swift deterministically
+            // kills the Windows test bundle (proven by file probes: death
+            // between the mkdir and the first post-open statement, while
+            // non-variadic _sopen_s completes and the suite passes 22/22).
+            // Use _sopen_s, which takes the fd by out-parameter. _O_BINARY
+            // is required: CRT text mode would translate \n to \r\n.
+            var fd: Int32 = -1
+            _ = _sopen_s(&fd, fullPath, O_WRONLY | O_CREAT | O_TRUNC | _O_BINARY, _SH_DENYNO, _S_IREAD | _S_IWRITE)
+        #else
+            let fd = open(fullPath, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+        #endif
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [
+                NSFilePathErrorKey: fullPath
+            ])
+        }
+        defer { close(fd) }
+        guard fixtureWriteAll(fd, bytes) else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [
+                NSFilePathErrorKey: fullPath
+            ])
+        }
     }
 
     public func stage(_ relativePath: String, at root: URL) throws {
@@ -72,13 +127,50 @@ public final class ReviewGitRepositoryFixture: Sendable {
             .lowercased()
     }
 
+    /// Platform git executable for direct `Process` launches (arguments must
+    /// not include a leading "git").
+    public static func gitExecutableURL() -> URL {
+        #if os(Windows)
+            return windowsGitExecutableURL()
+        #else
+            return URL(fileURLWithPath: "/usr/bin/git")
+        #endif
+    }
+
+    #if os(Windows)
+        private static func windowsGitExecutableURL() -> URL {
+            let fileManager = FileManager.default
+            var candidates: [String] = []
+            if let path = ProcessInfo.processInfo.environment["PATH"] {
+                candidates += path.split(separator: ";").map { "\($0)\\git.exe" }
+            }
+            for key in ["ProgramFiles", "ProgramFiles(x86)"] {
+                if let base = ProcessInfo.processInfo.environment[key] {
+                    candidates.append("\(base)\\Git\\cmd\\git.exe")
+                }
+            }
+            if let localAppData = ProcessInfo.processInfo.environment["LOCALAPPDATA"] {
+                candidates.append("\(localAppData)\\Programs\\Git\\cmd\\git.exe")
+            }
+            for candidate in candidates where fileManager.isExecutableFile(atPath: candidate) {
+                return URL(fileURLWithPath: candidate)
+            }
+            return URL(fileURLWithPath: "git.exe")
+        }
+    #endif
+
     @discardableResult
     public func runGit(_ arguments: [String], at root: URL) throws -> String {
         let process = Process()
         let standardOutput = Pipe()
         let standardError = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["git"] + arguments
+        #if os(Windows)
+            process.executableURL = Self.windowsGitExecutableURL()
+            process.arguments = arguments
+        #else
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = ["git"] + arguments
+        #endif
         process.currentDirectoryURL = root
         process.standardOutput = standardOutput
         process.standardError = standardError

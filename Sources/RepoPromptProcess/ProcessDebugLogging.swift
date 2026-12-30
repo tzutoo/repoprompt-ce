@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 
 package enum ProcessDebugLogging {
@@ -12,7 +16,9 @@ package enum ProcessDebugLogging {
             guard enabled else { return }
             print("[\(prefix)] \(message())")
             if flushStdout {
-                fflush(stdout)
+                #if canImport(Darwin)
+                    fflush(stdout)
+                #endif
             }
         #endif
     }

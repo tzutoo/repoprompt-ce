@@ -1,6 +1,10 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptPlatform
 
 package struct DurableArtifactFamily: Hashable, RawRepresentable {
     package let rawValue: String
@@ -748,7 +752,7 @@ package final class LocalDurableArtifactStore: DurableArtifactStore, @unchecked 
             return .unchanged(current)
         }
         let body = try catalogBody(family: family, target: target, predecessor: expectedRevision)
-        let revision = try transformedDigest(Data(SHA256.hash(data: body)))
+        let revision = try transformedDigest(PlatformCrypto.sha256(body))
         var file = body
         file.append(revision.bytes)
         guard UInt64(file.count) <= admittedByteUpperBound else { return .notAdmitted(.declaredBoundExceeded) }
@@ -1097,7 +1101,7 @@ package final class LocalDurableArtifactStore: DurableArtifactStore, @unchecked 
         guard data.count >= 32 else { throw DurableArtifactStoreError.invalidFraming }
         let body = Data(data.dropLast(32))
         let footer = Data(data.suffix(32))
-        let revision = try transformedDigest(Data(SHA256.hash(data: body)))
+        let revision = try transformedDigest(PlatformCrypto.sha256(body))
         guard footer == revision.bytes else { throw DurableArtifactStoreError.invalidFraming }
         var reader = DurableArtifactBinaryReader(data: body)
         guard try reader.read(count: 8) == Data("RPDACAT1".utf8),
@@ -1257,7 +1261,7 @@ package final class LocalDurableArtifactStore: DurableArtifactStore, @unchecked 
             return true
         }
         defer { opened.0.close() }
-        let digest = try DurableArtifactDigest(bytes: Data(SHA256.hash(data: Data(family.rawValue.utf8))))
+        let digest = try DurableArtifactDigest(bytes: PlatformCrypto.sha256(Data(family.rawValue.utf8)))
         try quarantine(
             parent: layout.catalogs,
             name: name,
@@ -1355,7 +1359,7 @@ package final class DurableArtifactObjectWriter {
     private let byteUpperBound: UInt64
     private let policy: DurableArtifactFramingPolicy
     private let hooks: DurableArtifactStoreHooks
-    private var hasher = SHA256()
+    private var hasher = PlatformSHA256Hasher()
     private var previousRecord: Data?
     private var finished = false
     private(set) var recordCount: UInt64 = 0
@@ -1412,7 +1416,7 @@ package final class DurableArtifactObjectWriter {
     package func finish() throws -> (digest: DurableArtifactDigest, byteCount: UInt64) {
         guard !finished else { throw DurableArtifactStoreError.invalidFraming }
         finished = true
-        let rawDigest = Data(hasher.finalize())
+        let rawDigest = hasher.finalizeData()
         let digest = try DurableArtifactDigest(bytes: hooks.transformDigest(rawDigest))
         var footer = DurableArtifactBinaryWriter()
         footer.append(UInt8(0xFF))
@@ -1477,7 +1481,7 @@ package enum DurableArtifactObjectFrame {
     ) throws -> DurableArtifactObjectMetadata {
         guard expectedFileSize >= 0 else { throw DurableArtifactStoreError.invalidFraming }
         var offset: off_t = 0
-        var hasher = SHA256()
+        var hasher = PlatformSHA256Hasher()
         func read(_ count: Int, authenticated: Bool = true) throws -> Data {
             let (nextOffset, overflow) = offset.addingReportingOverflow(off_t(count))
             guard count >= 0, !overflow, nextOffset <= expectedFileSize else {
@@ -1548,7 +1552,7 @@ package enum DurableArtifactObjectFrame {
         guard declaredCount == recordCount, declaredPayload == payloadBytes,
               offset == expectedFileSize
         else { throw DurableArtifactStoreError.invalidFraming }
-        let computed = try DurableArtifactDigest(bytes: hooks.transformDigest(Data(hasher.finalize())))
+        let computed = try DurableArtifactDigest(bytes: hooks.transformDigest(hasher.finalizeData()))
         guard computed == digest, expected?.id.digest == nil || expected?.id.digest == digest else {
             throw DurableArtifactStoreError.invalidFraming
         }

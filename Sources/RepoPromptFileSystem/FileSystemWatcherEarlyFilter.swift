@@ -1,5 +1,8 @@
-import CoreServices
+#if canImport(CoreServices)
+    import CoreServices
+#endif
 import Foundation
+import RepoPromptPlatform
 
 /// Filters only callback entries proven ignored by the current immutable root rules.
 package final class FileSystemWatcherEarlyFilter: @unchecked Sendable {

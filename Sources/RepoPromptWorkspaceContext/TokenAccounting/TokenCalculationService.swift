@@ -5,8 +5,12 @@
 //  Created by Eric Provencher on 2025-01-21.
 //
 
+#if canImport(Combine)
+    import Combine
+#endif
 import Foundation
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 
 /// Info for each file/folder's tokens
 /// Stores both full file tokens and codemap tokens to support different rendering modes.

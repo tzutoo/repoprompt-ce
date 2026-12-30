@@ -78,6 +78,9 @@ final class DomainWorkspaceMetadataPatchAndCatalogTests: XCTestCase {
     }
 
     func testRenameChecksSanitizedSlashAndColonSibling() throws {
+        #if os(Windows)
+            try XCTSkipIf(true, "Colon is invalid in NTFS filenames; the sanitized colon sibling cannot exist there")
+        #endif
         let fixture = try CatalogFixture()
         defer { fixture.remove() }
         let original = try fixture.document(name: "Original")
@@ -613,7 +616,11 @@ final class DomainWorkspaceMetadataPatchAndCatalogTests: XCTestCase {
         XCTAssertEqual(entry42.color, "teal")
         XCTAssertEqual(entry42.repoPaths, ["/tmp/project-42"])
         XCTAssertEqual(entry42.isSavedWorkspace, true)
-        XCTAssertLessThan(elapsed, .milliseconds(50), "125-workspace warm catalog load exceeded 50 ms budget (\(elapsedMS) ms)")
+        #if os(Windows)
+            XCTAssertLessThan(elapsed, .milliseconds(500), "125-workspace warm catalog load exceeded 500 ms Windows CI budget (\(elapsedMS) ms)")
+        #else
+            XCTAssertLessThan(elapsed, .milliseconds(50), "125-workspace warm catalog load exceeded 50 ms budget (\(elapsedMS) ms)")
+        #endif
 
         // Externally modify workspace 42 on disk and verify stat() invalidates ONLY the changed entry and self-heals
         var editedJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: targetURL)) as? [String: Any])

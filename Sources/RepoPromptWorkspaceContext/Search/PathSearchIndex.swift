@@ -6,6 +6,45 @@ import RepoPromptWorkspaceCore
 /// Define size_t for C interop
 typealias size_t = Int
 
+#if os(Windows)
+    /// Windows has no POSIX `<regex.h>`; without a registered backend the C
+    /// search core falls back to a literal substring test of the decomposed
+    /// ERE pattern, which can never match (e.g. it searches for the literal
+    /// `Alpha\.swift`). Register an NSRegularExpression backend carrying the
+    /// POSIX semantics the decomposer assumes (REG_EXTENDED | REG_ICASE,
+    /// unanchored, `.` matches newline) and register it exactly once before
+    /// the first index is built.
+    private final class PathSearchWindowsRegexBox {
+        let regex: NSRegularExpression
+
+        init(_ regex: NSRegularExpression) {
+            self.regex = regex
+        }
+    }
+
+    private let pathSearchWindowsRegexCompile: @convention(c) (UnsafePointer<CChar>?) -> UnsafeMutableRawPointer? = { pattern in
+        guard let pattern,
+              let regex = try? NSRegularExpression(
+                  pattern: String(cString: pattern),
+                  options: [.caseInsensitive, .dotMatchesLineSeparators]
+              )
+        else { return nil }
+        return Unmanaged.passRetained(PathSearchWindowsRegexBox(regex)).toOpaque()
+    }
+
+    private let pathSearchWindowsRegexMatch: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?) -> Bool = { handle, text in
+        guard let handle, let text else { return false }
+        let box = Unmanaged<PathSearchWindowsRegexBox>.fromOpaque(handle).takeUnretainedValue()
+        let string = String(cString: text)
+        return box.regex.firstMatch(in: string, range: NSRange(string.startIndex..., in: string)) != nil
+    }
+
+    private let pathSearchWindowsRegexDestroy: @convention(c) (UnsafeMutableRawPointer?) -> Void = { handle in
+        guard let handle else { return }
+        Unmanaged<PathSearchWindowsRegexBox>.fromOpaque(handle).release()
+    }
+#endif
+
 /// Immutable high-performance path search index backed by C-owned sorted arrays.
 ///
 /// The C storage is read-only after initialization, so concurrent readers can safely retain and
@@ -38,6 +77,9 @@ package final class PathSearchIndex: @unchecked Sendable {
     let keyByteCount: Int
 
     init(paths: [String]) {
+        #if os(Windows)
+            Self.registerWindowsRegexBackendOnce()
+        #endif
         originalPaths = paths
         keyByteCount = paths.reduce(0) { $0 + $1.utf8.count }
         filenames = paths.map { path in
@@ -69,6 +111,21 @@ package final class PathSearchIndex: @unchecked Sendable {
             path_search_destroy(cIndex)
         }
     }
+
+    #if os(Windows)
+        private static let windowsRegexBackendRegistration: Void = {
+            rpce_path_search_register_regex_backend(
+                pathSearchWindowsRegexCompile,
+                pathSearchWindowsRegexMatch,
+                pathSearchWindowsRegexDestroy
+            )
+            return ()
+        }()
+
+        private static func registerWindowsRegexBackendOnce() {
+            _ = windowsRegexBackendRegistration
+        }
+    #endif
 
     /// Builds an immutable index from a non-actor async context so UI callers do not perform the
     /// C allocation and sort on `MainActor`.

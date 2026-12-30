@@ -1,7 +1,11 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import OSLog
 import RepoPromptFileSystem
+import RepoPromptPlatform
 import RepoPromptShared
 
 package enum CodeMapRootManifestStoreError: Error, Equatable {
@@ -486,7 +490,7 @@ private enum ManifestCommittedMaintenanceDebt {
 /// complete authority generation or the new complete authority generation. No workspace consumer
 /// consults this store until the later binding-engine slice.
 package actor CodeMapRootManifestStore {
-    private static let logger = Logger(
+    private static let logger = PlatformLogger(
         subsystem: "com.repoprompt.codemap",
         category: "manifest-maintenance"
     )
@@ -550,8 +554,8 @@ package actor CodeMapRootManifestStore {
         }
     ) throws {
         guard rootURL.isFileURL,
-              rootURL.path.hasPrefix("/"),
-              rootURL.path != "/",
+              let (_, rootComponents) = rpceTraversalAnchor(forPOSIXPath: rootURL.path),
+              !rootComponents.isEmpty,
               !rootURL.path.contains("//"),
               !rootURL.path.contains("\0")
         else {
@@ -564,8 +568,8 @@ package actor CodeMapRootManifestStore {
         self.accessEpochSeconds = accessEpochSeconds
         let lockAnchor = try Self.openRootParent(rootURL)
         let rootLockAnchor = try Self.openVerifiedRoot(rootURL)
-        try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
-        defer { Self.unlock(rootLockAnchor.rawValue) }
+        let lockToken = try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
+        defer { Self.unlock(lockToken) }
         guard Self.rootParentIsCurrent(lockAnchor, rootURL: rootURL) else {
             throw CodeMapRootManifestStoreError.insecureDirectory
         }
@@ -857,7 +861,7 @@ package actor CodeMapRootManifestStore {
             }
             throw Self.ioError("manifest-open")
         }
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
 
         let before: ManifestFileIdentity
         do {
@@ -1179,8 +1183,8 @@ package actor CodeMapRootManifestStore {
         // This is the last suspension before synchronous persistence/reconciliation. Once
         // entered, its scan cannot be preempted; no subsequent publication is admitted on ON.
         guard await !globalCodeMapsDisabled(), !Task.isCancelled else { throw CancellationError() }
-        try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
-        defer { Self.unlock(rootLockAnchor.rawValue) }
+        let lockToken = try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
+        defer { Self.unlock(lockToken) }
         guard Self.rootParentIsCurrent(lockAnchor, rootURL: rootURL),
               Self.layoutIsCurrent(layout, rootURL: rootURL)
         else {
@@ -1378,7 +1382,7 @@ package actor CodeMapRootManifestStore {
         guard descriptor >= 0 else { throw Self.ioError("temporary-open") }
         var temporaryExists = true
         defer {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             if temporaryExists {
                 _ = unlinkat(shard.rawValue, temporaryName, 0)
             }
@@ -1547,8 +1551,8 @@ package actor CodeMapRootManifestStore {
     package func removeNamespace(_ namespace: CodeMapRootManifestNamespace) async throws -> Bool {
         let layout = try Self.openLayout(rootURL: rootURL, lockedRoot: rootLockAnchor, create: false)
         await hooks.beforeMaintenanceLock()
-        try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
-        defer { Self.unlock(rootLockAnchor.rawValue) }
+        let lockToken = try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
+        defer { Self.unlock(lockToken) }
         guard Self.rootParentIsCurrent(lockAnchor, rootURL: rootURL),
               Self.layoutIsCurrent(layout, rootURL: rootURL),
               let shard = try Self.openOwnedDirectory(
@@ -1570,7 +1574,7 @@ package actor CodeMapRootManifestStore {
             }
             throw Self.ioError("remove-open")
         }
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
         _ = try Self.validatedFileIdentity(
             descriptor,
             parent: shard,
@@ -1617,8 +1621,8 @@ package actor CodeMapRootManifestStore {
     package func accounting(maximumEntries: Int? = nil) async throws -> CodeMapRootManifestAccounting {
         let layout = try Self.openLayout(rootURL: rootURL, lockedRoot: rootLockAnchor, create: false)
         await hooks.beforeMaintenanceLock()
-        try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
-        defer { Self.unlock(rootLockAnchor.rawValue) }
+        let lockToken = try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
+        defer { Self.unlock(lockToken) }
         guard Self.rootParentIsCurrent(lockAnchor, rootURL: rootURL),
               Self.layoutIsCurrent(layout, rootURL: rootURL)
         else {
@@ -1649,8 +1653,8 @@ package actor CodeMapRootManifestStore {
     private func performMaintenance(maximumEntries: Int?) async throws -> CodeMapRootManifestMaintenanceResult {
         let layout = try Self.openLayout(rootURL: rootURL, lockedRoot: rootLockAnchor, create: false)
         await hooks.beforeMaintenanceLock()
-        try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
-        defer { Self.unlock(rootLockAnchor.rawValue) }
+        let lockToken = try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
+        defer { Self.unlock(lockToken) }
         guard Self.rootParentIsCurrent(lockAnchor, rootURL: rootURL),
               Self.layoutIsCurrent(layout, rootURL: rootURL)
         else {
@@ -1691,7 +1695,7 @@ package actor CodeMapRootManifestStore {
             }
             throw Self.ioError("existing-open")
         }
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
         let identity = try Self.validatedFileIdentity(
             descriptor,
             parent: shard,
@@ -1745,8 +1749,8 @@ package actor CodeMapRootManifestStore {
         descriptor: Int32
     ) async throws {
         await hooks.beforeMaintenanceLock()
-        try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
-        defer { Self.unlock(rootLockAnchor.rawValue) }
+        let lockToken = try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
+        defer { Self.unlock(lockToken) }
         guard Self.rootParentIsCurrent(lockAnchor, rootURL: rootURL),
               Self.layoutIsCurrent(layout, rootURL: rootURL),
               Self.directoryIsCurrent(shard, parent: layout.manifests, name: String(name.prefix(2))),
@@ -1872,7 +1876,7 @@ package actor CodeMapRootManifestStore {
                 O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC
             )
             guard descriptor >= 0 else { continue }
-            defer { Darwin.close(descriptor) }
+            defer { PlatformPOSIX.close(descriptor) }
             guard let current = try? Self.validatedFileIdentity(
                 descriptor,
                 parent: shard,
@@ -1982,7 +1986,7 @@ package actor CodeMapRootManifestStore {
         guard previousAttempt < Self.committedMaintenanceMaximumRetryCount else {
             committedMaintenanceDebt = .exhausted(work: work, attempt: previousAttempt)
             Self.logger.error(
-                "Committed manifest maintenance exhausted after \(previousAttempt, privacy: .public) attempts"
+                "Committed manifest maintenance exhausted after \(previousAttempt) attempts"
             )
             return
         }
@@ -2040,8 +2044,8 @@ package actor CodeMapRootManifestStore {
     ) async throws -> Bool {
         let layout = try Self.openLayout(rootURL: rootURL, lockedRoot: rootLockAnchor, create: false)
         await hooks.beforeMaintenanceLock()
-        try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
-        defer { Self.unlock(rootLockAnchor.rawValue) }
+        let lockToken = try Self.lock(rootLockAnchor.rawValue, operation: "manifest-anchor-lock")
+        defer { Self.unlock(lockToken) }
         guard Self.rootParentIsCurrent(lockAnchor, rootURL: rootURL),
               Self.layoutIsCurrent(layout, rootURL: rootURL)
         else {
@@ -2322,7 +2326,7 @@ package actor CodeMapRootManifestStore {
                     shardName: shardName,
                     name: name
                 )
-                Darwin.close(descriptor)
+                PlatformPOSIX.close(descriptor)
                 switch inspection {
                 case let .valid(summary, identity):
                     result.manifestCount = try Self.adding(result.manifestCount, 1)
@@ -2385,7 +2389,7 @@ package actor CodeMapRootManifestStore {
                 name: name,
                 expectedMode: Self.fileMode
             )
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             if let identity {
                 quarantineEntries.append((name, identity))
             }
@@ -2405,7 +2409,7 @@ package actor CodeMapRootManifestStore {
                     O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC
                 )
                 guard descriptor >= 0 else { continue }
-                defer { Darwin.close(descriptor) }
+                defer { PlatformPOSIX.close(descriptor) }
                 guard let current = try? Self.validatedFileIdentity(
                     descriptor,
                     parent: layout.quarantine,
@@ -2690,17 +2694,18 @@ package actor CodeMapRootManifestStore {
     }
 
     private static func openRootParent(_ rootURL: URL) throws -> ManifestDirectoryDescriptor {
-        let components = rootURL.path.split(separator: "/").map(String.init)
-        guard !components.isEmpty else { throw CodeMapRootManifestStoreError.invalidRoot }
-        var descriptor = open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard let (anchorPath, components) = rpceTraversalAnchor(forPOSIXPath: rootURL.path),
+              !components.isEmpty
+        else { throw CodeMapRootManifestStoreError.invalidRoot }
+        var descriptor = openat(AT_FDCWD, anchorPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else { throw ioError("root-anchor-open") }
         for component in components.dropLast() {
             guard isSafeComponent(component) else {
-                Darwin.close(descriptor)
+                PlatformPOSIX.close(descriptor)
                 throw CodeMapRootManifestStoreError.invalidRoot
             }
             let next = openat(descriptor, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             guard next >= 0 else {
                 if errno == ELOOP {
                     throw CodeMapRootManifestStoreError.insecureDirectory
@@ -2711,7 +2716,7 @@ package actor CodeMapRootManifestStore {
         }
         let identity = try directoryIdentity(descriptor)
         guard identity.type == mode_t(S_IFDIR) else {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw CodeMapRootManifestStoreError.insecureDirectory
         }
         return ManifestDirectoryDescriptor(rawValue: descriptor, identity: identity)
@@ -2729,17 +2734,18 @@ package actor CodeMapRootManifestStore {
     }
 
     private static func openVerifiedRoot(_ rootURL: URL) throws -> ManifestDirectoryDescriptor {
-        let components = rootURL.path.split(separator: "/").map(String.init)
-        guard !components.isEmpty else { throw CodeMapRootManifestStoreError.invalidRoot }
-        var descriptor = open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard let (anchorPath, components) = rpceTraversalAnchor(forPOSIXPath: rootURL.path),
+              !components.isEmpty
+        else { throw CodeMapRootManifestStoreError.invalidRoot }
+        var descriptor = openat(AT_FDCWD, anchorPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else { throw ioError("root-anchor-open") }
         for component in components {
             guard isSafeComponent(component) else {
-                Darwin.close(descriptor)
+                PlatformPOSIX.close(descriptor)
                 throw CodeMapRootManifestStoreError.invalidRoot
             }
             let next = openat(descriptor, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             guard next >= 0 else {
                 if errno == ELOOP {
                     throw CodeMapRootManifestStoreError.insecureDirectory
@@ -2750,7 +2756,7 @@ package actor CodeMapRootManifestStore {
         }
         let identity = try directoryIdentity(descriptor)
         guard identity.isPrivateDirectory else {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw CodeMapRootManifestStoreError.insecureDirectory
         }
         return ManifestDirectoryDescriptor(rawValue: descriptor, identity: identity)
@@ -2786,7 +2792,7 @@ package actor CodeMapRootManifestStore {
               let linked = try directoryIdentityAt(parent: parent, name: name),
               linked == identity
         else {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw CodeMapRootManifestStoreError.insecureDirectory
         }
         let directory = ManifestDirectoryDescriptor(rawValue: descriptor, identity: identity)
@@ -2968,7 +2974,7 @@ package actor CodeMapRootManifestStore {
         if descriptor < 0 {
             return false
         }
-        defer { Darwin.close(descriptor) }
+        defer { PlatformPOSIX.close(descriptor) }
         _ = try validatedFileIdentity(descriptor, parent: parent, name: name, expectedMode: fileMode)
         return try secureRemove(parent: parent, name: name, descriptor: descriptor)
     }
@@ -3016,7 +3022,7 @@ package actor CodeMapRootManifestStore {
         let duplicate = dup(directory.rawValue)
         guard duplicate >= 0 else { throw ioError("directory-dup") }
         guard let stream = fdopendir(duplicate) else {
-            Darwin.close(duplicate)
+            PlatformPOSIX.close(duplicate)
             throw ioError("directory-open-stream")
         }
         defer { closedir(stream) }
@@ -3070,7 +3076,7 @@ package actor CodeMapRootManifestStore {
         try data.withUnsafeBytes { bytes in
             var completed = 0
             while completed < bytes.count {
-                let count = Darwin.write(
+                let count = PlatformPOSIX.write(
                     descriptor,
                     bytes.baseAddress!.advanced(by: completed),
                     bytes.count - completed
@@ -3090,14 +3096,39 @@ package actor CodeMapRootManifestStore {
         }
     }
 
-    private static func lock(_ descriptor: Int32, operation: String) throws {
-        while flock(descriptor, LOCK_EX) != 0 {
-            guard errno == EINTR else { throw ioError(operation) }
-        }
+    private struct DirectoryLockToken {
+        let descriptor: Int32
+        let lockFileDescriptor: Int32
     }
 
-    private static func unlock(_ descriptor: Int32) {
-        while flock(descriptor, LOCK_UN) != 0, errno == EINTR {}
+    private static func lock(_ descriptor: Int32, operation: String) throws -> DirectoryLockToken {
+        while flock(descriptor, LOCK_EX) != 0 {
+            if errno == EINTR { continue }
+            // Windows LockFileEx refuses directory handles (EINVAL);
+            // lock a dedicated lock file inside the directory instead,
+            // which moves with the directory like the anchor itself.
+            // POSIX directory flock succeeds above, so this fallback
+            // never runs there.
+            let lockFileDescriptor = openat(descriptor, ".manifest-anchor.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+            guard lockFileDescriptor >= 0 else { throw ioError(operation) }
+            while flock(lockFileDescriptor, LOCK_EX) != 0 {
+                guard errno == EINTR else {
+                    PlatformPOSIX.close(lockFileDescriptor)
+                    throw ioError(operation)
+                }
+            }
+            return DirectoryLockToken(descriptor: descriptor, lockFileDescriptor: lockFileDescriptor)
+        }
+        return DirectoryLockToken(descriptor: descriptor, lockFileDescriptor: -1)
+    }
+
+    private static func unlock(_ token: DirectoryLockToken) {
+        if token.lockFileDescriptor >= 0 {
+            while flock(token.lockFileDescriptor, LOCK_UN) != 0, errno == EINTR {}
+            PlatformPOSIX.close(token.lockFileDescriptor)
+        } else {
+            while flock(token.descriptor, LOCK_UN) != 0, errno == EINTR {}
+        }
     }
 
     private static func adding(_ lhs: Int, _ rhs: Int) throws -> Int {
@@ -3148,7 +3179,7 @@ private final class ManifestDirectoryDescriptor {
         self.identity = identity
     }
 
-    deinit { Darwin.close(rawValue) }
+    deinit { PlatformPOSIX.close(rawValue) }
 }
 
 private final class ManifestFileDescriptor {
@@ -3160,7 +3191,7 @@ private final class ManifestFileDescriptor {
         self.identity = identity
     }
 
-    deinit { Darwin.close(rawValue) }
+    deinit { PlatformPOSIX.close(rawValue) }
 }
 
 private struct ManifestStoreLayout {
@@ -3201,10 +3232,17 @@ private struct ManifestDirectoryMutationIdentity: Equatable {
 
     init(_ status: stat) {
         linkCount = status.st_nlink
-        modificationSeconds = Int64(status.st_mtimespec.tv_sec)
-        modificationNanoseconds = Int64(status.st_mtimespec.tv_nsec)
-        statusChangeSeconds = Int64(status.st_ctimespec.tv_sec)
-        statusChangeNanoseconds = Int64(status.st_ctimespec.tv_nsec)
+        #if canImport(Darwin)
+            modificationSeconds = Int64(status.st_mtimespec.tv_sec)
+            modificationNanoseconds = Int64(status.st_mtimespec.tv_nsec)
+            statusChangeSeconds = Int64(status.st_ctimespec.tv_sec)
+            statusChangeNanoseconds = Int64(status.st_ctimespec.tv_nsec)
+        #else
+            modificationSeconds = Int64(status.st_mtim.tv_sec)
+            modificationNanoseconds = Int64(status.st_mtim.tv_nsec)
+            statusChangeSeconds = Int64(status.st_ctim.tv_sec)
+            statusChangeNanoseconds = Int64(status.st_ctim.tv_nsec)
+        #endif
     }
 }
 
@@ -3229,10 +3267,17 @@ private struct ManifestFileIdentity: Equatable {
         permissions = status.st_mode & mode_t(0o777)
         linkCount = status.st_nlink
         size = status.st_size
-        modificationSeconds = Int64(status.st_mtimespec.tv_sec)
-        modificationNanoseconds = Int64(status.st_mtimespec.tv_nsec)
-        statusChangeSeconds = Int64(status.st_ctimespec.tv_sec)
-        statusChangeNanoseconds = Int64(status.st_ctimespec.tv_nsec)
+        #if canImport(Darwin)
+            modificationSeconds = Int64(status.st_mtimespec.tv_sec)
+            modificationNanoseconds = Int64(status.st_mtimespec.tv_nsec)
+            statusChangeSeconds = Int64(status.st_ctimespec.tv_sec)
+            statusChangeNanoseconds = Int64(status.st_ctimespec.tv_nsec)
+        #else
+            modificationSeconds = Int64(status.st_mtim.tv_sec)
+            modificationNanoseconds = Int64(status.st_mtim.tv_nsec)
+            statusChangeSeconds = Int64(status.st_ctim.tv_sec)
+            statusChangeNanoseconds = Int64(status.st_ctim.tv_nsec)
+        #endif
     }
 
     func sameObject(as other: ManifestFileIdentity) -> Bool {

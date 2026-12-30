@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
 
 // MARK: - VCS Resolved Repo
@@ -192,7 +193,7 @@ public actor VCSService {
         } else {
             // JJ resolves secondary-workspace pointers relative to .jj, without trimming bytes.
             guard let path = readScopedMetadata(repoEntry, roots: roots) else { return false }
-            repo = path.hasPrefix("/") ? URL(fileURLWithPath: path) : jjDirectory.appendingPathComponent(path)
+            repo = PlatformPath.isAbsoluteNativePath(path) ? URL(fileURLWithPath: path) : jjDirectory.appendingPathComponent(path)
         }
         guard isScopedJJMetadataPath(repo, roots: roots),
               FileManager.default.fileExists(atPath: repo.path, isDirectory: &isDirectory), isDirectory.boolValue
@@ -207,7 +208,7 @@ public actor VCSService {
         guard backend == "git",
               let path = readScopedMetadata(store.appendingPathComponent("git_target"), roots: roots)
         else { return false }
-        let target = path.hasPrefix("/") ? URL(fileURLWithPath: path) : store.appendingPathComponent(path)
+        let target = PlatformPath.isAbsoluteNativePath(path) ? URL(fileURLWithPath: path) : store.appendingPathComponent(path)
         guard isScopedJJMetadataPath(target, roots: roots),
               FileManager.default.fileExists(atPath: target.path, isDirectory: &isDirectory)
         else { return false }
@@ -222,7 +223,7 @@ public actor VCSService {
         let commonFile = target.appendingPathComponent("commondir")
         if FileManager.default.fileExists(atPath: commonFile.path) {
             guard let commonPath = readScopedMetadata(commonFile, roots: roots, trimLineEndings: true) else { return false }
-            let common = commonPath.hasPrefix("/") ? URL(fileURLWithPath: commonPath) : target.appendingPathComponent(commonPath)
+            let common = PlatformPath.isAbsoluteNativePath(commonPath) ? URL(fileURLWithPath: commonPath) : target.appendingPathComponent(commonPath)
             return isScopedJJMetadataPath(common, roots: roots)
         }
         return true

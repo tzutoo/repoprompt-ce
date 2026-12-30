@@ -1,5 +1,5 @@
-import CryptoKit
 import Foundation
+import RepoPromptPlatform
 
 package struct GitDiffSnapshotStore {
     package init() {}
@@ -1073,8 +1073,7 @@ package struct GitDiffSnapshotStore {
     }
 
     private static func sha256Hex(_ data: Data) -> String {
-        let digest = SHA256.hash(data: data)
-        return digest.map { String(format: "%02x", $0) }.joined()
+        PlatformCrypto.sha256Hex(data)
     }
 }
 

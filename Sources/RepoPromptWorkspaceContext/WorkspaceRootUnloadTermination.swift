@@ -1,5 +1,8 @@
 import Foundation
-import os
+#if canImport(os)
+    import os
+#endif
+import RepoPromptPlatform
 
 package struct WorkspaceRootUnloadTerminationPolicy: @unchecked Sendable {
     static let productionGraceNanoseconds: UInt64 = 5_000_000_000
@@ -120,21 +123,40 @@ enum WorkspaceRootUnloadBoundedWait {
 }
 
 enum WorkspaceRootUnloadDiagnosticsLog {
-    private static let logger = Logger(
-        subsystem: "com.repoprompt.workspace",
-        category: "RootUnloadTermination"
-    )
+    #if canImport(os)
+        private static let logger = Logger(
+            subsystem: "com.repoprompt.workspace",
+            category: "RootUnloadTermination"
+        )
+    #else
+        private static let logger = PlatformLogger(
+            subsystem: "com.repoprompt.workspace",
+            category: "RootUnloadTermination"
+        )
+    #endif
 
     static func record(_ diagnostics: WorkspaceRootUnloadTerminationDiagnostics) {
         for report in diagnostics.publisherIngressReports where report.outcome == .forced || report.outcome == .superseded {
-            logger.fault(
-                "Publisher ingress termination root=\(report.rootID.uuidString, privacy: .public) outcome=\(report.outcome.rawValue, privacy: .public) graceNs=\(report.graceNanoseconds, privacy: .public) accepted=\(report.acceptedServicePublicationSequence, privacy: .public) applied=\(report.appliedServicePublicationSequence, privacy: .public) gap=\(report.acceptedAppliedSequenceGap, privacy: .public) queued=\(report.queuedPublicationCount, privacy: .public) applying=\(report.applyingPublicationCount, privacy: .public) waiters=\(report.waiterCount, privacy: .public) oldestMs=\(report.oldestOutstandingPublicationAgeMilliseconds ?? 0, privacy: .public)"
-            )
+            #if canImport(os)
+                logger.fault(
+                    "Publisher ingress termination root=\(report.rootID.uuidString, privacy: .public) outcome=\(report.outcome.rawValue, privacy: .public) graceNs=\(report.graceNanoseconds, privacy: .public) accepted=\(report.acceptedServicePublicationSequence, privacy: .public) applied=\(report.appliedServicePublicationSequence, privacy: .public) gap=\(report.acceptedAppliedSequenceGap, privacy: .public) queued=\(report.queuedPublicationCount, privacy: .public) applying=\(report.applyingPublicationCount, privacy: .public) waiters=\(report.waiterCount, privacy: .public) oldestMs=\(report.oldestOutstandingPublicationAgeMilliseconds ?? 0, privacy: .public)"
+                )
+            #else
+                logger.fault(
+                    "Publisher ingress termination root=\(report.rootID.uuidString) outcome=\(report.outcome.rawValue) graceNs=\(report.graceNanoseconds) accepted=\(report.acceptedServicePublicationSequence) applied=\(report.appliedServicePublicationSequence) gap=\(report.acceptedAppliedSequenceGap) queued=\(report.queuedPublicationCount) applying=\(report.applyingPublicationCount) waiters=\(report.waiterCount) oldestMs=\(report.oldestOutstandingPublicationAgeMilliseconds ?? 0)"
+                )
+            #endif
         }
         for report in diagnostics.watcherStopReports where report.outcome == .timedOut {
-            logger.fault(
-                "Watcher stop timed out root=\(report.rootID.uuidString, privacy: .public) path=\(report.rootPath, privacy: .private(mask: .hash)) graceNs=\(report.graceNanoseconds, privacy: .public); caller continued without claiming synchronous FSEvents interruption"
-            )
+            #if canImport(os)
+                logger.fault(
+                    "Watcher stop timed out root=\(report.rootID.uuidString, privacy: .public) path=\(report.rootPath, privacy: .private(mask: .hash)) graceNs=\(report.graceNanoseconds, privacy: .public); caller continued without claiming synchronous FSEvents interruption"
+                )
+            #else
+                logger.fault(
+                    "Watcher stop timed out root=\(report.rootID.uuidString) graceNs=\(report.graceNanoseconds); caller continued without claiming synchronous watcher interruption"
+                )
+            #endif
         }
     }
 }

@@ -1,9 +1,17 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
-import os
+#if canImport(os)
+    import os
+#endif
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
+import RepoPromptMCPCore
+import RepoPromptPlatform
 import RepoPromptProcess
 
 extension ACPAgentSessionController {
@@ -30,7 +38,7 @@ extension ACPAgentSessionController {
             // zero/invalid current-state claims must not resurrect that stale prompt.
             let contextCount = meta?["totalTokens"] ?? meta?["inputTokens"]
             if let number = contextCount as? NSNumber,
-               CFGetTypeID(number) != CFBooleanGetTypeID(),
+               !PlatformJSON.isBoolean(number),
                let count = number as? Int, count > 0
             {
                 contextUsedTokens = count
@@ -105,7 +113,7 @@ extension ACPAgentSessionController {
         case let value as Int:
             return .int(value)
         case let value as NSNumber:
-            if CFGetTypeID(value) == CFBooleanGetTypeID() {
+            if PlatformJSON.isBoolean(value) {
                 return nil
             }
             let doubleValue = value.doubleValue
@@ -1028,15 +1036,25 @@ extension ACPAgentSessionController {
 
             rawACPCaptureWriteLock.lock()
             defer { rawACPCaptureWriteLock.unlock() }
-            let descriptor = Darwin.open(
-                url.path,
-                O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW,
-                mode_t(0o600)
-            )
-            guard descriptor >= 0 else { return }
-            defer { _ = Darwin.close(descriptor) }
-            guard fchmod(descriptor, mode_t(0o600)) == 0 else { return }
-            try? FDWriteSupport.writeAll(data, to: descriptor)
+            #if canImport(Darwin) || canImport(Glibc)
+                let descriptor = PlatformPOSIX.open(
+                    url.path,
+                    O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW,
+                    mode_t(0o600)
+                )
+                guard descriptor >= 0 else { return }
+                defer { _ = PlatformPOSIX.close(descriptor) }
+                guard fchmod(descriptor, mode_t(0o600)) == 0 else { return }
+                try? FDWriteSupport.writeAll(data, to: descriptor)
+            #else
+                if let handle = try? FileHandle(forWritingTo: url) {
+                    defer { try? handle.close() }
+                    _ = try? handle.seekToEnd()
+                    try? handle.write(contentsOf: data)
+                } else {
+                    try? data.write(to: url, options: .atomic)
+                }
+            #endif
         }
 
         static func sanitizeRawCaptureDictionary(_ dictionary: [String: Any]) -> [String: Any] {

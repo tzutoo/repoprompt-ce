@@ -3,46 +3,52 @@ import Foundation
 import XCTest
 
 final class WorkspaceExactRootPolicyTests: XCTestCase {
-    func testRootSetNormalizesSpellingAndPreservesDeterministicCase() {
-        let key = WorkspaceRootSetKey(paths: [
-            "/tmp/z/",
-            "  /tmp/A/../B  ",
-            "/tmp/b",
-            "/tmp/C/./",
-            "\n\t"
-        ])
+    #if !os(Windows) // POSIX path-spelling grammar; Windows native paths need drive roots
+        func testRootSetNormalizesSpellingAndPreservesDeterministicCase() {
+            let key = WorkspaceRootSetKey(paths: [
+                "/tmp/z/",
+                "  /tmp/A/../B  ",
+                "/tmp/b",
+                "/tmp/C/./",
+                "\n\t"
+            ])
 
-        let reversed = WorkspaceRootSetKey(paths: [
-            "/tmp/C/./",
-            "/tmp/b",
-            "/tmp/A/../B",
-            "/tmp/z/"
-        ])
+            let reversed = WorkspaceRootSetKey(paths: [
+                "/tmp/C/./",
+                "/tmp/b",
+                "/tmp/A/../B",
+                "/tmp/z/"
+            ])
 
-        XCTAssertEqual(key.normalizedPaths, ["/tmp/B", "/tmp/C", "/tmp/z"])
-        XCTAssertEqual(reversed.normalizedPaths, key.normalizedPaths)
-    }
+            XCTAssertEqual(key.normalizedPaths, ["/tmp/B", "/tmp/C", "/tmp/z"])
+            XCTAssertEqual(reversed.normalizedPaths, key.normalizedPaths)
+        }
+    #endif
 
-    func testRootSetExpandsTildeBeforeStandardizing() {
-        let expected = URL(
-            fileURLWithPath: ("~/Projects/../Repo" as NSString).expandingTildeInPath
-        ).standardizedFileURL.path
+    #if !os(Windows) // POSIX path-spelling grammar; Windows native paths need drive roots
+        func testRootSetExpandsTildeBeforeStandardizing() {
+            let expected = URL(
+                fileURLWithPath: ("~/Projects/../Repo" as NSString).expandingTildeInPath
+            ).standardizedFileURL.path
 
-        XCTAssertEqual(
-            WorkspaceRootSetKey(paths: ["  ~/Projects/../Repo  "]).normalizedPaths,
-            [expected]
-        )
-    }
+            XCTAssertEqual(
+                WorkspaceRootSetKey(paths: ["  ~/Projects/../Repo  "]).normalizedPaths,
+                [expected]
+            )
+        }
+    #endif
 
-    func testRootSetEqualityAndHashIgnoreCaseWhileKeepingCanonicalSpelling() {
-        let uppercase = WorkspaceRootSetKey(paths: ["/tmp/Repo", "/tmp/Other"])
-        let lowercase = WorkspaceRootSetKey(paths: ["/TMP/repo", "/TMP/other"])
+    #if !os(Windows) // POSIX path-spelling grammar; Windows native paths need drive roots
+        func testRootSetEqualityAndHashIgnoreCaseWhileKeepingCanonicalSpelling() {
+            let uppercase = WorkspaceRootSetKey(paths: ["/tmp/Repo", "/tmp/Other"])
+            let lowercase = WorkspaceRootSetKey(paths: ["/TMP/repo", "/TMP/other"])
 
-        XCTAssertEqual(uppercase, lowercase)
-        XCTAssertEqual(Set([uppercase, lowercase]).count, 1)
-        XCTAssertEqual(uppercase.normalizedPaths, ["/tmp/Other", "/tmp/Repo"])
-        XCTAssertEqual(lowercase.normalizedPaths, ["/TMP/other", "/TMP/repo"])
-    }
+            XCTAssertEqual(uppercase, lowercase)
+            XCTAssertEqual(Set([uppercase, lowercase]).count, 1)
+            XCTAssertEqual(uppercase.normalizedPaths, ["/tmp/Other", "/tmp/Repo"])
+            XCTAssertEqual(lowercase.normalizedPaths, ["/TMP/other", "/TMP/repo"])
+        }
+    #endif
 
     func testContainsExactRootMatchesOneRootRatherThanContainmentOrWholeSetEquality() {
         let rawWorkspaceRoots = ["/tmp/One", "/tmp/Two"]
@@ -73,28 +79,30 @@ final class WorkspaceExactRootPolicyTests: XCTestCase {
         )
     }
 
-    func testCanonicalComparisonPathIsNotSilentlyNormalizedAtRuntimeBoundary() {
-        let rawPaths = ["  /tmp/Parent/../Root/  "]
+    #if !os(Windows) // POSIX path-spelling grammar; Windows native paths need drive roots
+        func testCanonicalComparisonPathIsNotSilentlyNormalizedAtRuntimeBoundary() {
+            let rawPaths = ["  /tmp/Parent/../Root/  "]
 
-        XCTAssertTrue(
-            WorkspaceExactRootPath.contains(
-                canonicalComparisonPath: "/tmp/root",
-                in: rawPaths
+            XCTAssertTrue(
+                WorkspaceExactRootPath.contains(
+                    canonicalComparisonPath: "/tmp/root",
+                    in: rawPaths
+                )
             )
-        )
-        XCTAssertFalse(
-            WorkspaceExactRootPath.contains(
-                canonicalComparisonPath: "/tmp/Root/",
-                in: rawPaths
+            XCTAssertFalse(
+                WorkspaceExactRootPath.contains(
+                    canonicalComparisonPath: "/tmp/Root/",
+                    in: rawPaths
+                )
             )
-        )
-        XCTAssertFalse(
-            WorkspaceExactRootPath.contains(
-                canonicalComparisonPath: " /tmp/root ",
-                in: rawPaths
+            XCTAssertFalse(
+                WorkspaceExactRootPath.contains(
+                    canonicalComparisonPath: " /tmp/root ",
+                    in: rawPaths
+                )
             )
-        )
-    }
+        }
+    #endif
 
     func testExactRootCandidateRankIsDeterministicAcrossEveryTieBreaker() throws {
         let earlierID = try XCTUnwrap(UUID(uuidString: "00000000-0000-0000-0000-000000000001"))

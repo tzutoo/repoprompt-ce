@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
@@ -304,13 +308,17 @@ package final class GrokBuildOneShotHeadlessAgentProvider: HeadlessAgentProvider
     }
 
     private static func resolvedRequestDirectory(_ directory: URL) throws -> URL {
-        // Foundation can shorten /private/var back to /var while resolving symlinks.
-        // Grok uses the physical getcwd path, so preserve POSIX realpath's spelling.
-        guard let path = realpath(directory.path, nil) else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
-        defer { free(path) }
-        return URL(fileURLWithPath: String(cString: path), isDirectory: true)
+        #if canImport(Darwin) || canImport(Glibc)
+            // Foundation can shorten /private/var back to /var while resolving symlinks.
+            // Grok uses the physical getcwd path, so preserve POSIX realpath's spelling.
+            guard let path = realpath(directory.path, nil) else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            defer { free(path) }
+            return URL(fileURLWithPath: String(cString: path), isDirectory: true)
+        #else
+            return directory.resolvingSymlinksInPath().standardizedFileURL
+        #endif
     }
 
     private static func sessionsRoot(promptDirectory: URL, environment: [String: String]) -> URL {

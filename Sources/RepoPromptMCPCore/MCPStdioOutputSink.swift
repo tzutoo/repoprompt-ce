@@ -1,5 +1,10 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptPlatform
 
 /// The physical stdout boundary. A blocked write may suspend, but frame ownership stays with the transport.
 protocol MCPStdioOutputSink: Sendable {
@@ -26,15 +31,10 @@ struct MCPStdioFileDescriptorOutputSink: MCPStdioOutputSink {
     let pollIntervalMilliseconds: Int32
 
     func prepare() throws {
-        signal(SIGPIPE, SIG_IGN)
-        var noSigPipe: Int32 = 1
-        guard setsockopt(
-            descriptor,
-            SOL_SOCKET,
-            SO_NOSIGPIPE,
-            &noSigPipe,
-            socklen_t(MemoryLayout<Int32>.size)
-        ) == 0 || errno == ENOTSOCK else {
+        #if !os(Windows)
+            signal(SIGPIPE, SIG_IGN)
+        #endif
+        guard PlatformPOSIX.disableSigPipe(descriptor) == 0 || errno == ENOTSOCK else {
             throw MCPStdioServerTransport.TerminalError.stdoutWrite(errno: errno, bytesWritten: 0, totalBytes: 0)
         }
         let flags = fcntl(descriptor, F_GETFL)
@@ -44,7 +44,7 @@ struct MCPStdioFileDescriptorOutputSink: MCPStdioOutputSink {
     }
 
     func write(_ bytes: UnsafeRawBufferPointer) -> MCPStdioWriteResult {
-        let count = Darwin.write(descriptor, bytes.baseAddress, bytes.count)
+        let count = PlatformPOSIX.write(descriptor, bytes.baseAddress, bytes.count)
         if count > 0 {
             return .wrote(count)
         }

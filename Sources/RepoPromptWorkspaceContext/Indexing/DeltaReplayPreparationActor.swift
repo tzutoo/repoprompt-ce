@@ -1,12 +1,13 @@
 import Foundation
 import RepoPromptFileSystem
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
-#if DEBUG || EDIT_FLOW_PERF
+#if (DEBUG || EDIT_FLOW_PERF) && canImport(os)
     import os
 #endif
 
 package enum RepoFileReplayPerf {
-    #if DEBUG || EDIT_FLOW_PERF
+    #if (DEBUG || EDIT_FLOW_PERF) && canImport(os)
         package typealias State = OSSignpostIntervalState
         static let signposter = OSSignposter(subsystem: "com.repoprompt.workspace", category: "file-replay")
         static var isEnabled: Bool {
@@ -114,7 +115,7 @@ package enum FileSystemDeltaPreparation {
         inRoot standardizedRoot: String
     ) -> (relativePath: String, absolutePath: String)? {
         let rawRelativePath = rawRelativePath(for: delta)
-        guard !rawRelativePath.hasPrefix("/") else { return nil }
+        guard !PlatformPath.isAbsoluteNativePath(rawRelativePath) else { return nil }
         let relativePath = standardizedRelativePath(for: delta)
         let joined = StandardizedPath.join(
             standardizedRoot: standardizedRoot,

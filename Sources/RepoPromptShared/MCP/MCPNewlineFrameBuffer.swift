@@ -2,8 +2,10 @@ import Foundation
 
 #if canImport(Darwin)
     import Darwin
-#else
+#elseif canImport(Glibc)
     import Glibc
+#elseif canImport(ucrt)
+    import ucrt
 #endif
 
 /// Queue-owned newline framing shared by app and CLI transports. An incomplete frame's

@@ -175,8 +175,13 @@ package enum RuntimeCodeSigningPolicy {
         signingInfo: RuntimeCodeSigningInfo,
         localSigningContext: RuntimeLocalSigningContext
     ) -> RuntimeSecureStorageDecision {
-        decision(
-            signingModeMarker: Bundle.main.object(forInfoDictionaryKey: signingModePlistKey) as? String,
+        #if os(macOS)
+            let signingModeMarker = Bundle.main.object(forInfoDictionaryKey: signingModePlistKey) as? String
+        #else
+            let signingModeMarker: String? = nil
+        #endif
+        return decision(
+            signingModeMarker: signingModeMarker,
             debugStorageMarker: currentDebugStorageMarker(),
             signingInfo: signingInfo,
             localSigningContext: localSigningContext
@@ -273,7 +278,11 @@ package enum RuntimeCodeSigningPolicy {
         if let environmentMarker = normalized(ProcessInfo.processInfo.environment[debugStoragePlistKey]) {
             return environmentMarker
         }
-        return Bundle.main.object(forInfoDictionaryKey: debugStoragePlistKey) as? String
+        #if os(macOS)
+            return Bundle.main.object(forInfoDictionaryKey: debugStoragePlistKey) as? String
+        #else
+            return nil
+        #endif
     }
 
     private static func matches(

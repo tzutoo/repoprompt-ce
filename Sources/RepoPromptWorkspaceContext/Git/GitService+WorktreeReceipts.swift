@@ -3,6 +3,10 @@ import Foundation
 import RepoPromptInstrumentation
 import RepoPromptVCS
 
+#if !canImport(Darwin)
+    private let NSEC_PER_SEC: UInt64 = 1_000_000_000
+#endif
+
 // MARK: - Workspace-Integrated Worktree Creation Result
 
 package struct WorkspaceGitWorktreeCreateResult: Equatable {

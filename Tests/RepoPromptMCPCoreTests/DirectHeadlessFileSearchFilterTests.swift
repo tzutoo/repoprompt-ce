@@ -148,6 +148,11 @@ final class DirectHeadlessFileSearchFilterTests: XCTestCase {
 
     func testAbsoluteRootAndSuffixGlobFiltersWithLiteralRootMetacharacters() async throws {
         for name in ["repo[1]", "repo?", "repo*"] {
+            #if os(Windows)
+                // `*` and `?` are invalid Windows filename characters and
+                // cannot name a fixture root there.
+                guard name == "repo[1]" else { continue }
+            #endif
             let fixture = try Fixture(rootName: name)
             defer { fixture.remove() }
             let service = Self.service(roots: [fixture.root])

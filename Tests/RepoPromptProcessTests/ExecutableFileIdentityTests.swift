@@ -1,40 +1,46 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 @testable import RepoPromptProcess
 import XCTest
 
 final class ExecutableFileIdentityTests: XCTestCase {
-    func testPermitsHomebrewAdminGroupWritableDirectoryForCanonicalInstallAncestors() {
-        let effectiveUID: uid_t = 501
-        let cases: [(canonicalPath: String, directoryPath: String, ownerUID: uid_t)] = [
-            ("/opt/homebrew/Cellar/opencode/1.0/bin/opencode", "/opt/homebrew", 0),
-            ("/opt/homebrew/Cellar/opencode/1.0/bin/opencode", "/opt/homebrew/Cellar", effectiveUID),
-            ("/opt/homebrew/Cellar/opencode/1.0/bin/opencode", "/opt/homebrew/Cellar/opencode/1.0/bin", 0),
-            ("/usr/local/Cellar/opencode/1.0/bin/opencode", "/usr/local", 0),
-            ("/usr/local/Cellar/opencode/1.0/bin/opencode", "/usr/local/Cellar", effectiveUID),
-            ("/usr/local/Cellar/opencode/1.0/bin/opencode", "/usr/local/Cellar/opencode/1.0/bin", 0),
-            ("/opt/homebrew/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/opt/homebrew", 0),
-            ("/opt/homebrew/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/opt/homebrew/Caskroom", effectiveUID),
-            ("/opt/homebrew/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/opt/homebrew/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers", 0),
-            ("/usr/local/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/usr/local", 0),
-            ("/usr/local/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/usr/local/Caskroom", effectiveUID),
-            ("/usr/local/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/usr/local/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers", 0)
-        ]
+    #if !os(Windows) // POSIX shell/permission fixture; no /bin/sh on Windows
+        func testPermitsHomebrewAdminGroupWritableDirectoryForCanonicalInstallAncestors() {
+            let effectiveUID: uid_t = 501
+            let cases: [(canonicalPath: String, directoryPath: String, ownerUID: uid_t)] = [
+                ("/opt/homebrew/Cellar/opencode/1.0/bin/opencode", "/opt/homebrew", 0),
+                ("/opt/homebrew/Cellar/opencode/1.0/bin/opencode", "/opt/homebrew/Cellar", effectiveUID),
+                ("/opt/homebrew/Cellar/opencode/1.0/bin/opencode", "/opt/homebrew/Cellar/opencode/1.0/bin", 0),
+                ("/usr/local/Cellar/opencode/1.0/bin/opencode", "/usr/local", 0),
+                ("/usr/local/Cellar/opencode/1.0/bin/opencode", "/usr/local/Cellar", effectiveUID),
+                ("/usr/local/Cellar/opencode/1.0/bin/opencode", "/usr/local/Cellar/opencode/1.0/bin", 0),
+                ("/opt/homebrew/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/opt/homebrew", 0),
+                ("/opt/homebrew/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/opt/homebrew/Caskroom", effectiveUID),
+                ("/opt/homebrew/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/opt/homebrew/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers", 0),
+                ("/usr/local/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/usr/local", 0),
+                ("/usr/local/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/usr/local/Caskroom", effectiveUID),
+                ("/usr/local/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers/agy", "/usr/local/Caskroom/antigravity-cli/1.5.13/.homebrew-command-wrappers", 0)
+            ]
 
-        for testCase in cases {
-            XCTAssertTrue(
-                ExecutableFileIdentity.permitsAdminGroupWritableDirectory(
-                    canonicalPath: testCase.canonicalPath,
-                    directoryPath: testCase.directoryPath,
-                    mode: 0o775,
-                    ownerUID: testCase.ownerUID,
-                    groupGID: 80,
-                    effectiveUID: effectiveUID
-                ),
-                "Expected Homebrew directory to be permitted: \(testCase.directoryPath)"
-            )
+            for testCase in cases {
+                XCTAssertTrue(
+                    ExecutableFileIdentity.permitsAdminGroupWritableDirectory(
+                        canonicalPath: testCase.canonicalPath,
+                        directoryPath: testCase.directoryPath,
+                        mode: 0o775,
+                        ownerUID: testCase.ownerUID,
+                        groupGID: 80,
+                        effectiveUID: effectiveUID
+                    ),
+                    "Expected Homebrew directory to be permitted: \(testCase.directoryPath)"
+                )
+            }
         }
-    }
+    #endif
 
     func testPermitsHomebrewAdminGroupWritableDirectoryRejectsTrustBoundaryViolations() {
         let canonicalPath = "/opt/homebrew/Cellar/opencode/1.0/bin/opencode"
@@ -74,18 +80,20 @@ final class ExecutableFileIdentityTests: XCTestCase {
         }
     }
 
-    func testPermitsRootOwnedAdminGroupWritableApplicationsAncestor() {
-        XCTAssertTrue(
-            ExecutableFileIdentity.permitsAdminGroupWritableDirectory(
-                canonicalPath: "/Applications/Antigravity.app/Contents/Resources/app/bin/antigravity",
-                directoryPath: "/Applications",
-                mode: 0o775,
-                ownerUID: 0,
-                groupGID: 80,
-                effectiveUID: 501
+    #if !os(Windows) // POSIX shell/permission fixture; no /bin/sh on Windows
+        func testPermitsRootOwnedAdminGroupWritableApplicationsAncestor() {
+            XCTAssertTrue(
+                ExecutableFileIdentity.permitsAdminGroupWritableDirectory(
+                    canonicalPath: "/Applications/Antigravity.app/Contents/Resources/app/bin/antigravity",
+                    directoryPath: "/Applications",
+                    mode: 0o775,
+                    ownerUID: 0,
+                    groupGID: 80,
+                    effectiveUID: 501
+                )
             )
-        )
-    }
+        }
+    #endif
 
     func testApplicationsExceptionRejectsTrustBoundaryViolations() {
         let canonicalPath = "/Applications/Antigravity.app/Contents/MacOS/Antigravity"
@@ -118,55 +126,61 @@ final class ExecutableFileIdentityTests: XCTestCase {
         }
     }
 
-    func testCaptureForTrustedPathLaunchRejectsSymlinkEscapeIntoGroupWritableDirectory() throws {
-        let root = try makeTestDirectory(name: "ExecutableFileIdentitySymlinkEscape")
-        let trustedDirectory = root.appendingPathComponent("trusted", isDirectory: true)
-        let escapedDirectory = root.appendingPathComponent("escaped", isDirectory: true)
-        try FileManager.default.createDirectory(at: trustedDirectory, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: escapedDirectory, withIntermediateDirectories: true)
-        let escapedExecutable = escapedDirectory.appendingPathComponent("opencode")
-        try "#!/bin/sh\nexit 0\n".write(to: escapedExecutable, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: escapedExecutable.path)
-        try FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: escapedDirectory.path)
-        let canonicalEscapedDirectory = try XCTUnwrap(realpathString(escapedDirectory.path))
+    #if !os(Windows)
+        func testCaptureForTrustedPathLaunchRejectsSymlinkEscapeIntoGroupWritableDirectory() throws {
+            let root = try makeTestDirectory(name: "ExecutableFileIdentitySymlinkEscape")
+            let trustedDirectory = root.appendingPathComponent("trusted", isDirectory: true)
+            let escapedDirectory = root.appendingPathComponent("escaped", isDirectory: true)
+            try FileManager.default.createDirectory(at: trustedDirectory, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: escapedDirectory, withIntermediateDirectories: true)
+            let escapedExecutable = escapedDirectory.appendingPathComponent("opencode")
+            try "#!/bin/sh\nexit 0\n".write(to: escapedExecutable, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: escapedExecutable.path)
+            try FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: escapedDirectory.path)
+            let canonicalEscapedDirectory = try XCTUnwrap(realpathString(escapedDirectory.path))
 
-        let alias = trustedDirectory.appendingPathComponent("opencode")
-        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: escapedExecutable)
+            let alias = trustedDirectory.appendingPathComponent("opencode")
+            try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: escapedExecutable)
 
-        XCTAssertThrowsError(try ExecutableFileIdentity.captureForTrustedPathLaunch(atPath: alias.path)) { error in
-            guard case let ExecutableFileIdentityError.untrustedWritableDirectory(path, _) = error else {
-                return XCTFail("Unexpected error: \(error)")
+            XCTAssertThrowsError(try ExecutableFileIdentity.captureForTrustedPathLaunch(atPath: alias.path)) { error in
+                guard case let ExecutableFileIdentityError.untrustedWritableDirectory(path, _) = error else {
+                    return XCTFail("Unexpected error: \(error)")
+                }
+                XCTAssertEqual(path, canonicalEscapedDirectory)
             }
-            XCTAssertEqual(path, canonicalEscapedDirectory)
         }
-    }
+    #endif
 
-    func testDirectoryHasNoExtendedACLAcceptsCleanDirectory() throws {
-        let directory = try makeTestDirectory(name: "ExecutableFileIdentityCleanACL")
-        try FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: directory.path)
-
-        XCTAssertTrue(ExecutableFileIdentity.directoryHasNoExtendedACL(atPath: directory.path))
-        XCTAssertEqual(try posixPermissions(of: directory), 0o775)
-    }
-
-    func testDirectoryHasNoExtendedACLRejectsExtendedEntriesWhilePreservingPOSIXMode() throws {
-        let entries = [
-            "user:nobody allow add_file,delete_child",
-            "user:nobody allow read"
-        ]
-
-        for entry in entries {
-            let directory = try makeTestDirectory(name: "ExecutableFileIdentityExtendedACL")
+    #if !os(Windows)
+        func testDirectoryHasNoExtendedACLAcceptsCleanDirectory() throws {
+            let directory = try makeTestDirectory(name: "ExecutableFileIdentityCleanACL")
             try FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: directory.path)
-            try addExtendedACL(entry, to: directory)
 
+            XCTAssertTrue(ExecutableFileIdentity.directoryHasNoExtendedACL(atPath: directory.path))
             XCTAssertEqual(try posixPermissions(of: directory), 0o775)
-            XCTAssertFalse(
-                ExecutableFileIdentity.directoryHasNoExtendedACL(atPath: directory.path),
-                "Expected extended ACL to be rejected: \(entry)"
-            )
         }
-    }
+    #endif
+
+    #if canImport(Darwin) // chmod +a extended ACLs are macOS-only
+        func testDirectoryHasNoExtendedACLRejectsExtendedEntriesWhilePreservingPOSIXMode() throws {
+            let entries = [
+                "user:nobody allow add_file,delete_child",
+                "user:nobody allow read"
+            ]
+
+            for entry in entries {
+                let directory = try makeTestDirectory(name: "ExecutableFileIdentityExtendedACL")
+                try FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: directory.path)
+                try addExtendedACL(entry, to: directory)
+
+                XCTAssertEqual(try posixPermissions(of: directory), 0o775)
+                XCTAssertFalse(
+                    ExecutableFileIdentity.directoryHasNoExtendedACL(atPath: directory.path),
+                    "Expected extended ACL to be rejected: \(entry)"
+                )
+            }
+        }
+    #endif
 
     func testDirectoryHasNoExtendedACLFailsClosedForMissingNonDirectoryAndSymlinkPaths() throws {
         let root = try makeTestDirectory(name: "ExecutableFileIdentityInvalidACLPaths")
@@ -182,35 +196,37 @@ final class ExecutableFileIdentityTests: XCTestCase {
         XCTAssertFalse(ExecutableFileIdentity.directoryHasNoExtendedACL(atPath: symlink.path))
     }
 
-    private func realpathString(_ path: String) -> String? {
-        path.withCString { cPath in
-            guard let resolved = realpath(cPath, nil) else { return nil }
-            defer { free(resolved) }
-            return String(cString: resolved)
+    #if !os(Windows)
+        private func realpathString(_ path: String) -> String? {
+            path.withCString { cPath in
+                guard let resolved = realpath(cPath, nil) else { return nil }
+                defer { free(resolved) }
+                return String(cString: resolved)
+            }
         }
-    }
 
-    private func addExtendedACL(_ entry: String, to directory: URL) throws {
-        let process = Process()
-        let standardError = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/bin/chmod")
-        process.arguments = ["+a", entry, directory.path]
-        process.standardError = standardError
-        try process.run()
-        process.waitUntilExit()
+        private func addExtendedACL(_ entry: String, to directory: URL) throws {
+            let process = Process()
+            let standardError = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/bin/chmod")
+            process.arguments = ["+a", entry, directory.path]
+            process.standardError = standardError
+            try process.run()
+            process.waitUntilExit()
 
-        guard process.terminationStatus == 0 else {
-            let error = standardError.fileHandleForReading.readDataToEndOfFile()
-            throw NSError(
-                domain: "ExecutableFileIdentityTests.chmod",
-                code: Int(process.terminationStatus),
-                userInfo: [NSLocalizedDescriptionKey: String(decoding: error, as: UTF8.self)]
-            )
+            guard process.terminationStatus == 0 else {
+                let error = standardError.fileHandleForReading.readDataToEndOfFile()
+                throw NSError(
+                    domain: "ExecutableFileIdentityTests.chmod",
+                    code: Int(process.terminationStatus),
+                    userInfo: [NSLocalizedDescriptionKey: String(decoding: error, as: UTF8.self)]
+                )
+            }
         }
-    }
 
-    private func posixPermissions(of url: URL) throws -> Int {
-        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        return try XCTUnwrap(attributes[.posixPermissions] as? NSNumber).intValue & 0o777
-    }
+        private func posixPermissions(of url: URL) throws -> Int {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            return try XCTUnwrap(attributes[.posixPermissions] as? NSNumber).intValue & 0o777
+        }
+    #endif
 }

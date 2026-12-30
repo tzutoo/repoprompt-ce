@@ -1,7 +1,9 @@
 @testable import RepoPromptDomainRuntime
 import XCTest
 
-@MainActor
+#if canImport(Darwin)
+    @MainActor
+#endif
 final class DiffChunkTextApplierTests: XCTestCase {
     func testAdjustsLaterStartLineForCumulativeOffsets() throws {
         let scenarios: [(name: String, chunks: [DiffChunk], expected: String)] = [
@@ -42,10 +44,15 @@ final class DiffChunkTextApplierTests: XCTestCase {
         ]
 
         for scenario in scenarios {
-            try XCTContext.runActivity(named: scenario.name) { _ in
+            #if canImport(Darwin)
+                try XCTContext.runActivity(named: scenario.name) { _ in
+                    let result = try DiffChunkTextApplier.apply(chunks: scenario.chunks, to: "a\nb\nc\nd")
+                    XCTAssertEqual(result, scenario.expected)
+                }
+            #else
                 let result = try DiffChunkTextApplier.apply(chunks: scenario.chunks, to: "a\nb\nc\nd")
                 XCTAssertEqual(result, scenario.expected)
-            }
+            #endif
         }
     }
 
@@ -64,13 +71,21 @@ final class DiffChunkTextApplierTests: XCTestCase {
         ]
 
         for scenario in scenarios {
-            try XCTContext.runActivity(named: scenario.name) { _ in
+            #if canImport(Darwin)
+                try XCTContext.runActivity(named: scenario.name) { _ in
+                    let result = try DiffChunkTextApplier.apply(chunks: scenario.chunks, to: scenario.original)
+                    XCTAssertEqual(result, scenario.expected)
+                    if let forbiddenFragment = scenario.forbiddenFragment {
+                        XCTAssertFalse(result.contains(forbiddenFragment))
+                    }
+                }
+            #else
                 let result = try DiffChunkTextApplier.apply(chunks: scenario.chunks, to: scenario.original)
                 XCTAssertEqual(result, scenario.expected)
                 if let forbiddenFragment = scenario.forbiddenFragment {
                     XCTAssertFalse(result.contains(forbiddenFragment))
                 }
-            }
+            #endif
         }
     }
 

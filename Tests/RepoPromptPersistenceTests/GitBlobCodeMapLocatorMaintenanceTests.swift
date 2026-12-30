@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptCodeMapCore
 import RepoPromptFoundation
@@ -44,6 +48,9 @@ import XCTest
         }
 
         func testChangedBytesAndInsecureLeavesCannotReuseValidation() async throws {
+            #if os(Windows)
+                try XCTSkipIf(true, "Insecure-leaf detection needs POSIX permission modes; synthesized modes cannot represent 0644")
+            #endif
             let fixture = try await makeFixture(count: 1)
             let store = try GitBlobCodeMapLocatorStore(rootURL: fixture.root)
             let association = fixture.associations[0]
@@ -159,11 +166,15 @@ import XCTest
             try FileManager.default.createDirectory(
                 at: base, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
             )
-            let resolved = try XCTUnwrap(base.path.withCString { pointer -> String? in
-                guard let path = realpath(pointer, nil) else { return nil }
-                defer { free(path) }
-                return String(cString: path)
-            })
+            #if os(Windows)
+                let resolved = base.resolvingSymlinksInPath().path
+            #else
+                let resolved = try XCTUnwrap(base.path.withCString { pointer -> String? in
+                    guard let resolved = realpath(pointer, nil) else { return nil }
+                    defer { free(resolved) }
+                    return String(cString: resolved)
+                })
+            #endif
             let root = URL(fileURLWithPath: resolved, isDirectory: true)
             addTeardownBlock { try? FileManager.default.removeItem(at: root) }
             let pipeline = try SyntaxManager().pipelineIdentity(for: .swift, decoderPolicy: .workspaceAutomaticV1)

@@ -1,7 +1,21 @@
-import CryptoKit
+#if canImport(CryptoKit)
+    import CryptoKit
+#else
+    import Crypto
+#endif
 import Foundation
-import os
-import OSLog
+import RepoPromptPlatform
+
+#if canImport(os)
+    #if canImport(os)
+        import os
+    #endif
+#endif
+#if canImport(OSLog)
+    #if canImport(OSLog)
+        import OSLog
+    #endif
+#endif
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation

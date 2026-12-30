@@ -5,6 +5,7 @@ import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 import RepoPromptClaudeProvider
 import RepoPromptCodexProvider
+import RepoPromptPiRuntime
 import RepoPromptSettingsCore
 
 enum AgentModelCatalog {

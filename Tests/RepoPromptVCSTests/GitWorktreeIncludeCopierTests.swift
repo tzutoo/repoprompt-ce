@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptVCS
 import XCTest
@@ -109,6 +113,11 @@ final class GitWorktreeIncludeCopierTests: XCTestCase {
     }
 
     private func volumeSupportsCloning(_ url: URL) throws -> Bool {
-        try url.resourceValues(forKeys: [.volumeSupportsFileCloningKey]).volumeSupportsFileCloning == true
+        #if canImport(Darwin)
+            return try url.resourceValues(forKeys: [.volumeSupportsFileCloningKey]).volumeSupportsFileCloning == true
+        #else
+            // APFS clonefile probing is macOS-only; clone tests skip elsewhere.
+            return false
+        #endif
     }
 }

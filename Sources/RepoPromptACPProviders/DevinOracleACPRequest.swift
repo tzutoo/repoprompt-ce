@@ -1,8 +1,8 @@
 import Foundation
-import os
 import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 import RepoPromptProcess
 
 /// Lock-serialized request admission and disposal registry for `DevinCLIProvider`.
@@ -219,7 +219,7 @@ struct BoundedUTF8SuffixBuffer {
 /// `ACPAgentSessionController` with bounded single-continuation recovery on Devin's strictly
 /// recognized `-32021 empty_response` failure when working notes were streamed before the cutoff.
 struct DevinOracleACPRequest {
-    private static let logger = Logger(subsystem: "com.repoprompt.providers", category: "DevinOracleACPRequest")
+    private static let logger = PlatformLogger(subsystem: "com.repoprompt.providers", category: "DevinOracleACPRequest")
 
     private struct TurnUsage {
         var promptTokens: Int?
@@ -796,7 +796,7 @@ struct DevinOracleACPRequest {
         } catch {
             let nsError = error as NSError
             Self.logger.warning(
-                "Failed to remove disposable Devin Oracle directory during \(phase, privacy: .public) (domain=\(nsError.domain, privacy: .public), code=\(nsError.code, privacy: .public))."
+                "Failed to remove disposable Devin Oracle directory during \(phase) (domain=\(nsError.domain), code=\(nsError.code))."
             )
         }
     }

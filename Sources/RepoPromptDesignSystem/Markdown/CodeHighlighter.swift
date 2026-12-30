@@ -10,7 +10,10 @@
 
 import AppKit
 import Foundation
-import os
+import RepoPromptPlatform
+#if canImport(os)
+    import os
+#endif
 
 /// Centralised, lightweight regex-based syntax highlighter.
 /// The rules are **language-agnostic** and cover the 80 % case for most

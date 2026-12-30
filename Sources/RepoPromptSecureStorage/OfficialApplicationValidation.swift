@@ -1,5 +1,7 @@
 import Foundation
-import Security
+#if canImport(Security) && os(macOS)
+    import Security
+#endif
 
 /// Narrow package seam for history acquisition. Requirement strings remain owned
 /// by secure storage; callers cannot supply an arbitrary signing requirement.
@@ -30,16 +32,21 @@ package enum OfficialApplicationIdentity: String {
     }
 
     package func validatesOfficialApplication(at url: URL) -> Bool {
-        let source = switch self {
-        case .legacy: RuntimeCodeSigningPolicy.developerIDRequirement
-        case .successor: RuntimeCodeSigningPolicy.successorDeveloperIDRequirement
-        }
-        var code: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess,
-              let code,
-              let requirement = RuntimeCodeSigningDetector.requirement(from: source)
-        else { return false }
-        let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures | kSecCSCheckNestedCode)
-        return SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess
+        #if canImport(Security) && os(macOS)
+            let source = switch self {
+            case .legacy: RuntimeCodeSigningPolicy.developerIDRequirement
+            case .successor: RuntimeCodeSigningPolicy.successorDeveloperIDRequirement
+            }
+            var code: SecStaticCode?
+            guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess,
+                  let code,
+                  let requirement = RuntimeCodeSigningDetector.requirement(from: source)
+            else { return false }
+            let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures | kSecCSCheckNestedCode)
+            return SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess
+        #else
+            _ = url
+            return false
+        #endif
     }
 }

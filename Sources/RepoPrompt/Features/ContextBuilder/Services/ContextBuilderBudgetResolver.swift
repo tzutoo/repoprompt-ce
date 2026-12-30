@@ -1,5 +1,6 @@
 import Foundation
 import RepoPromptAIContracts
+import RepoPromptPiRuntime
 import RepoPromptSettingsCore
 
 /// Centralizes context builder budget selection so UI and MCP paths resolve

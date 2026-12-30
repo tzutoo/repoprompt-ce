@@ -1,6 +1,11 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#endif
 import Foundation
-import os
+import RepoPromptPlatform
+#if canImport(os)
+    import os
+#endif
 import RepoPromptDomainRuntime
 import RepoPromptShared
 

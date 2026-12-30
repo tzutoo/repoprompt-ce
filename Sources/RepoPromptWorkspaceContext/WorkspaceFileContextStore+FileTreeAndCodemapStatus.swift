@@ -1,4 +1,6 @@
-import CoreServices
+#if canImport(CoreServices)
+    import CoreServices
+#endif
 import Dispatch
 import Foundation
 import RepoPromptCodeMapCore
@@ -6,12 +8,18 @@ import RepoPromptDomainRuntime
 import RepoPromptFileSystem
 import RepoPromptFoundation
 import RepoPromptInstrumentation
+import RepoPromptPlatform
 import RepoPromptSettingsCore
 import RepoPromptShared
 import RepoPromptVCS
 import RepoPromptWorkspaceCore
+
 #if DEBUG
-    import CryptoKit
+    #if canImport(CryptoKit)
+        import CryptoKit
+    #else
+        import Crypto
+    #endif
 #endif
 
 extension WorkspaceFileContextStore {
@@ -291,7 +299,7 @@ extension WorkspaceFileContextStore {
 
     func directAbsoluteLookup(_ userPath: String, rootScope: WorkspaceLookupRootScope) -> WorkspacePathLookupResult? {
         let expanded = (userPath as NSString).expandingTildeInPath
-        guard expanded.hasPrefix("/") else { return nil }
+        guard PlatformPath.isAbsoluteNativePath(expanded) else { return nil }
         let standardizedPath = StandardizedPath.absolute(expanded)
         guard let root = rootsForPathLookup(scope: rootScope)
             .filter({ candidate in
@@ -306,7 +314,7 @@ extension WorkspaceFileContextStore {
 
     func directUnambiguousRelativeLookup(_ userPath: String, rootScope: WorkspaceLookupRootScope) -> WorkspacePathLookupResult? {
         let expanded = (userPath as NSString).expandingTildeInPath
-        guard !expanded.hasPrefix("/") else { return nil }
+        guard !PlatformPath.isAbsoluteNativePath(expanded) else { return nil }
         let relativePath = StandardizedPath.relative(expanded)
         guard !relativePath.isEmpty else { return nil }
         let matches = rootsForPathLookup(scope: rootScope).compactMap { root in

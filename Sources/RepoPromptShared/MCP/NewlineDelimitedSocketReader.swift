@@ -11,6 +11,7 @@ import Dispatch
 import Foundation
 
 #if canImport(Darwin)
+
     import Darwin
 
     private func systemRead(_ fd: Int32, _ buffer: UnsafeMutableRawPointer?, _ count: Int) -> Int {
@@ -23,6 +24,20 @@ import Foundation
     private func systemRead(_ fd: Int32, _ buffer: UnsafeMutableRawPointer?, _ count: Int) -> Int {
         Glibc.read(fd, buffer, count)
     }
+
+#elseif canImport(ucrt)
+    import ucrt
+
+    private func systemRead(_ fd: Int32, _ buffer: UnsafeMutableRawPointer?, _ count: Int) -> Int {
+        Int(_read(fd, buffer, UInt32(count)))
+    }
+#endif
+
+#if !canImport(os)
+    /// DispatchSerialQueue (Apple `os` module) is a serial DispatchQueue;
+    /// Linux/Windows Dispatch has no such type, and a default DispatchQueue
+    /// is already serial.
+    public typealias DispatchSerialQueue = DispatchQueue
 #endif
 
 public enum ReadSourceFDPreflightError: Error, Equatable, CustomStringConvertible, LocalizedError, Sendable {
@@ -49,9 +64,11 @@ public enum ReadSourceFDPreflight {
             throw ReadSourceFDPreflightError.invalidFileDescriptor(label: label, fd: fd)
         }
 
-        guard fcntl(fd, F_GETFL) >= 0 else {
-            throw ReadSourceFDPreflightError.descriptorCheckFailed(label: label, fd: fd, errno: errno)
-        }
+        #if canImport(Darwin) || canImport(Glibc)
+            guard fcntl(fd, F_GETFL) >= 0 else {
+                throw ReadSourceFDPreflightError.descriptorCheckFailed(label: label, fd: fd, errno: errno)
+            }
+        #endif
     }
 
     public static func makeReadSource(

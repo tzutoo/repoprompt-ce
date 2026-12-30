@@ -206,8 +206,12 @@ final class DirectHeadlessManageWorkspacesVisibilityTests: XCTestCase {
     }
 
     private func makeFixture(grants: Set<String>) async throws -> Fixture {
+        // Keep the fixture path short: production storage layout below it
+        // (profile/DomainRuntime/v1/workspace_visibility-<hash>/rollback/
+        // migration-<ts>-<UUID>/...) exceeds Windows MAX_PATH from a long
+        // temp prefix (Win32 206).
         let created = FileManager.default.temporaryDirectory
-            .appendingPathComponent("rp-headless-workspace-visibility-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("rpwv-\(UUID().uuidString.prefix(8))", isDirectory: true)
         try FileManager.default.createDirectory(at: created, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: created) }
         let directory = created.resolvingSymlinksInPath()

@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 from typing import Callable, Protocol
 
+import platform_host
+
 PROC_ALL_PIDS = 1
 PROC_PIDPATHINFO_MAXSIZE = 4096
 
@@ -86,6 +88,30 @@ class LibProcInspector:
             raise ProcessIdentityError(f"could not resolve executable path for pid {pid}: {exc}") from exc
 
 
+class LinuxProcInspector:
+    def list_pids(self) -> list[int]:
+        return platform_host.linux_list_pids()
+
+    def process_name(self, pid: int) -> str | None:
+        return platform_host.linux_process_name(pid)
+
+    def process_path(self, pid: int) -> Path:
+        try:
+            return platform_host.linux_process_path(pid)
+        except FileNotFoundError as exc:
+            raise ProcessGone(f"process {pid} exited before its executable could be resolved") from exc
+        except OSError as exc:
+            raise ProcessIdentityError(f"could not resolve executable path for pid {pid}: {exc}") from exc
+
+
+def default_inspector() -> ProcessInspector:
+    if sys.platform == "darwin":
+        return LibProcInspector()
+    if sys.platform.startswith("linux"):
+        return LinuxProcInspector()
+    raise ProcessIdentityError(f"debug app process inspection is unsupported on {sys.platform}")
+
+
 def expected_executable_path(path: Path) -> Path:
     try:
         resolved = path.expanduser().resolve(strict=True)
@@ -104,7 +130,7 @@ def matching_processes(expected_executable: Path, inspector: ProcessInspector | 
         expected = expected_executable_path(expected_executable)
     except TargetExecutableMissing:
         return []
-    active_inspector = inspector or LibProcInspector()
+    active_inspector = inspector or default_inspector()
     matches: list[int] = []
     for pid in active_inspector.list_pids():
         if active_inspector.process_name(pid) != expected.name:
@@ -127,7 +153,7 @@ def terminate_matching_processes(
         expected = expected_executable_path(expected_executable)
     except TargetExecutableMissing:
         return []
-    active_inspector = inspector or LibProcInspector()
+    active_inspector = inspector or default_inspector()
     signaled: list[int] = []
     for pid in matching_processes(expected, active_inspector):
         try:

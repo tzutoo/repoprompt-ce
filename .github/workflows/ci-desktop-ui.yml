@@ -1,0 +1,44 @@
+name: CI Desktop UI
+
+on:
+  pull_request:
+    paths:
+      - 'Apps/RepoPromptDesktop/**'
+      - 'Sources/RepoPromptDaemonCore/**'
+      - '.github/workflows/ci-desktop-ui.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-desktop-ui-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop-frontend-and-rust:
+    name: Desktop UI Typecheck, Tests & Rust Host (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Linux WebKitGTK / Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
+      - name: Install frontend dependencies, typecheck, test, and build
+        working-directory: Apps/RepoPromptDesktop
+        run: |
+          npm install
+          npm run typecheck
+          npm test
+          npm run build
+      - name: Run Rust Tauri host unit tests
+        working-directory: Apps/RepoPromptDesktop/src-tauri
+        run: cargo test

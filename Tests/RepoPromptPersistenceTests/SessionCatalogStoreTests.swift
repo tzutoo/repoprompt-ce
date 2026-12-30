@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 @testable import RepoPromptPersistence
 import XCTest
@@ -168,6 +172,9 @@ final class SessionCatalogStoreTests: XCTestCase {
     }
 
     func testOverseerBusyFailureIsRetryableAndHasNoFalseReceipt() throws {
+        #if os(Windows)
+            try XCTSkipIf(true, "Fixture spawns /usr/bin/python3 to hold the SQLite lock")
+        #endif
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("OverseerBusy-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("private/state.sqlite")
@@ -230,6 +237,9 @@ final class SessionCatalogStoreTests: XCTestCase {
     }
 
     func testOverseerRollbackJournalRecoversAfterAnotherProcessDiesMidTransaction() throws {
+        #if os(Windows)
+            try XCTSkipIf(true, "Fixture spawns /usr/bin/python3 to hold the SQLite lock")
+        #endif
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("OverseerCrash-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("private/state.sqlite")
@@ -256,7 +266,11 @@ final class SessionCatalogStoreTests: XCTestCase {
         } }
         XCTAssertEqual(String(data: ready.fileHandleForReading.availableData, encoding: .utf8), "spilled\n")
         // SIGKILL is deliberately confined to this test-owned child and temporary SQLite file.
-        XCTAssertEqual(kill(child.processIdentifier, SIGKILL), 0)
+        #if os(Windows)
+            child.terminate()
+        #else
+            XCTAssertEqual(kill(child.processIdentifier, SIGKILL), 0)
+        #endif
         child.waitUntilExit()
         XCTAssertFalse(try XCTUnwrap(store.rows(kind: .scope).first).terminal, "The interrupted revoke was never committed")
         XCTAssertTrue(try store.rows(kind: .worktree).isEmpty, "Cache-spilled uncommitted rows must roll back")
@@ -303,8 +317,12 @@ final class SessionCatalogStoreTests: XCTestCase {
 
     private enum OwnerTestError: Error { case revoked, incoherentSnapshot }
 
-    @MainActor
     func testOwnerCommitRevalidatesEvenForReplayAndDenialChangesNothing() async throws {
+        try await performOwnerCommitRevalidatesEvenForReplayAndDenialChangesNothing()
+    }
+
+    @MainActor
+    private func performOwnerCommitRevalidatesEvenForReplayAndDenialChangesNothing() async throws {
         let (root, _, catalog) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
         let workspace = workspace(root)
@@ -332,7 +350,9 @@ final class SessionCatalogStoreTests: XCTestCase {
         XCTAssertEqual(generation, first.generation)
     }
 
-    @MainActor
+    #if canImport(Darwin)
+        @MainActor
+    #endif
     func testOwnerPointWritesStayConstantAndReaderSnapshotsRemainCoherent() async throws {
         let (root, _, catalog) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -355,7 +375,7 @@ final class SessionCatalogStoreTests: XCTestCase {
         var checks = 0
         for index in 0 ..< 100 {
             target.name = "Renamed-\(index)"
-            _ = try catalog.commitFromOwner(
+            _ = try await catalog.commitFromOwner(
                 operationID: UUID(), mutations: [.session(target, expected: .revision(Int64(index + 1)))],
                 revalidate: { checks += 1 }
             )

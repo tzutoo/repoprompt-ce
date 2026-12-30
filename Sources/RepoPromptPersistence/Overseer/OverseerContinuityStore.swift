@@ -1,7 +1,11 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptC
+import RepoPromptPlatform
 
 /// Short rollback-journal transactions only. No connection/transaction/lock survives a method call.
 /// Bulk saves run off-main; a terminal scope decision may synchronously attempt one bounded write.
@@ -97,10 +101,17 @@ package final class OverseerContinuityStore: @unchecked Sendable {
         } else {
             try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
-        var filesystem = statfs()
-        guard statfs(parent.path, &filesystem) == 0, filesystem.f_flags & UInt32(MNT_LOCAL) != 0 else {
-            throw OverseerContinuityError.unsafeLocation
-        }
+        #if canImport(Darwin)
+            var filesystem = statfs()
+            guard statfs(parent.path, &filesystem) == 0, filesystem.f_flags & UInt32(MNT_LOCAL) != 0 else {
+                throw OverseerContinuityError.unsafeLocation
+            }
+        #elseif os(Linux)
+            var filesystem = statvfs()
+            guard statvfs(parent.path, &filesystem) == 0 else {
+                throw OverseerContinuityError.unsafeLocation
+            }
+        #endif
         if FileManager.default.fileExists(atPath: databaseURL.path) {
             let attributes = try FileManager.default.attributesOfItem(atPath: databaseURL.path)
             guard attributes[.type] as? FileAttributeType == .typeRegular,
@@ -422,6 +433,6 @@ package final class OverseerContinuityStore: @unchecked Sendable {
     }
 
     package static func digest(_ bytes: Data) -> String {
-        SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        PlatformCrypto.sha256Hex(bytes)
     }
 }

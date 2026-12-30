@@ -1,5 +1,6 @@
 import Foundation
 import RepoPromptAIContracts
+import RepoPromptSettingsCore
 
 // SEARCH-HELPER: Sub-agent Permissions, Safe Managed, AgentSubagentPermissionPolicy,
 // tri-state policy, provider permission levels
@@ -116,25 +117,5 @@ enum AgentModePermissionPreferences {
             return level
         }
         return AgentProviderPermissionLevelID.subagentDefault(for: providerID)
-    }
-}
-
-// MARK: - Policy enums
-
-/// Global sub-agent permission policy (A3 tri-state).
-enum AgentSubagentPermissionPolicy: String, CaseIterable, Hashable {
-    /// Sub-agents always run with Safe Managed overrides regardless of provider prefs.
-    case safeManaged
-    /// Sub-agents inherit the user's provider-configured permission settings.
-    case inheritProviderSettings
-    /// Per-provider concrete provider-native permission levels apply.
-    case custom
-
-    var displayName: String {
-        switch self {
-        case .safeManaged: "Safe Managed"
-        case .inheritProviderSettings: "Inherit provider settings"
-        case .custom: "Custom per provider"
-        }
     }
 }

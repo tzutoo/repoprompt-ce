@@ -1,4 +1,6 @@
-import CoreServices
+#if canImport(CoreServices)
+    import CoreServices
+#endif
 import Dispatch
 import Foundation
 import RepoPromptCodeMapCore
@@ -6,12 +8,18 @@ import RepoPromptDomainRuntime
 import RepoPromptFileSystem
 import RepoPromptFoundation
 import RepoPromptInstrumentation
+import RepoPromptPlatform
 import RepoPromptSettingsCore
 import RepoPromptShared
 import RepoPromptVCS
 import RepoPromptWorkspaceCore
+
 #if DEBUG
-    import CryptoKit
+    #if canImport(CryptoKit)
+        import CryptoKit
+    #else
+        import Crypto
+    #endif
 #endif
 
 extension WorkspaceFileContextStore {
@@ -582,7 +590,7 @@ extension WorkspaceFileContextStore {
         guard !trimmed.isEmpty else { return [] }
         let expanded = (trimmed as NSString).expandingTildeInPath
         let standardized = (expanded as NSString).standardizingPath
-        guard standardized.hasPrefix("/") else {
+        guard PlatformPath.isAbsoluteNativePath(standardized) else {
             return await awaitAppliedIngress(rootIDs: fallbackRootRefs.map(\.id))
         }
         let containingRootID = fallbackRootRefs
@@ -667,7 +675,7 @@ extension WorkspaceFileContextStore {
         guard !trimmed.isEmpty else { return [] }
         let expanded = (trimmed as NSString).expandingTildeInPath
         let standardized = (expanded as NSString).standardizingPath
-        guard standardized.hasPrefix("/") else {
+        guard PlatformPath.isAbsoluteNativePath(standardized) else {
             return fallbackRootRefs.map(\.id)
         }
         let containingRootID = fallbackRootRefs

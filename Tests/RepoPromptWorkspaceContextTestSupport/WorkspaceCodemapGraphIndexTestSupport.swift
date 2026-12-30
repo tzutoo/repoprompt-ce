@@ -1,4 +1,8 @@
-import CryptoKit
+#if canImport(CryptoKit)
+    import CryptoKit
+#else
+    import Crypto
+#endif
 import Foundation
 import RepoPromptCodeMapCore
 import RepoPromptFileSystem
@@ -92,7 +96,13 @@ final class CodemapGraphIndexHarness {
                 sparseGeneration: "sparse",
                 metadataGeneration: "metadata"
             )
-            let root = URL(fileURLWithPath: "/workspace")
+            // A bare "/workspace" is rooted-but-volumeless and not a native
+            // absolute path on Windows; give the synthetic root a drive.
+            #if os(Windows)
+                let root = URL(fileURLWithPath: "C:/workspace")
+            #else
+                let root = URL(fileURLWithPath: "/workspace")
+            #endif
             let git = root.appendingPathComponent(".git", isDirectory: true)
             capability = GitCodemapRootCapability(
                 rootEpoch: rootEpoch,
@@ -139,7 +149,14 @@ final class CodemapGraphIndexHarness {
     }
 
     var rootPath: String {
-        capability.repositoryLayout.workTreeRoot.path
+        // `URL.path` carries a leading-slash quirk on Windows (`"/D:/..."`)
+        // that the binding-identity absoluteness check rejects; read the
+        // native filesystem representation instead, as production does.
+        let workTreeRoot = capability.repositoryLayout.workTreeRoot
+        return workTreeRoot.withUnsafeFileSystemRepresentation { pointer in
+            guard let pointer else { return workTreeRoot.path }
+            return String(cString: pointer)
+        }
     }
 
     /// Files reference their successor, a hub type defined by file 0, a name with a handful of
@@ -213,13 +230,24 @@ final class CodemapGraphIndexHarness {
     }
 
     func makeIdentity(fileID: UUID, path: String) throws -> WorkspaceCodemapArtifactBindingIdentity {
+        // The binding identity requires a native-absolute root; the
+        // capability's "/workspace" URL is rooted-but-volumeless on Windows,
+        // and its filesystem representation uses backslashes that break the
+        // initializer's descendant/join equality against "/"-joined paths.
+        // Fabricate the same pure-string forms the foundation tests use.
+        #if os(Windows)
+            let standardizedRoot = "C:/workspace"
+        #else
+            let standardizedRoot = "/workspace"
+        #endif
+        let standardizedFull = standardizedRoot + "/" + path
         guard let identity = WorkspaceCodemapArtifactBindingIdentity(
             rootID: rootEpoch.rootID,
             rootLifetimeID: rootEpoch.rootLifetimeID,
             fileID: fileID,
-            standardizedRootPath: rootPath,
+            standardizedRootPath: standardizedRoot,
             standardizedRelativePath: path,
-            standardizedFullPath: rootPath + "/" + path
+            standardizedFullPath: standardizedFull
         ) else { throw CodemapGraphIndexHarnessError.unexpectedDisposition("identity \(path)") }
         return identity
     }

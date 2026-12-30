@@ -181,7 +181,7 @@ final class OpenCodeACPLaunchResolverTests: XCTestCase {
             includeManagedConfigOverlay: false
         )
 
-        let support = try await resolver.probeSupport(for: config)
+        let support = try await ProviderProcessLaunchPolicy.$allowsLaunchForTesting.withValue(true) { try await resolver.probeSupport(for: config) }
         let launch = try resolver.resolvedLaunch(for: config)
         let probedPath = try String(contentsOf: probePathRecord, encoding: .utf8)
 
@@ -207,7 +207,7 @@ final class OpenCodeACPLaunchResolverTests: XCTestCase {
             includeManagedConfigOverlay: false
         )
 
-        let support = try await resolver.probeSupport(for: config)
+        let support = try await ProviderProcessLaunchPolicy.$allowsLaunchForTesting.withValue(true) { try await resolver.probeSupport(for: config) }
         let launch = try resolver.resolvedLaunch(for: config)
 
         XCTAssertEqual(support, .supported)

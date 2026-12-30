@@ -20,7 +20,7 @@ final class ProviderEndpointConsentTests: XCTestCase {
             throw ProbeError.reachedTransport
         }
 
-        func bytes(for request: URLRequest) async throws -> (bytes: URLSession.AsyncBytes, http: HTTPURLResponse) {
+        func bytes(for request: URLRequest) async throws -> (bytes: HTTPBytes, http: HTTPURLResponse) {
             lock.withLock { requests.append(request) }
             throw ProbeError.reachedTransport
         }

@@ -1,4 +1,6 @@
-import CoreServices
+#if canImport(CoreServices)
+    import CoreServices
+#endif
 import Dispatch
 import Foundation
 import RepoPromptCodeMapCore
@@ -6,12 +8,18 @@ import RepoPromptDomainRuntime
 import RepoPromptFileSystem
 import RepoPromptFoundation
 import RepoPromptInstrumentation
+import RepoPromptPlatform
 import RepoPromptSettingsCore
 import RepoPromptShared
 import RepoPromptVCS
 import RepoPromptWorkspaceCore
+
 #if DEBUG
-    import CryptoKit
+    #if canImport(CryptoKit)
+        import CryptoKit
+    #else
+        import Crypto
+    #endif
 #endif
 
 extension WorkspaceFileContextStore {
@@ -67,7 +75,7 @@ extension WorkspaceFileContextStore {
             setTerminalOutcome("blocked")
             return .blocked
         }
-        guard (trimmed as NSString).expandingTildeInPath.hasPrefix("/") else {
+        guard PlatformPath.isAbsoluteNativePath((trimmed as NSString).expandingTildeInPath) else {
             setTerminalOutcome("noCandidate")
             return .noCandidate
         }
@@ -714,7 +722,7 @@ extension WorkspaceFileContextStore {
             }
 
             let absolutePath = artifact.absolutePath
-            guard absolutePath.hasPrefix("/"),
+            guard PlatformPath.isAbsoluteNativePath(absolutePath),
                   !StandardizedPath.containsNUL(absolutePath),
                   StandardizedPath.isDescendant(absolutePath, of: request.root.standardizedFullPath),
                   absolutePath != request.root.standardizedFullPath
@@ -868,7 +876,7 @@ extension WorkspaceFileContextStore {
             append(root: root, relativePath: relativePath)
         }
 
-        if standardized.hasPrefix("/") {
+        if PlatformPath.isAbsoluteNativePath(standardized) {
             appendAbsolute(standardized)
             return .candidates(candidates)
         }

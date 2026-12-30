@@ -1,5 +1,11 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptC
+import RepoPromptPlatform
 
 package enum CodeMapSecureFileRemovalError: Error, Equatable {
     case insecureEntry
@@ -56,7 +62,7 @@ package enum CodeMapSecureFileRemoval {
             descriptor = heldDescriptor
             ownsDescriptor = false
         } else {
-            descriptor = openat(parentDescriptor, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+            descriptor = rpce_open_at(parentDescriptor, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC, 0)
             if descriptor < 0, errno == ENOENT {
                 return false
             }
@@ -65,7 +71,7 @@ package enum CodeMapSecureFileRemoval {
         }
         defer {
             if ownsDescriptor {
-                Darwin.close(descriptor)
+                PlatformPOSIX.close(descriptor)
             }
         }
 
@@ -78,13 +84,12 @@ package enum CodeMapSecureFileRemoval {
 
         var privateName: String?
         for _ in 0 ..< maximumPrivateNameAttempts {
-            let candidate = ".delete.\(getpid()).\(UUID().uuidString.lowercased())"
-            if renameatx_np(
+            let candidate = ".delete.\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString.lowercased())"
+            if rpce_rename_exclusive(
                 parentDescriptor,
                 name,
                 parentDescriptor,
-                candidate,
-                UInt32(RENAME_EXCL)
+                candidate
             ) == 0 {
                 privateName = candidate
                 break
@@ -109,7 +114,7 @@ package enum CodeMapSecureFileRemoval {
             // the descriptor retained from validation.
             throw CodeMapSecureFileRemovalError.insecureEntry
         }
-        guard unlinkat(parentDescriptor, privateName, 0) == 0 else {
+        guard rpce_unlink_at(parentDescriptor, privateName, 0) == 0 else {
             if errno == ENOENT {
                 return false
             }
@@ -123,20 +128,20 @@ package enum CodeMapSecureFileRemoval {
         _ descriptor: Int32,
         hook: ((Int32) -> Int32)?
     ) throws {
-        while (hook?(descriptor) ?? fsync(descriptor)) != 0 {
+        while (hook?(descriptor) ?? rpce_fsync_fd(descriptor)) != 0 {
             guard errno == EINTR else { throw ioError("directory-fsync") }
         }
     }
 
     private static func fileIdentity(_ descriptor: Int32) throws -> Identity {
-        var status = stat()
-        guard fstat(descriptor, &status) == 0 else { throw ioError("descriptor-stat") }
+        var status = rpce_stat_t()
+        guard rpce_fstat_fd(descriptor, &status) == 0 else { throw ioError("descriptor-stat") }
         return Identity(status)
     }
 
     private static func pathIdentity(parentDescriptor: Int32, name: String) throws -> Identity {
-        var status = stat()
-        guard fstatat(parentDescriptor, name, &status, AT_SYMLINK_NOFOLLOW) == 0 else {
+        var status = rpce_stat_t()
+        guard rpce_fstatat_fd(parentDescriptor, name, 0, &status) == 0 else {
             throw ioError("path-stat")
         }
         return Identity(status)
@@ -159,22 +164,22 @@ package enum CodeMapSecureFileRemoval {
         let statusChangeSeconds: Int64
         let statusChangeNanoseconds: Int64
 
-        init(_ status: stat) {
-            device = status.st_dev
-            inode = status.st_ino
-            owner = status.st_uid
-            type = status.st_mode & mode_t(S_IFMT)
-            permissions = status.st_mode & mode_t(0o777)
-            linkCount = status.st_nlink
-            size = status.st_size
-            modificationSeconds = Int64(status.st_mtimespec.tv_sec)
-            modificationNanoseconds = Int64(status.st_mtimespec.tv_nsec)
-            statusChangeSeconds = Int64(status.st_ctimespec.tv_sec)
-            statusChangeNanoseconds = Int64(status.st_ctimespec.tv_nsec)
+        init(_ status: rpce_stat_t) {
+            device = dev_t(truncatingIfNeeded: status.st_dev)
+            inode = ino_t(truncatingIfNeeded: status.st_ino)
+            owner = uid_t(status.st_uid)
+            type = mode_t(status.st_mode & UInt32(S_IFMT))
+            permissions = mode_t(status.st_mode & 0o777)
+            linkCount = nlink_t(truncatingIfNeeded: status.st_nlink)
+            size = off_t(status.st_size)
+            modificationSeconds = status.st_mtim.tv_sec
+            modificationNanoseconds = status.st_mtim.tv_nsec
+            statusChangeSeconds = status.st_ctim.tv_sec
+            statusChangeNanoseconds = status.st_ctim.tv_nsec
         }
 
         func isSecureRegular(in expectedDevice: dev_t) -> Bool {
-            device == expectedDevice && owner == getuid() && type == mode_t(S_IFREG) &&
+            device == expectedDevice && owner == uid_t(rpce_current_uid()) && type == mode_t(S_IFREG) &&
                 permissions == CodeMapSecureFileRemoval.secureFileMode && linkCount == 1
         }
 

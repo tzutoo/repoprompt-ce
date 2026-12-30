@@ -1,4 +1,6 @@
-import CoreServices
+#if canImport(CoreServices)
+    import CoreServices
+#endif
 import Dispatch
 import Foundation
 import RepoPromptCodeMapCore
@@ -6,12 +8,18 @@ import RepoPromptDomainRuntime
 import RepoPromptFileSystem
 import RepoPromptFoundation
 import RepoPromptInstrumentation
+import RepoPromptPlatform
 import RepoPromptSettingsCore
 import RepoPromptShared
 import RepoPromptVCS
 import RepoPromptWorkspaceCore
+
 #if DEBUG
-    import CryptoKit
+    #if canImport(CryptoKit)
+        import CryptoKit
+    #else
+        import Crypto
+    #endif
 #endif
 
 extension WorkspaceFileContextStore {
@@ -138,7 +146,7 @@ extension WorkspaceFileContextStore {
         let expanded = (trimmed as NSString).expandingTildeInPath
         let standardizedInput = (expanded as NSString).standardizingPath
         let roots = rootRefs(scope: rootScope)
-        if standardizedInput.hasPrefix("/") {
+        if PlatformPath.isAbsoluteNativePath(standardizedInput) {
             appendAbsoluteCandidate(standardizedInput)
             let pseudoAlias = standardizedInput.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             switch WorkspaceAliasResolver.resolve(userPath: pseudoAlias, roots: roots, options: RootAliasOptions(requireRemainder: true)) {
@@ -223,7 +231,7 @@ extension WorkspaceFileContextStore {
         let expanded = (trimmed as NSString).expandingTildeInPath
         let standardized = StandardizedPath.absolute(expanded)
 
-        if standardized.hasPrefix("/") {
+        if PlatformPath.isAbsoluteNativePath(standardized) {
             #if DEBUG || EDIT_FLOW_PERF
                 exactCatalogLookupRoute = "absolute"
             #endif

@@ -1,5 +1,6 @@
 import Foundation
 import RepoPromptFoundation
+import RepoPromptPlatform
 import RepoPromptShared
 
 package protocol GlobalSettingsFileStoring {
@@ -146,11 +147,20 @@ package final class GlobalSettingsFileStore: GlobalSettingsFileStoring {
         if SettingsProcessEnvironment.isUnitTestProcess {
             return unitTestSettingsDirectory
         }
-        let supportDirectory = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)
-            .first!
-        return supportDirectory
-            .appendingPathComponent(appSupportDirectoryName, isDirectory: true)
-            .appendingPathComponent(settingsDirectoryName, isDirectory: true)
+        #if os(macOS)
+            let supportDirectory = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+                .first!
+            return supportDirectory
+                .appendingPathComponent(appSupportDirectoryName, isDirectory: true)
+                .appendingPathComponent(settingsDirectoryName, isDirectory: true)
+        #else
+            #if DEBUG
+                let isDebug = true
+            #else
+                let isDebug = false
+            #endif
+            return PlatformProfileDirectories.resolve(isDebug: isDebug).settingsRoot
+        #endif
     }
 
     /// Projecting one setting must not adopt a new write generation or migration baseline.

@@ -3,6 +3,7 @@ import Foundation
 package enum AttachmentClassificationError: Error, Equatable, LocalizedError {
     case imageConversionFailed(fileName: String, format: String)
     case imageTooLarge(fileName: String, format: String)
+    case imageConverterUnavailable(fileName: String, format: String)
 
     package var errorDescription: String? {
         switch self {
@@ -10,6 +11,8 @@ package enum AttachmentClassificationError: Error, Equatable, LocalizedError {
             "\(fileName) is a \(format) image that could not be converted to JPEG or PNG."
         case let .imageTooLarge(fileName, format):
             "\(fileName) is a \(format) image whose dimensions are too large to convert."
+        case let .imageConverterUnavailable(fileName, format):
+            "\(fileName) is a \(format) image that needs ImageMagick installed to convert to JPEG or PNG."
         }
     }
 }

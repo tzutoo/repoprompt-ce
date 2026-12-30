@@ -1,8 +1,8 @@
-import CryptoKit
 import Foundation
 import RepoPromptFileSystem
 import RepoPromptInstrumentation
 import RepoPromptPersistence
+import RepoPromptPlatform
 import RepoPromptVCS
 import RepoPromptWorkspaceCore
 
@@ -314,9 +314,7 @@ package struct WorkspaceRootSeedCompatibilityKey: Hashable {
         field: WorkspaceRootSeedDeltaCompatibilityField
     ) -> String {
         let domain = "worktree-startup-delta-compatibility-v1/\(field.rawValue)"
-        return SHA256.hash(data: Data("\(domain)\0\(value)".utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
+        return PlatformCrypto.sha256Hex(Data("\(domain)\0\(value)".utf8))
     }
 }
 
@@ -550,7 +548,7 @@ package final class WorkspaceRootReusableSnapshot: @unchecked Sendable {
         writer.append(String(inventoryManifest.footer.searchableRegularFileCount))
         writer.append(String(inventoryManifest.footer.policyIgnoredRegularFileCount))
         writer.append(String(inventoryManifest.footer.nonRegularTopologyCount))
-        return Data(SHA256.hash(data: writer.data)).map { String(format: "%02x", $0) }.joined()
+        return PlatformCrypto.sha256(writer.data).map { String(format: "%02x", $0) }.joined()
     }
 
     static func compatibilityDigest(_ key: WorkspaceRootSeedCompatibilityKey) -> Data {
@@ -568,7 +566,7 @@ package final class WorkspaceRootReusableSnapshot: @unchecked Sendable {
         writer.append(key.policyIdentity.sparsePolicyDigest)
         writer.append(contentIdentity: key.policyIdentity.resolvedExcludesFileIdentity)
         writer.append(contentIdentity: key.policyIdentity.resolvedAttributesFileIdentity)
-        return Data(SHA256.hash(data: writer.data))
+        return PlatformCrypto.sha256(writer.data)
     }
 
     static func catalogPolicyDigest(_ identity: WorkspaceRootCatalogPolicyIdentity) -> Data {
@@ -580,7 +578,7 @@ package final class WorkspaceRootReusableSnapshot: @unchecked Sendable {
         writer.append(identity.respectCursorignore ? "1" : "0")
         writer.append(identity.enableHierarchicalIgnores ? "1" : "0")
         writer.append(identity.skipSymlinks ? "1" : "0")
-        return Data(SHA256.hash(data: writer.data))
+        return PlatformCrypto.sha256(writer.data)
     }
 }
 

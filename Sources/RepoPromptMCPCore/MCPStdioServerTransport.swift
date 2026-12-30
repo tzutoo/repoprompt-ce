@@ -1,8 +1,13 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import Logging
 import MCP
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 
 actor MCPStdioServerTransport: Transport {
     enum TerminalError: Error, Equatable {
@@ -144,7 +149,14 @@ actor MCPStdioServerTransport: Transport {
                     terminalState.record(terminal, finishing: captured)
                     return
                 }
-                let count = read(stdinFD, &buffer, buffer.count)
+                #if os(Windows)
+                    let capacity = buffer.count
+                    let count = buffer.withUnsafeMutableBufferPointer {
+                        PlatformPOSIX.read(stdinFD, $0.baseAddress, capacity)
+                    }
+                #else
+                    let count = read(stdinFD, &buffer, buffer.count)
+                #endif
                 if count == 0 {
                     if pending.isEmpty {
                         terminalState.record(.stdinEOF, finishing: captured)

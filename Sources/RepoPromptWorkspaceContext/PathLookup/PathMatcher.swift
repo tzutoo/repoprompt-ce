@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
 
 /// Pure static helper for path matching logic without UI dependencies
@@ -336,7 +337,7 @@ enum PathMatcher {
         )
         guard !raw.isEmpty else { return nil }
 
-        let trimmedPath = raw.hasPrefix("/") ? raw : normalizeUserInputPath(raw, snapshot: snapshot)
+        let trimmedPath = PlatformPath.isAbsoluteNativePath(raw) ? raw : normalizeUserInputPath(raw, snapshot: snapshot)
         let standardizedPath = StandardizedPath.absolute(trimmedPath)
         guard !standardizedPath.isEmpty else {
             if Self.isLoggingEnabled {
@@ -345,7 +346,7 @@ enum PathMatcher {
             return nil
         }
 
-        let isAbsolute = standardizedPath.hasPrefix("/")
+        let isAbsolute = PlatformPath.isAbsoluteNativePath(standardizedPath)
         let userComponents = standardizedPath
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             .split(separator: "/")
@@ -676,7 +677,7 @@ enum PathMatcher {
         guard !trimmed.hasSuffix("/") else { return nil }
 
         let standardizedInput = StandardizedPath.absolute(trimmed)
-        let isAbsolute = standardizedInput.hasPrefix("/")
+        let isAbsolute = PlatformPath.isAbsoluteNativePath(standardizedInput)
         let components = standardizedInput
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             .split(separator: "/")
@@ -1285,7 +1286,7 @@ enum PathMatcher {
         guard !trimmed.hasSuffix("/") else { return nil }
 
         let standardizedInput = StandardizedPath.absolute(trimmed)
-        let isAbsolute = standardizedInput.hasPrefix("/")
+        let isAbsolute = PlatformPath.isAbsoluteNativePath(standardizedInput)
         let components = standardizedInput
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             .split(separator: "/")
@@ -1514,7 +1515,9 @@ enum PathMatcher {
     @inline(__always)
     private static func standardizePathFast(_ input: String) -> String {
         if input.isEmpty { return "" }
-        let isAbsolute = input.hasPrefix("/")
+        // Native absoluteness includes Windows drive paths ("C:/..."),
+        // whose drive segment rides along in the component stack below.
+        let isAbsolute = PlatformPath.isAbsoluteNativePath(input)
 
         // Collapse separators + resolve '.' and '..' segments
         var stack = [String]()
@@ -1536,9 +1539,11 @@ enum PathMatcher {
         }
 
         if isAbsolute {
-            // Root special case
+            // Root special case; drive-rooted paths keep their drive
+            // segment (first stack element) without a leading slash.
             if stack.isEmpty { return "/" }
-            return "/" + stack.joined(separator: "/")
+            let joined = stack.joined(separator: "/")
+            return input.hasPrefix("/") ? "/" + joined : joined
         } else {
             return stack.joined(separator: "/")
         }
@@ -1551,7 +1556,7 @@ enum PathMatcher {
         }
 
         // If the path starts with '/', attempt to see if it's actually inside any loaded root
-        if trimmed.hasPrefix("/") {
+        if PlatformPath.isAbsoluteNativePath(trimmed) {
             let candidateURL = URL(fileURLWithPath: trimmed).standardizedFileURL
 
             // Check if the candidate path is inside any root folder

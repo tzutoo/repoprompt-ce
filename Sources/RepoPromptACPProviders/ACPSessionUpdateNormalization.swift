@@ -1,7 +1,7 @@
-import CryptoKit
 import Foundation
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 
 package enum ACPRuntimeEventParsing {
     /// Token counts from either stream updates or prompt responses must fit without rounding.
@@ -10,10 +10,14 @@ package enum ACPRuntimeEventParsing {
             guard let count = Int(string.trimmingCharacters(in: .whitespacesAndNewlines)), count >= 0 else { return nil }
             return count
         }
-        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        guard let number = value as? NSNumber, !PlatformJSON.isBoolean(number) else { return nil }
         // NSNumber can clamp a floating 2^63 to Int.max during bridging. Keep
         // integer and high-precision decimal counters out of Double entirely.
-        let floating = !(number is NSDecimalNumber) && CFNumberIsFloatType(number as CFNumber)
+        #if canImport(Darwin)
+            let floating = !(number is NSDecimalNumber) && CFNumberIsFloatType(number as CFNumber)
+        #else
+            let floating = !(number is NSDecimalNumber) && ["f", "d"].contains(String(cString: number.objCType))
+        #endif
         let count = floating ? Int(exactly: number.doubleValue) : Int(number.stringValue)
         guard let count, count >= 0 else { return nil }
         return count
@@ -200,7 +204,7 @@ package enum ACPRuntimeEventParsing {
     }
 
     package static func stableInvocationUUID(namespace: String = "acp-tool", rawValue: String) -> UUID {
-        let digest = Array(SHA256.hash(data: Data("\(namespace)|\(rawValue)".utf8)))
+        let digest = Array(PlatformCrypto.sha256(Data("\(namespace)|\(rawValue)".utf8)))
         let bytes: uuid_t = (
             digest[0], digest[1], digest[2], digest[3],
             digest[4], digest[5], digest[6], digest[7],

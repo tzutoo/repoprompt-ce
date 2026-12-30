@@ -1,5 +1,8 @@
 import Foundation
-import os
+import RepoPromptPlatform
+#if canImport(os)
+    import os
+#endif
 @testable import RepoPromptDomainRuntime
 import XCTest
 
@@ -199,7 +202,7 @@ final class OracleGroupRuntimeTests: XCTestCase {
                 invocationID: UUID(),
                 runID: UUID(),
                 claimID: UUID(),
-                input: try OracleInput(mode: .chat, userMessage: "ask"),
+                input: OracleInput(mode: .chat, userMessage: "ask"),
                 intent: .start(start)
             ),
             callbacks: .init(
@@ -256,7 +259,7 @@ final class OracleGroupRuntimeTests: XCTestCase {
                 invocationID: UUID(),
                 runID: UUID(),
                 claimID: UUID(),
-                input: try OracleInput(mode: .chat, userMessage: "next"),
+                input: OracleInput(mode: .chat, userMessage: "next"),
                 intent: .continuation(
                     Continuation(
                         group: prepared.group,
@@ -300,7 +303,7 @@ final class OracleGroupRuntimeTests: XCTestCase {
                     invocationID: UUID(),
                     runID: UUID(),
                     claimID: UUID(),
-                    input: try OracleInput(mode: .chat, userMessage: "ask"),
+                    input: OracleInput(mode: .chat, userMessage: "ask"),
                     intent: .start(start)
                 ),
                 callbacks: .init(
@@ -334,7 +337,7 @@ final class OracleGroupRuntimeTests: XCTestCase {
                     invocationID: UUID(),
                     runID: UUID(),
                     claimID: UUID(),
-                    input: try OracleInput(mode: .chat, userMessage: "ask"),
+                    input: OracleInput(mode: .chat, userMessage: "ask"),
                     intent: .start(start)
                 ),
                 callbacks: .init(executeLane: { invocation in
@@ -365,7 +368,7 @@ final class OracleGroupRuntimeTests: XCTestCase {
                     invocationID: UUID(),
                     runID: UUID(),
                     claimID: UUID(),
-                    input: try OracleInput(mode: .chat, userMessage: "ask"),
+                    input: OracleInput(mode: .chat, userMessage: "ask"),
                     intent: .start(start)
                 ),
                 callbacks: .init(
@@ -389,7 +392,7 @@ final class OracleGroupRuntimeTests: XCTestCase {
         let fixture = try makeRuntime()
         defer { fixture.cleanup() }
         let start = try makeStart(count: 2, seed: "settlement-clock")
-        let timestamp = Date(timeIntervalSince1970: 12_345)
+        let timestamp = Date(timeIntervalSince1970: 12345)
         let runtime = OracleGroupRuntime(
             store: fixture.store,
             claimManager: fixture.claimManager,
@@ -402,7 +405,7 @@ final class OracleGroupRuntimeTests: XCTestCase {
                     invocationID: UUID(),
                     runID: UUID(),
                     claimID: UUID(),
-                    input: try OracleInput(mode: .chat, userMessage: "ask"),
+                    input: OracleInput(mode: .chat, userMessage: "ask"),
                     intent: .start(start)
                 ),
                 callbacks: .init(
@@ -430,7 +433,7 @@ final class OracleGroupRuntimeTests: XCTestCase {
                     invocationID: UUID(),
                     runID: UUID(),
                     claimID: UUID(),
-                    input: try OracleInput(mode: .chat, userMessage: "ask"),
+                    input: OracleInput(mode: .chat, userMessage: "ask"),
                     intent: .continuation(
                         Continuation(
                             group: missing.group,
@@ -453,9 +456,9 @@ final class OracleGroupRuntimeTests: XCTestCase {
             publicChatID: "single-chat",
             model: model
         )
-        let invalidStart = OracleGroupRuntime.Start(
-            group: try OracleGroupDescriptor(size: 2),
-            owner: try OracleConversationOwner(kind: "runtime", identifier: "single"),
+        let invalidStart = try OracleGroupRuntime.Start(
+            group: OracleGroupDescriptor(size: 2),
+            owner: OracleConversationOwner(kind: "runtime", identifier: "single"),
             name: "single",
             roster: roster,
             members: [member]
@@ -466,7 +469,7 @@ final class OracleGroupRuntimeTests: XCTestCase {
                     invocationID: UUID(),
                     runID: UUID(),
                     claimID: UUID(),
-                    input: try OracleInput(mode: .chat, userMessage: "ask"),
+                    input: OracleInput(mode: .chat, userMessage: "ask"),
                     intent: .start(invalidStart)
                 ),
                 callbacks: .init(executeLane: { _ in OracleLaneExecutionResponse(response: "unused") })
@@ -486,12 +489,12 @@ final class OracleGroupRuntimeTests: XCTestCase {
         let runtime = fixture.runtime
         let store = fixture.store
 
-        async let first = runtime.execute(
+        async let first = try runtime.execute(
             Request(
                 invocationID: UUID(),
                 runID: UUID(),
                 claimID: UUID(),
-                input: try OracleInput(mode: .chat, userMessage: "ask"),
+                input: OracleInput(mode: .chat, userMessage: "ask"),
                 intent: .start(start)
             ),
             callbacks: .init(
@@ -512,7 +515,7 @@ final class OracleGroupRuntimeTests: XCTestCase {
                     invocationID: UUID(),
                     runID: UUID(),
                     claimID: UUID(),
-                    input: try OracleInput(mode: .chat, userMessage: "other"),
+                    input: OracleInput(mode: .chat, userMessage: "other"),
                     intent: .continuation(
                         Continuation(
                             group: start.group,
@@ -555,7 +558,7 @@ final class OracleGroupRuntimeTests: XCTestCase {
                     invocationID: UUID(),
                     runID: UUID(),
                     claimID: UUID(),
-                    input: try OracleInput(mode: .chat, userMessage: "ask"),
+                    input: OracleInput(mode: .chat, userMessage: "ask"),
                     intent: .start(start)
                 ),
                 callbacks: .init(
@@ -611,7 +614,7 @@ final class OracleGroupRuntimeTests: XCTestCase {
                 invocationID: UUID(),
                 runID: UUID(),
                 claimID: UUID(),
-                input: try OracleInput(mode: .chat, userMessage: "ask"),
+                input: OracleInput(mode: .chat, userMessage: "ask"),
                 intent: .start(start)
             ),
             callbacks: .init(executeLane: { invocation in
@@ -636,7 +639,7 @@ final class OracleGroupRuntimeTests: XCTestCase {
                     invocationID: UUID(),
                     runID: UUID(),
                     claimID: UUID(),
-                    input: try OracleInput(mode: .chat, userMessage: "next"),
+                    input: OracleInput(mode: .chat, userMessage: "next"),
                     intent: .continuation(
                         Continuation(
                             group: first.terminalDocument.group,
@@ -808,7 +811,7 @@ private extension OracleGroupRuntimeTests {
             roster: start.roster,
             members: start.members,
             turns: [OracleTurnRecord(
-                input: try OracleInput(mode: .chat, userMessage: "first"),
+                input: OracleInput(mode: .chat, userMessage: "first"),
                 state: .prepared,
                 startedAt: timestamp
             )]

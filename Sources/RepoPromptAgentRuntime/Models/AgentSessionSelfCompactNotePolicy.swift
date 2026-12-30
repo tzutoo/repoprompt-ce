@@ -1,5 +1,5 @@
-import CryptoKit
 import Foundation
+import RepoPromptPlatform
 
 /// The caller's continuation note is opaque provider input. Validation never normalizes its body.
 package enum AgentSessionSelfCompactNotePolicy {
@@ -52,8 +52,7 @@ package enum AgentSessionSelfCompactNotePolicy {
     }
 
     package static func digest(of note: String) -> String {
-        let hash = SHA256.hash(data: Data((digestDomain + note).utf8))
-        return hash.map { String(format: "%02x", $0) }.joined()
+        PlatformCrypto.sha256Hex(Data((digestDomain + note).utf8))
     }
 
     private static func containsDisallowedControl(in text: String) -> Bool {

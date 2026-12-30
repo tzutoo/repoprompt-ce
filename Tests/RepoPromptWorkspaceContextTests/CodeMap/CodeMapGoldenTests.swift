@@ -9,10 +9,15 @@ final class CodeMapGoldenTests: XCTestCase {
         let expected = CodeMapFixtureRunner.expectedFileTree()
 
         for mode in ["full", "auto"] {
-            XCTContext.runActivity(named: mode) { _ in
+            #if canImport(Darwin)
+                XCTContext.runActivity(named: mode) { _ in
+                    let actual = CodeMapFixtureRunner.renderFixtureFileTree(tempRoot: tempRoot, mode: mode)
+                    XCTAssertEqual(actual, expected)
+                }
+            #else
                 let actual = CodeMapFixtureRunner.renderFixtureFileTree(tempRoot: tempRoot, mode: mode)
                 XCTAssertEqual(actual, expected)
-            }
+            #endif
         }
     }
 

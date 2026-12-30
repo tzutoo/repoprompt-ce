@@ -1,7 +1,11 @@
-import CryptoKit
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptFileSystem
+import RepoPromptPlatform
 import RepoPromptVCS
 
 struct WorkspaceRootReusableInventoryResourcePolicy: Equatable {
@@ -401,7 +405,7 @@ private struct WorkspaceRootReusableInventoryCanonicalFormat: SpillBackedSortedA
     }
 
     func encodeFinalHeader(_ header: Data) throws -> Data {
-        guard header.count == SHA256.byteCount else {
+        guard header.count == PlatformCrypto.sha256ByteCount else {
             throw WorkspaceRootReusableInventoryManifestError.invalidConfiguration
         }
         var data = Data("RPRINFC1".utf8)
@@ -429,7 +433,7 @@ private struct WorkspaceRootReusableInventoryCanonicalFormat: SpillBackedSortedA
     }
 
     func encodeFinalFooter(_ footer: Footer) throws -> Data {
-        guard footer.digest.count == SHA256.byteCount else {
+        guard footer.digest.count == PlatformCrypto.sha256ByteCount else {
             throw WorkspaceRootReusableInventoryManifestError.corrupt("canonical index digest")
         }
         var data = Data([WorkspaceRootReusableInventoryManifestCodec.footerMarker])
@@ -598,7 +602,7 @@ package final class WorkspaceRootReusableInventoryManifestLease: @unchecked Send
         let descriptor = try spillLease.openValidatedDescriptor()
         do { return try WorkspaceRootReusableInventoryManifestReader(descriptor: descriptor, lease: self) }
         catch {
-            Darwin.close(descriptor)
+            PlatformPOSIX.close(descriptor)
             throw error
         }
     }
@@ -645,7 +649,7 @@ final class WorkspaceRootReusableInventoryManifestReader: @unchecked Sendable {
     private let descriptor: Int32
     private let retainedLease: WorkspaceRootReusableInventoryManifestLease
     private let lock = NSLock()
-    private var digest: SHA256
+    private var digest: PlatformSHA256Hasher
     private var previousRecord: WorkspaceRootReusableInventoryManifestRecord?
     private var accumulator = WorkspaceRootReusableInventoryAccumulator()
     private var ancestors: [Ancestor] = []
@@ -657,14 +661,14 @@ final class WorkspaceRootReusableInventoryManifestReader: @unchecked Sendable {
         guard headerFrame.header == lease.header else {
             throw WorkspaceRootReusableInventoryManifestError.corrupt("lease header mismatch")
         }
-        var digest = SHA256()
+        var digest = PlatformSHA256Hasher()
         digest.update(data: headerFrame.encodedFrame)
         self.digest = digest
         header = headerFrame.header
         try lease.validateOpenDescriptor(descriptor)
     }
 
-    deinit { Darwin.close(descriptor) }
+    deinit { PlatformPOSIX.close(descriptor) }
 
     func next() throws -> RootNeutralTreeInventoryEntry? {
         lock.lock()
@@ -788,7 +792,7 @@ final class WorkspaceRootReusableInventoryManifestReader: @unchecked Sendable {
                   parsed.nonRegularTopologyCount == accumulator.nonRegularTopologyCount,
                   parsed.recordPayloadByteCount == accumulator.recordPayloadByteCount,
                   parsed.pathPayloadByteCount == accumulator.pathPayloadByteCount,
-                  parsed.manifestDigest == Data(digest.finalize()), parsed == retainedLease.footer
+                  parsed.manifestDigest == digest.finalizeData(), parsed == retainedLease.footer
             else { throw WorkspaceRootReusableInventoryManifestError.corrupt("footer mismatch") }
             try WorkspaceRootReusableInventoryManifestCodec.requireEndOfFile(descriptor)
             try retainedLease.validateOpenDescriptor(descriptor)
@@ -821,9 +825,9 @@ private enum WorkspaceRootReusableInventoryManifestCodec {
     static let recordMarker: UInt8 = 0x52
     static let footerMarker: UInt8 = 0x46
     static let maximumHeaderPayloadByteCount = 1024 * 1024
-    static let maximumHeaderFrameByteCount = magic.count + 8 + maximumHeaderPayloadByteCount + SHA256.byteCount
+    static let maximumHeaderFrameByteCount = magic.count + 8 + maximumHeaderPayloadByteCount + PlatformCrypto.sha256ByteCount
     static let maximumRecordPayloadByteCount = SpillBackedSortedArtifactChecked.maximumFrameByteCount - 5
-    static let footerPayloadByteCount = 6 * 8 + SHA256.byteCount
+    static let footerPayloadByteCount = 6 * 8 + PlatformCrypto.sha256ByteCount
     static let footerFrameByteCount = 1 + footerPayloadByteCount
     static let maximumPathByteCount = 16 * 1024
     static let maximumPathDepth = 512
@@ -913,9 +917,9 @@ private enum WorkspaceRootReusableInventoryManifestCodec {
         let prefix = Data(header.repositoryRelativeRootPrefix.value.utf8)
         guard header.schemaVersion == WorkspaceRootReusableInventoryManifestHeader.currentSchemaVersion,
               !compatibilityDomain.isEmpty, compatibilityDomain.count <= maximumHeaderPayloadByteCount,
-              header.compatibilityDigest.count == SHA256.byteCount,
-              header.rawStandardOutputDigest.count == SHA256.byteCount,
-              header.catalogPolicyDigest.count == SHA256.byteCount,
+              header.compatibilityDigest.count == PlatformCrypto.sha256ByteCount,
+              header.rawStandardOutputDigest.count == PlatformCrypto.sha256ByteCount,
+              header.catalogPolicyDigest.count == PlatformCrypto.sha256ByteCount,
               !commandFormat.isEmpty, commandFormat.count <= maximumHeaderPayloadByteCount,
               header.treeOID.objectFormat == header.objectFormat
         else { throw WorkspaceRootReusableInventoryManifestError.invalidConfiguration }
@@ -935,7 +939,7 @@ private enum WorkspaceRootReusableInventoryManifestCodec {
         append(header.schemaVersion, to: &frame)
         append(count, to: &frame)
         frame.append(payload)
-        frame.append(Data(SHA256.hash(data: payload)))
+        frame.append(PlatformCrypto.sha256(payload))
         return frame
     }
 
@@ -951,8 +955,8 @@ private enum WorkspaceRootReusableInventoryManifestCodec {
               count > 0, count <= maximumHeaderPayloadByteCount
         else { throw WorkspaceRootReusableInventoryManifestError.corrupt("unsupported header") }
         let payload = try readExact(descriptor, count: Int(count))
-        let checksum = try readExact(descriptor, count: SHA256.byteCount)
-        guard checksum == Data(SHA256.hash(data: payload)) else {
+        let checksum = try readExact(descriptor, count: PlatformCrypto.sha256ByteCount)
+        guard checksum == PlatformCrypto.sha256(payload) else {
             throw WorkspaceRootReusableInventoryManifestError.corrupt("header checksum")
         }
         var encoded = prefix
@@ -976,13 +980,13 @@ private enum WorkspaceRootReusableInventoryManifestCodec {
         let catalogDigest = try cursor.readLengthPrefixedData()
         guard cursor.remaining == 0,
               let domain = String(data: domainBytes, encoding: .utf8), !domain.isEmpty,
-              compatibilityDigest.count == SHA256.byteCount,
+              compatibilityDigest.count == PlatformCrypto.sha256ByteCount,
               let oid = String(data: oidBytes, encoding: .utf8),
               let formatString = String(data: formatBytes, encoding: .utf8),
               let format = GitObjectFormat(rawValue: formatString),
               let prefixString = String(data: prefixBytes, encoding: .utf8),
               let command = String(data: commandBytes, encoding: .utf8), !command.isEmpty,
-              stdoutDigest.count == SHA256.byteCount, catalogDigest.count == SHA256.byteCount
+              stdoutDigest.count == PlatformCrypto.sha256ByteCount, catalogDigest.count == PlatformCrypto.sha256ByteCount
         else { throw WorkspaceRootReusableInventoryManifestError.corrupt("invalid header payload") }
         do {
             return try WorkspaceRootReusableInventoryManifestHeader(
@@ -1012,7 +1016,7 @@ private enum WorkspaceRootReusableInventoryManifestCodec {
     }
 
     static func encodeFooter(_ footer: WorkspaceRootReusableInventoryManifestFooter) throws -> Data {
-        guard footer.manifestDigest.count == SHA256.byteCount else {
+        guard footer.manifestDigest.count == PlatformCrypto.sha256ByteCount else {
             throw WorkspaceRootReusableInventoryManifestError.corrupt("invalid footer digest")
         }
         let sumA = try add(footer.searchableRegularFileCount, footer.policyIgnoredRegularFileCount)
@@ -1047,7 +1051,7 @@ private enum WorkspaceRootReusableInventoryManifestCodec {
             nonRegularTopologyCount: cursor.readUInt64(),
             recordPayloadByteCount: cursor.readUInt64(),
             pathPayloadByteCount: cursor.readUInt64(),
-            manifestDigest: cursor.readData(count: SHA256.byteCount)
+            manifestDigest: cursor.readData(count: PlatformCrypto.sha256ByteCount)
         )
         guard cursor.remaining == 0 else {
             throw WorkspaceRootReusableInventoryManifestError.corrupt("invalid footer")
@@ -1062,7 +1066,7 @@ private enum WorkspaceRootReusableInventoryManifestCodec {
         while offset < count {
             let amount = data.withUnsafeMutableBytes { buffer -> Int in
                 guard let base = buffer.baseAddress else { return -1 }
-                return Darwin.read(descriptor, base.advanced(by: offset), count - offset)
+                return PlatformPOSIX.read(descriptor, base.advanced(by: offset), count - offset)
             }
             if amount > 0 { offset += amount }
             else if amount == 0 { throw WorkspaceRootReusableInventoryManifestError.corrupt("truncated file") }
@@ -1076,7 +1080,7 @@ private enum WorkspaceRootReusableInventoryManifestCodec {
     static func requireEndOfFile(_ descriptor: Int32) throws {
         var byte: UInt8 = 0
         while true {
-            let count = Darwin.read(descriptor, &byte, 1)
+            let count = PlatformPOSIX.read(descriptor, &byte, 1)
             if count == 0 { return }
             if count > 0 { throw WorkspaceRootReusableInventoryManifestError.corrupt("trailing bytes") }
             guard errno == EINTR else {

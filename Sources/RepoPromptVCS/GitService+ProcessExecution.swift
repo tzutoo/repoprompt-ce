@@ -1,5 +1,11 @@
-import CryptoKit
-import Darwin
+#if canImport(CryptoKit)
+    import CryptoKit
+#else
+    import Crypto
+#endif
+#if canImport(Darwin)
+    import Darwin
+#endif
 import Foundation
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
@@ -474,14 +480,17 @@ package extension GitService {
                 let errStream: AsyncStream<Data>
                 let errDrain: GitProcessPipeDrain
                 do {
+                    // -1 (dup failure) is intentional if a future spawn path
+                    // leaves descriptors unset: the catch below terminates
+                    // and reaps the child before resuming.
                     outDrain = try GitProcessPipeSpoolDrain.make(
-                        readingFrom: spawned.stdout,
+                        readingFromDescriptor: spawned.stdoutDescriptor ?? -1,
                         spool: spool,
                         activityHandler: activityHandler
                     )
                     partialOutDrain = outDrain
                     (errStream, errDrain) = try GitProcessPipeDrain.makeStream(
-                        readingFrom: spawned.stderr,
+                        readingFromDescriptor: spawned.stderrDescriptor ?? -1,
                         byteLimit: 64 * 1024
                     )
                 } catch {
@@ -489,18 +498,22 @@ package extension GitService {
                     // its process group) through the shared authority BEFORE
                     // resuming: the admission lease is released when this call
                     // completes and must never outlive a live child.
-                    let createdOutDrain = partialOutDrain
+                    // No source owns the original handles yet.
+                    partialOutDrain?.cancel()
                     spawned.stdin?.closeFile()
+                    try? spawned.stdout.close()
+                    try? spawned.stderr.close()
+                    let pid = spawned.pid
+                    let group = spawned.processGroupID
                     Task.detached(priority: .userInitiated) {
                         _ = await ProcessTermination.terminateAndReap(
-                            pid: spawned.pid,
-                            processGroupID: spawned.processGroupID,
+                            pid: pid,
+                            processGroupID: group,
                             sigtermGrace: terminationGraceSeconds
                         )
                         target.markTerminated()
                         timeoutController.cancel()
                         let finalization = lifecycleController.commitFinalization()
-                        createdOutDrain?.cancel()
                         spool.cancel()
                         recordCommandOutcome(0)
                         if timeoutController.didTimeOut {
@@ -522,25 +535,22 @@ package extension GitService {
                     return buffer
                 }
 
-                spawned.stdout.readabilityHandler = { handle in
-                    if outDrain.consumeAvailableData() {
-                        handle.readabilityHandler = nil
-                    }
+                let stdoutSource = GitProcessPipeDrain.monitor(spawned.stdout, descriptor: spawned.stdoutDescriptor) {
+                    let finished = outDrain.drainAvailableData()
                     if outDrain.terminalError != nil {
                         timeoutController.cancel()
                         lifecycleController.requestInternalTermination(terminationGrace: terminationGrace)
                     }
+                    return finished
                 }
-                spawned.stderr.readabilityHandler = { handle in
-                    if errDrain.consumeAvailableData() {
-                        handle.readabilityHandler = nil
-                    } else {
-                        activityHandler()
-                    }
+                let stderrSource = GitProcessPipeDrain.monitor(spawned.stderr, descriptor: spawned.stderrDescriptor) {
+                    let finished = errDrain.drainAvailableData()
+                    if !finished { activityHandler() }
                     if errDrain.didExceedByteLimit {
                         timeoutController.cancel()
                         lifecycleController.requestInternalTermination(terminationGrace: terminationGrace)
                     }
+                    return finished
                 }
 
                 // ProcessTermination retains cancellation-independent ownership
@@ -576,10 +586,11 @@ package extension GitService {
                         )
                     }
 
-                    spawned.stdout.readabilityHandler = nil
-                    spawned.stderr.readabilityHandler = nil
+                    stdoutSource.cancel()
+                    stderrSource.cancel()
                     outDrain.finishReading()
                     errDrain.finishReading()
+                    spawned.closeSpawnDescriptors()
 
                     let stderrData = await errCollector.value
                     let stdoutResult: Result<GitRawOutputSpoolLease, any Error>
@@ -955,7 +966,7 @@ package extension GitService {
                 let errDrain: GitProcessPipeDrain
                 do {
                     (outStream, outDrain) = try GitProcessPipeDrain.makeStream(
-                        readingFrom: spawned.stdout,
+                        readingFromDescriptor: spawned.stdoutDescriptor ?? -1,
                         byteLimit: stdoutByteLimit
                     )
                     partialOutDrain = outDrain
@@ -965,7 +976,7 @@ package extension GitService {
                         }
                     #endif
                     (errStream, errDrain) = try GitProcessPipeDrain.makeStream(
-                        readingFrom: spawned.stderr,
+                        readingFromDescriptor: spawned.stderrDescriptor ?? -1,
                         byteLimit: stderrByteLimit
                     )
                 } catch {
@@ -973,18 +984,22 @@ package extension GitService {
                     // its process group) through the shared authority BEFORE
                     // resuming: the admission lease is released when this call
                     // completes and must never outlive a live child.
-                    let createdOutDrain = partialOutDrain
+                    // No source owns the original handles yet.
+                    partialOutDrain?.cancel()
                     spawned.stdin?.closeFile()
+                    try? spawned.stdout.close()
+                    try? spawned.stderr.close()
+                    let pid = spawned.pid
+                    let group = spawned.processGroupID
                     Task.detached(priority: .userInitiated) {
                         _ = await ProcessTermination.terminateAndReap(
-                            pid: spawned.pid,
-                            processGroupID: spawned.processGroupID,
+                            pid: pid,
+                            processGroupID: group,
                             sigtermGrace: terminationGraceSeconds
                         )
                         target.markTerminated()
                         timeoutController.cancel()
                         let finalization = lifecycleController.commitFinalization()
-                        createdOutDrain?.cancel()
                         recordCommandOutcome(0)
                         if timeoutController.didTimeOut {
                             continuation.resume(throwing: GitProcessCaptureError.timedOut)
@@ -1012,25 +1027,21 @@ package extension GitService {
                     return buf
                 }
 
-                // Drain stdout
-                spawned.stdout.readabilityHandler = { handle in
-                    if outDrain.consumeAvailableData() {
-                        handle.readabilityHandler = nil
-                    }
+                let stdoutSource = GitProcessPipeDrain.monitor(spawned.stdout, descriptor: spawned.stdoutDescriptor) {
+                    let finished = outDrain.drainAvailableData()
                     if outDrain.didExceedByteLimit {
                         timeoutController.cancel()
                         lifecycleController.requestInternalTermination(terminationGrace: terminationGrace)
                     }
+                    return finished
                 }
-                // Drain stderr
-                spawned.stderr.readabilityHandler = { handle in
-                    if errDrain.consumeAvailableData() {
-                        handle.readabilityHandler = nil
-                    }
+                let stderrSource = GitProcessPipeDrain.monitor(spawned.stderr, descriptor: spawned.stderrDescriptor) {
+                    let finished = errDrain.drainAvailableData()
                     if errDrain.didExceedByteLimit {
                         timeoutController.cancel()
                         lifecycleController.requestInternalTermination(terminationGrace: terminationGrace)
                     }
+                    return finished
                 }
 
                 // ProcessTermination retains cancellation-independent ownership
@@ -1068,14 +1079,14 @@ package extension GitService {
                         )
                     }
 
-                    // Stop handlers to break strong reference cycles.
-                    spawned.stdout.readabilityHandler = nil
-                    spawned.stderr.readabilityHandler = nil
+                    stdoutSource.cancel()
+                    stderrSource.cancel()
 
                     // Drain bytes that arrived between the last readability callback and
                     // process termination, then close each stream after any in-flight callback.
                     outDrain.finishReading()
                     errDrain.finishReading()
+                    spawned.closeSpawnDescriptors()
 
                     let stdoutData = await outCollector.value
                     let stderrData = await errCollector.value

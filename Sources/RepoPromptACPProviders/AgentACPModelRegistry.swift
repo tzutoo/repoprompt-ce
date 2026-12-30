@@ -1,7 +1,7 @@
 import Foundation
 import RepoPromptAIContracts
 
-package final class AgentACPModelRegistry {
+package final class AgentACPModelRegistry: @unchecked Sendable {
     package struct Dependencies {
         package let loadAll: @Sendable () -> [ACPProviderID: ACPDiscoveredSessionModels]
         package let load: (ACPProviderID) -> ACPDiscoveredSessionModels?

@@ -44,8 +44,8 @@ package protocol ACPAgentSessionHost: Sendable {
     func publishDiscoveredModels(_ models: ACPDiscoveredSessionModels, for providerID: ACPProviderID)
     func filterEnvironment(_ environment: [String: String], launchConfiguration: ACPLaunchConfiguration, kind: AgentProviderKind) async -> [String: String]
     func mergingCurrentCarrier(into environment: [String: String]) -> [String: String]
-    func registerExpectedAgentPID(_ pid: pid_t, clientName: String, runID: UUID?) async
-    func clearExpectedAgentPID(_ pid: pid_t, clientName: String, runID: UUID?) async
+    func registerExpectedAgentPID(_ pid: Int32, clientName: String, runID: UUID?) async
+    func clearExpectedAgentPID(_ pid: Int32, clientName: String, runID: UUID?) async
     /// Joins resources retained by this controller's host after its process has shut down.
     func finishControllerResources() async
     func permissionIsAutoSelectable(optionID: String?, providerID: ACPProviderID) -> Bool

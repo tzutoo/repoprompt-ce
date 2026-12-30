@@ -12,7 +12,10 @@ package extension FileSystemService {
         } else {
             sanitized = relativePath
         }
-        return (path as NSString).appendingPathComponent(sanitized)
+        // Forward-slash join (like joinRootAndRelative): standardized relative
+        // paths use "/", and listing error paths must match the same construction
+        // on every platform, including Windows.
+        return Self.joinRootAndRelative(root: path, relative: sanitized)
     }
 
     enum RelativeEventPath {

@@ -1,7 +1,7 @@
-import CryptoKit
 import Foundation
+import RepoPromptPlatform
 
-package struct AgentAttachmentStore: Sendable {
+package struct AgentAttachmentStore {
     private static let attachmentsDirectoryName = "agent_attachments"
 
     package struct ImportResult {
@@ -12,7 +12,7 @@ package struct AgentAttachmentStore: Sendable {
     /// What makes two attached files the same file: the name the user attached it under, its size, and
     /// its content. Name is part of it so `config.dev.json` and `config.prod.json` with identical bytes
     /// stay distinct, as do two empty `__init__.py` files.
-    package struct Identity: Hashable, Sendable {
+    package struct Identity: Hashable {
         package let fileName: String
         package let byteCount: Int
         package let digestHex: String
@@ -79,7 +79,7 @@ package struct AgentAttachmentStore: Sendable {
     package func identity(of fileURL: URL, fileName: String) -> Identity? {
         guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return nil }
         defer { try? handle.close() }
-        var hasher = SHA256()
+        var hasher = PlatformSHA256Hasher()
         var byteCount = 0
         while true {
             let chunk: Data?
@@ -93,7 +93,7 @@ package struct AgentAttachmentStore: Sendable {
             byteCount += chunk.count
             hasher.update(data: chunk)
         }
-        let digestHex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        let digestHex = hasher.finalizeHex()
         return Identity(fileName: fileName, byteCount: byteCount, digestHex: digestHex)
     }
 

@@ -1,5 +1,10 @@
-import CryptoKit
+#if canImport(CryptoKit)
+    import CryptoKit
+#else
+    import Crypto
+#endif
 import Foundation
+import RepoPromptPlatform
 
 package enum GitWorktreeDefaultPathPlanner {
     package static func planAgentStart(repoRoot: String, worktrees: [GitWorktreeDescriptor], sessionID: UUID) throws -> Plan {
@@ -136,7 +141,7 @@ package enum GitWorktreeDefaultPathPlanner {
         allowExternalPath: Bool
     ) throws {
         let path = expandTilde(in: rawPath).standardizedFileURL
-        guard path.path.hasPrefix("/") else {
+        guard PlatformPath.isAbsoluteNativePath(path.path) else {
             throw GitError(message: "worktree path must be absolute: \(rawPath.path)")
         }
 

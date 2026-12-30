@@ -8,6 +8,7 @@
 import Combine
 import Foundation
 import RepoPromptAIContracts
+import RepoPromptSettingsCore
 
 @MainActor
 final class AgentSubagentPermissionsSettingsViewModel: ObservableObject {

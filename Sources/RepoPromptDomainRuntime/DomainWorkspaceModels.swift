@@ -1,6 +1,8 @@
-import CryptoKit
 import Foundation
-import os
+#if canImport(os)
+    import os
+#endif
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
 
 package enum DomainWorkspaceStoragePath {
@@ -99,7 +101,7 @@ package struct DomainProtectedAgentIdentity: Codable, Equatable, Hashable, Senda
 
 /// The admission pass validates the entire immutable document with the same parser
 /// used for payloads. Keep only the original bytes until a context is requested.
-fileprivate final class LazyWorkspaceContextsIndex: @unchecked Sendable {
+private final class LazyWorkspaceContextsIndex: @unchecked Sendable {
     private enum State {
         case unparsed(Data)
         case parsed([UUID: (bytes: Data, digest: String)])
@@ -186,8 +188,8 @@ private final class LazyExecutionDigestBox: @unchecked Sendable {
     }
 }
 
-package struct DomainContextMetadata: Codable, Equatable, Sendable {
-    private enum ContextPayload: Sendable {
+package struct DomainContextMetadata: Codable, Equatable {
+    private enum ContextPayload {
         case materialized(bytes: Data, digest: String)
         case deferred(index: LazyWorkspaceContextsIndex, contextID: UUID)
 
@@ -223,11 +225,11 @@ package struct DomainContextMetadata: Codable, Equatable, Sendable {
     package var contentDigest: String {
         switch payload {
         case let .materialized(_, digest):
-            return digest
+            digest
         case let .deferred(index, contextID):
             // If canonical serialization ever fails, invalidate on any document change.
             // Reading or exporting that context still throws rather than returning empty bytes.
-            return (try? index.payload(for: contextID).digest) ?? index.workspaceDigest
+            (try? index.payload(for: contextID).digest) ?? index.workspaceDigest
         }
     }
 
@@ -302,7 +304,7 @@ package struct DomainContextMetadata: Codable, Equatable, Sendable {
     }
 }
 
-package struct DomainWorkspaceMetadata: Codable, Equatable, Sendable {
+package struct DomainWorkspaceMetadata: Codable, Equatable {
     package let workspaceID: UUID
     package let schemaVersion: Int
     package let dateModified: Date
@@ -380,7 +382,7 @@ package struct DomainWorkspaceMetadata: Codable, Equatable, Sendable {
     }
 }
 
-package struct DomainWorkspaceDocument: Codable, Equatable, Sendable {
+package struct DomainWorkspaceDocument: Codable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case workspaceID
         case fileURL
@@ -672,7 +674,7 @@ package struct DomainWorkspaceEvent: Codable, Equatable {
 }
 
 /// Lightweight workspace catalog record decoupled from tab/prompt/selection documents.
-package struct DomainWorkspaceCatalogEntry: Codable, Equatable, Sendable, Identifiable {
+package struct DomainWorkspaceCatalogEntry: Codable, Equatable, Identifiable {
     package let workspaceID: UUID
     package let name: String
     package let repoPaths: [String]
@@ -690,7 +692,9 @@ package struct DomainWorkspaceCatalogEntry: Codable, Equatable, Sendable, Identi
     package let revisions: DomainRevisionState
     package let health: DomainAuthorityHealth
 
-    package var id: UUID { workspaceID }
+    package var id: UUID {
+        workspaceID
+    }
 
     package var lifecycleKind: WorkspaceLifecycleKind {
         WorkspaceLifecycleKind.classify(
@@ -767,7 +771,7 @@ package struct DomainWorkspaceCatalogEntry: Codable, Equatable, Sendable, Identi
     }
 }
 
-package struct DomainWorkspaceCatalogSummarySnapshot: Equatable, Sendable {
+package struct DomainWorkspaceCatalogSummarySnapshot: Equatable {
     package let runtimeIdentity: DomainRuntimeIdentity
     package let isBootstrapped: Bool
     package let publicationSequence: UInt64
@@ -795,7 +799,7 @@ package struct DomainWorkspaceCatalogSummarySnapshot: Equatable, Sendable {
     }
 }
 
-package struct DomainWorkspaceCatalogSummarySubscription: Sendable {
+package struct DomainWorkspaceCatalogSummarySubscription {
     package let snapshot: DomainWorkspaceCatalogSummarySnapshot
     package let events: AsyncStream<DomainWorkspaceEvent>
 }
@@ -814,17 +818,8 @@ package enum DomainWorkspaceDocumentError: Error, Equatable {
 }
 
 package enum DomainContentDigest {
-    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
-
     package static func sha256(_ data: Data) -> String {
-        let digest = SHA256.hash(data: data)
-        var bytes = [UInt8]()
-        bytes.reserveCapacity(64)
-        for byte in digest {
-            bytes.append(hexDigits[Int(byte >> 4)])
-            bytes.append(hexDigits[Int(byte & 0x0F)])
-        }
-        return String(decoding: bytes, as: UTF8.self)
+        PlatformCrypto.sha256Hex(data)
     }
 }
 
@@ -922,7 +917,7 @@ private enum DomainWorkspaceDocumentDecoder {
 
     private static func persistedDate(forKey key: String, in object: [String: Any]) -> Date? {
         guard let value = object[key] as? NSNumber,
-              CFGetTypeID(value) != CFBooleanGetTypeID(),
+              !PlatformJSON.isBoolean(value),
               value.doubleValue.isFinite
         else {
             return nil
@@ -940,8 +935,11 @@ private enum DomainWorkspaceDocumentDecoder {
         }
         let schemaVersion: Int
         if let raw = object["schemaVersion"], !(raw is NSNull) {
+            // NSNumber objCType distinguishes Bool ("c"/"B") from numbers on
+            // every platform; CFBooleanGetTypeID is unavailable off Darwin.
+            let objCType = (raw as? NSNumber).map { String(cString: $0.objCType) }
             guard let number = raw as? NSNumber,
-                  CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  objCType != "c", objCType != "B",
                   let version = Int(exactly: number), version >= 0
             else { throw DomainWorkspaceDocumentError.invalidSchemaVersion }
             schemaVersion = version

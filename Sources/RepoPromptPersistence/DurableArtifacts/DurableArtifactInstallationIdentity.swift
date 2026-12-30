@@ -1,5 +1,5 @@
-import CryptoKit
 import Foundation
+import RepoPromptPlatform
 
 package struct DurableArtifactCommonDirectoryIdentity: Hashable {
     package init(
@@ -52,12 +52,12 @@ package final class DurableArtifactInstallationIdentity: @unchecked Sendable {
         writer.append(commonDirectory.resolvedPathBytes)
         writer.append(commonDirectory.device)
         writer.append(commonDirectory.inode)
-        let authentication = HMAC<SHA256>.authenticationCode(
-            for: writer.data,
-            using: SymmetricKey(data: salt)
+        let authentication = PlatformCrypto.hmacSHA256(
+            key: salt,
+            message: writer.data
         )
         return try WorkspaceDurableRepositoryNamespace(
-            digest: DurableArtifactDigest(bytes: Data(authentication))
+            digest: DurableArtifactDigest(bytes: authentication)
         )
     }
 

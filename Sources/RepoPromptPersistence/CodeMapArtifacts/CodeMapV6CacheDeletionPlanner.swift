@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 
 package struct CodeMapV6CacheDeletionTarget {
@@ -65,10 +69,17 @@ package struct CodeMapV6CacheFileIdentity: Equatable {
         permissions = status.st_mode & mode_t(0o777)
         linkCount = status.st_nlink
         size = status.st_size
-        modificationSeconds = Int64(status.st_mtimespec.tv_sec)
-        modificationNanoseconds = Int64(status.st_mtimespec.tv_nsec)
-        statusChangeSeconds = Int64(status.st_ctimespec.tv_sec)
-        statusChangeNanoseconds = Int64(status.st_ctimespec.tv_nsec)
+        #if canImport(Darwin)
+            modificationSeconds = Int64(status.st_mtimespec.tv_sec)
+            modificationNanoseconds = Int64(status.st_mtimespec.tv_nsec)
+            statusChangeSeconds = Int64(status.st_ctimespec.tv_sec)
+            statusChangeNanoseconds = Int64(status.st_ctimespec.tv_nsec)
+        #else
+            modificationSeconds = Int64(status.st_mtim.tv_sec)
+            modificationNanoseconds = Int64(status.st_mtim.tv_nsec)
+            statusChangeSeconds = Int64(status.st_ctim.tv_sec)
+            statusChangeNanoseconds = Int64(status.st_ctim.tv_nsec)
+        #endif
     }
 
     package var isOwnerControlledDirectory: Bool {
@@ -128,12 +139,12 @@ package final class CodeMapV6CacheDeletionPlan: @unchecked Sendable {
 
     deinit {
         for candidate in candidates {
-            Darwin.close(candidate.descriptor)
+            close(candidate.descriptor)
         }
         if let cacheDescriptor {
-            Darwin.close(cacheDescriptor)
+            close(cacheDescriptor)
         }
-        Darwin.close(applicationSupportDescriptor)
+        close(applicationSupportDescriptor)
     }
 }
 
@@ -145,7 +156,7 @@ package struct CodeMapV6CacheDeletionPlanner {
     }
 
     package func plan(target: CodeMapV6CacheDeletionTarget) throws -> CodeMapV6CacheDeletionPlan {
-        let applicationSupportDescriptor = Darwin.open(
+        let applicationSupportDescriptor = open(
             target.applicationSupportRootURL.path,
             O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
         )
@@ -153,7 +164,7 @@ package struct CodeMapV6CacheDeletionPlanner {
         var ownsApplicationSupportDescriptor = true
         defer {
             if ownsApplicationSupportDescriptor {
-                Darwin.close(applicationSupportDescriptor)
+                close(applicationSupportDescriptor)
             }
         }
 
@@ -182,7 +193,7 @@ package struct CodeMapV6CacheDeletionPlanner {
         var ownsCacheDescriptor = true
         defer {
             if ownsCacheDescriptor {
-                Darwin.close(cacheDescriptor)
+                close(cacheDescriptor)
             }
         }
 
@@ -201,7 +212,7 @@ package struct CodeMapV6CacheDeletionPlanner {
         guard enumerationDescriptor >= 0 else { throw Self.ioError("cache-directory-duplicate") }
         guard let directory = fdopendir(enumerationDescriptor) else {
             let code = errno
-            Darwin.close(enumerationDescriptor)
+            close(enumerationDescriptor)
             throw Self.ioError("cache-directory-enumerate", code: code)
         }
         defer { closedir(directory) }
@@ -239,7 +250,7 @@ package struct CodeMapV6CacheDeletionPlanner {
                 var ownsDescriptor = true
                 defer {
                     if ownsDescriptor {
-                        Darwin.close(descriptor)
+                        close(descriptor)
                     }
                 }
 
@@ -297,7 +308,7 @@ package struct CodeMapV6CacheDeletionPlanner {
             }
         } catch {
             for candidate in candidates {
-                Darwin.close(candidate.descriptor)
+                close(candidate.descriptor)
             }
             throw error
         }
@@ -328,7 +339,7 @@ package struct CodeMapV6CacheDeletionPlanner {
         while offset < byteCount {
             let count = data.withUnsafeMutableBytes { buffer -> Int in
                 guard let baseAddress = buffer.baseAddress else { return 0 }
-                return Darwin.pread(
+                return pread(
                     descriptor,
                     baseAddress.advanced(by: offset),
                     byteCount - offset,

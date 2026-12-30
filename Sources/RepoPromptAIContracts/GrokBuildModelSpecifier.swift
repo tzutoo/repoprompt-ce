@@ -13,7 +13,7 @@ import Foundation
 /// ([{id, value, label, description, default}]). Effort rides `session/set_model` via
 /// `_meta.reasoningEffort`; unknown efforts are silently ignored by the server, so callers
 /// must validate against the advertised per-model list before sending.
-package struct GrokBuildModelSpecifier: Equatable {
+package struct GrokBuildModelSpecifier: Equatable, Hashable {
     package let baseModel: String
     package let reasoningEffort: CodexReasoningEffort?
 

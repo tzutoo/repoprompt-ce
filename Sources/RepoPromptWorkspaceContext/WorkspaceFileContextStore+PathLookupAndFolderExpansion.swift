@@ -1,4 +1,6 @@
-import CoreServices
+#if canImport(CoreServices)
+    import CoreServices
+#endif
 import Dispatch
 import Foundation
 import RepoPromptCodeMapCore
@@ -6,12 +8,18 @@ import RepoPromptDomainRuntime
 import RepoPromptFileSystem
 import RepoPromptFoundation
 import RepoPromptInstrumentation
+import RepoPromptPlatform
 import RepoPromptSettingsCore
 import RepoPromptShared
 import RepoPromptVCS
 import RepoPromptWorkspaceCore
+
 #if DEBUG
-    import CryptoKit
+    #if canImport(CryptoKit)
+        import CryptoKit
+    #else
+        import Crypto
+    #endif
 #endif
 
 extension WorkspaceFileContextStore {
@@ -159,7 +167,7 @@ extension WorkspaceFileContextStore {
         let trimmed = userPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !StandardizedPath.containsNUL(trimmed) else { return nil }
         let expanded = (trimmed as NSString).expandingTildeInPath
-        guard expanded.hasPrefix("/") else { return nil }
+        guard PlatformPath.isAbsoluteNativePath(expanded) else { return nil }
         let standardizedPath = StandardizedPath.absolute(expanded)
         guard let root = rootsForPathLookup(scope: rootScope)
             .filter({ StandardizedPath.isDescendant(standardizedPath, of: $0.standardizedFullPath) })
@@ -288,7 +296,7 @@ extension WorkspaceFileContextStore {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               !StandardizedPath.containsNUL(trimmed),
-              trimmed.hasPrefix("/")
+              PlatformPath.isAbsoluteNativePath(trimmed)
         else { return nil }
 
         let standardizedPath = StandardizedPath.absolute(trimmed)
@@ -326,7 +334,7 @@ extension WorkspaceFileContextStore {
             return .blockedOrAmbiguous(.invalidPath)
         }
         let expanded = (trimmed as NSString).expandingTildeInPath
-        guard expanded.hasPrefix("/") else {
+        guard PlatformPath.isAbsoluteNativePath(expanded) else {
             return .blockedOrAmbiguous(.invalidPath)
         }
         let standardizedPath = StandardizedPath.absolute(expanded)
@@ -521,7 +529,7 @@ extension WorkspaceFileContextStore {
         let trimmed = absolutePath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               !StandardizedPath.containsNUL(trimmed),
-              trimmed.hasPrefix("/")
+              PlatformPath.isAbsoluteNativePath(trimmed)
         else { return nil }
 
         let standardizedPath = StandardizedPath.absolute(trimmed)
@@ -613,7 +621,7 @@ extension WorkspaceFileContextStore {
         }
         let expanded = (trimmedInput as NSString).expandingTildeInPath
         let standardized = StandardizedPath.absolute(expanded)
-        guard !standardized.hasPrefix("/") else { return nil }
+        guard !PlatformPath.isAbsoluteNativePath(standardized) else { return nil }
 
         guard !roots.isEmpty else { return nil }
 
@@ -727,7 +735,7 @@ extension WorkspaceFileContextStore {
             return (nil, nil, issue)
         }
 
-        if cleaned.hasPrefix("/") {
+        if PlatformPath.isAbsoluteNativePath(cleaned) {
             if let folderID = folderIDsByStandardizedFullPath[StandardizedPath.absolute(cleaned)],
                isDiscoverableFolderID(folderID),
                let folder = foldersByID[folderID],

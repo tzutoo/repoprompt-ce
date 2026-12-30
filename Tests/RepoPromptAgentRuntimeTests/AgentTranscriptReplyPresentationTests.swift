@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 @testable import RepoPromptAgentRuntime
 import XCTest
@@ -616,44 +620,46 @@ final class AgentTranscriptReplyPresentationTests: XCTestCase {
         XCTAssertTrue(AgentTranscriptProjectionBuilder.groupedHistoryWouldCollapse(in: transcript.turns[0], detailedToolTailLimit: 8, excludingQuiet: true, replyPresentation: true))
     }
 
-    func testMultiSpanGrowthRemainsBounded() {
-        func make(_ count: Int) -> AgentTranscript {
-            var items: [AgentChatItem] = [.user("question", sequenceIndex: 0)]
-            for i in 0 ..< count {
-                let id = UUID()
-                items.append(.toolCall(name: "Bash", invocationID: id, argsJSON: "{}", sequenceIndex: i * 2 + 2))
-                items.append(.toolResult(name: "Bash", invocationID: id, resultJSON: "{}", isError: false, sequenceIndex: i * 2 + 3))
+    #if !os(Windows) // CLOCK_THREAD_CPUTIME_ID measurement is POSIX-only
+        func testMultiSpanGrowthRemainsBounded() {
+            func make(_ count: Int) -> AgentTranscript {
+                var items: [AgentChatItem] = [.user("question", sequenceIndex: 0)]
+                for i in 0 ..< count {
+                    let id = UUID()
+                    items.append(.toolCall(name: "Bash", invocationID: id, argsJSON: "{}", sequenceIndex: i * 2 + 2))
+                    items.append(.toolResult(name: "Bash", invocationID: id, resultJSON: "{}", isError: false, sequenceIndex: i * 2 + 3))
+                }
+                let answer = AgentChatItem.assistant("reply", sequenceIndex: 1)
+                items.append(answer)
+                var transcript = AgentTranscriptIO.importLegacyItems(items)
+                var span = transcript.turns[0].responseSpans[0]
+                let reply = span.activities.first { $0.id == answer.id }!
+                span.activities.removeAll { $0.id == answer.id }
+                var second = AgentTranscriptProviderResponseSpan(startedAt: span.startedAt)
+                second.activities = [reply]
+                transcript.turns[0].responseSpans = [span, second]
+                transcript.turns[0].conclusionActivityID = nil
+                return transcript
             }
-            let answer = AgentChatItem.assistant("reply", sequenceIndex: 1)
-            items.append(answer)
-            var transcript = AgentTranscriptIO.importLegacyItems(items)
-            var span = transcript.turns[0].responseSpans[0]
-            let reply = span.activities.first { $0.id == answer.id }!
-            span.activities.removeAll { $0.id == answer.id }
-            var second = AgentTranscriptProviderResponseSpan(startedAt: span.startedAt)
-            second.activities = [reply]
-            transcript.turns[0].responseSpans = [span, second]
-            transcript.turns[0].conclusionActivityID = nil
-            return transcript
+            func elapsed(_ transcript: AgentTranscript) -> TimeInterval {
+                var start = timespec(), end = timespec()
+                clock_gettime(CLOCK_THREAD_CPUTIME_ID, &start)
+                _ = AgentTranscriptProjectionBuilder.buildWithCaches(from: transcript, turnCaches: [:], replyPresentation: true)
+                clock_gettime(CLOCK_THREAD_CPUTIME_ID, &end)
+                return Double(end.tv_sec - start.tv_sec) + Double(end.tv_nsec - start.tv_nsec) / 1e9
+            }
+            let small = make(150), large = make(300)
+            _ = elapsed(small)
+            _ = elapsed(large)
+            // Projection work is synchronous on this thread. CPU time excludes
+            // descheduling; best of three warmed builds reduces residual noise.
+            // A 2x workload gets 2.6x time, not quadratic's 4x.
+            let t1 = (0 ..< 3).map { _ in elapsed(small) }.min()!
+            let t2 = (0 ..< 3).map { _ in elapsed(large) }.min()!
+            print("MULTISPAN_GROWTH_CPU_SECONDS=\(t1),\(t2)")
+            XCTAssertLessThan(t2, t1 * 2.6)
         }
-        func elapsed(_ transcript: AgentTranscript) -> TimeInterval {
-            var start = timespec(), end = timespec()
-            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &start)
-            _ = AgentTranscriptProjectionBuilder.buildWithCaches(from: transcript, turnCaches: [:], replyPresentation: true)
-            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &end)
-            return Double(end.tv_sec - start.tv_sec) + Double(end.tv_nsec - start.tv_nsec) / 1e9
-        }
-        let small = make(150), large = make(300)
-        _ = elapsed(small)
-        _ = elapsed(large)
-        // Projection work is synchronous on this thread. CPU time excludes
-        // descheduling; best of three warmed builds reduces residual noise.
-        // A 2x workload gets 2.6x time, not quadratic's 4x.
-        let t1 = (0 ..< 3).map { _ in elapsed(small) }.min()!
-        let t2 = (0 ..< 3).map { _ in elapsed(large) }.min()!
-        print("MULTISPAN_GROWTH_CPU_SECONDS=\(t1),\(t2)")
-        XCTAssertLessThan(t2, t1 * 2.6)
-    }
+    #endif
 
     func testRequestlessBufferedAssistantSurvivesCrossSpanConclusionSplit() throws {
         var (transcript, ids) = fixture(interrupted: false)

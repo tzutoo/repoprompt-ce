@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptPlatform
 
 /// Describes how the RepoPrompt app process appears to have been launched.
 ///
@@ -69,7 +70,7 @@ package struct ProcessLaunchContext: Equatable {
 
     private static func hasRichPath(_ pathValue: String?) -> Bool {
         guard let pathValue, !pathValue.isEmpty else { return false }
-        let components = pathValue.split(separator: ":").map(String.init)
+        let components = PlatformEnvironment.splitPathVariable(pathValue)
         return components.contains { !standardSystemPaths.contains($0) }
     }
 

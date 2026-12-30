@@ -1,5 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#endif
 import Foundation
+import RepoPromptC
 import RepoPromptDomainRuntime
 import RepoPromptFileSystem
 import RepoPromptWorkspaceCore
@@ -43,19 +46,24 @@ package enum GitWorktreeIncludeCopier {
         let content: String
         do {
             if let admittedDirectories {
-                let descriptor = openat(
+                let descriptor = rpce_open_at(
                     admittedDirectories.sourceFD,
                     includeFileName,
-                    O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+                    O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
+                    0
                 )
                 if descriptor < 0, errno == ENOENT { return nil }
                 guard descriptor >= 0 else {
                     throw GitWorktreeFileClonerError(operation: "open-worktreeinclude", code: errno)
                 }
                 let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-                var status = stat()
-                guard fstat(descriptor, &status) == 0, status.st_mode & S_IFMT == S_IFREG else {
-                    throw GitWorktreeFileClonerError(operation: "stat-worktreeinclude", code: EFTYPE)
+                var status = rpce_stat_t()
+                guard rpce_fstat_fd(descriptor, &status) == 0, status.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG) else {
+                    #if canImport(Darwin)
+                        throw GitWorktreeFileClonerError(operation: "stat-worktreeinclude", code: EFTYPE)
+                    #else
+                        throw GitWorktreeFileClonerError(operation: "stat-worktreeinclude", code: EINVAL)
+                    #endif
                 }
                 let data = try handle.readToEnd() ?? Data()
                 guard let decoded = String(data: data, encoding: .utf8) else {

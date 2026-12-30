@@ -1,4 +1,8 @@
 import Foundation
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
@@ -232,7 +236,9 @@ final class RemainingHTTPPDFEncodingTests: XCTestCase {
     }
 }
 
-@MainActor
+#if canImport(Darwin)
+    @MainActor
+#endif
 final class RemainingHTTPKeepaliveTests: XCTestCase {
     func testCustomOpenAIReportsKeepaliveBytesAsTransportActivity() async throws {
         let configuration = URLSessionConfiguration.ephemeral
@@ -729,34 +735,37 @@ final class RemainingHTTPExecutionTests: XCTestCase {
         XCTAssertEqual(host.calls.count(where: { $0 == "validate" }), 2)
     }
 
-    func testAnthropicActualSDKKeepsNonstreamTemperatureAbsentAndStreamTerminalUsage() async throws {
-        let host = RemainingHTTPTestHost()
-        host.name = "claude-sonnet-4"
-        let fixture = RemainingWireFixture(aliasHost: "api.anthropic.com") { index, _ in
-            if index == 0 { return (200, #"{"id":"msg-fixture","type":"message","role":"assistant","model":"claude-sonnet-4","content":[{"type":"text","text":"answer"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":2}}"#) }
-            return (200, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"answer\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+    // URLProtocol-based wire fixture: URLSession stubbing is unavailable on Linux.
+    #if !os(Linux)
+        func testAnthropicActualSDKKeepsNonstreamTemperatureAbsentAndStreamTerminalUsage() async throws {
+            let host = RemainingHTTPTestHost()
+            host.name = "claude-sonnet-4"
+            let fixture = RemainingWireFixture(aliasHost: "api.anthropic.com") { index, _ in
+                if index == 0 { return (200, #"{"id":"msg-fixture","type":"message","role":"assistant","model":"claude-sonnet-4","content":[{"type":"text","text":"answer"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":2}}"#) }
+                return (200, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"answer\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+            }
+            defer { fixture.dispose() }
+            let adapter = SwiftAnthropic.URLSessionHTTPClientAdapter(urlSession: URLSession(configuration: fixture.configuration()))
+            let provider = AnthropicProvider(apiKey: "fixture-key", host: host, httpClient: adapter)
+            let message = AIMessage(systemPrompt: "system", userMessage: "question")
+            let result = try await provider.completeMessage(message, model: .claude4Sonnet)
+            XCTAssertEqual(result.text, "answer")
+            XCTAssertEqual(result.completionOutcome, .completed)
+            XCTAssertFalse(host.calls.contains("temperature"))
+            var events: [AIStreamResult] = []
+            for try await event in try await provider.streamMessage(message, model: .claude4Sonnet) {
+                events.append(event)
+            }
+            XCTAssertEqual(events.compactMap(\.text).joined(), "answer")
+            XCTAssertEqual(events.count(where: { $0.type == "message_stop" }), 1)
+            XCTAssertEqual(events.last?.promptTokens, 3)
+            XCTAssertEqual(events.last?.completionTokens, 2)
+            XCTAssertEqual(host.calls.count(where: { $0 == "temperature" }), 1)
+            let bodies = try fixture.requests.map { try XCTUnwrap(JSONSerialization.jsonObject(with: $0.body) as? [String: Any]) }
+            XCTAssertNil(bodies.first?["temperature"])
+            XCTAssertEqual(bodies.last?["temperature"] as? Double, 0.4)
         }
-        defer { fixture.dispose() }
-        let adapter = SwiftAnthropic.URLSessionHTTPClientAdapter(urlSession: URLSession(configuration: fixture.configuration()))
-        let provider = AnthropicProvider(apiKey: "fixture-key", host: host, httpClient: adapter)
-        let message = AIMessage(systemPrompt: "system", userMessage: "question")
-        let result = try await provider.completeMessage(message, model: .claude4Sonnet)
-        XCTAssertEqual(result.text, "answer")
-        XCTAssertEqual(result.completionOutcome, .completed)
-        XCTAssertFalse(host.calls.contains("temperature"))
-        var events: [AIStreamResult] = []
-        for try await event in try await provider.streamMessage(message, model: .claude4Sonnet) {
-            events.append(event)
-        }
-        XCTAssertEqual(events.compactMap(\.text).joined(), "answer")
-        XCTAssertEqual(events.count(where: { $0.type == "message_stop" }), 1)
-        XCTAssertEqual(events.last?.promptTokens, 3)
-        XCTAssertEqual(events.last?.completionTokens, 2)
-        XCTAssertEqual(host.calls.count(where: { $0 == "temperature" }), 1)
-        let bodies = try fixture.requests.map { try XCTUnwrap(JSONSerialization.jsonObject(with: $0.body) as? [String: Any]) }
-        XCTAssertNil(bodies.first?["temperature"])
-        XCTAssertEqual(bodies.last?["temperature"] as? Double, 0.4)
-    }
+    #endif
 
     func testCustomErrorBridgeKeepsExistingDomainAndCaseOrdinals() throws {
         let errors: [CustomOpenAIProviderError] = [

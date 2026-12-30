@@ -1,9 +1,9 @@
-import CryptoKit
 import Foundation
+import RepoPromptPlatform
 
 package enum StableUserInteractionIdentity {
     package static func uuid(from seed: String) -> UUID {
-        let digest = Array(SHA256.hash(data: Data(seed.utf8)))
+        let digest = Array(PlatformCrypto.sha256(Data(seed.utf8)))
         let bytes: uuid_t = (
             digest[0], digest[1], digest[2], digest[3],
             digest[4], digest[5], digest[6], digest[7],

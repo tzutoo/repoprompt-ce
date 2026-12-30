@@ -4,6 +4,7 @@ import RepoPromptAIContracts
 import RepoPromptClaudeProvider
 import RepoPromptCodexProvider
 import RepoPromptHTTPProviders
+import RepoPromptPiRuntime
 import RepoPromptProcess
 import RepoPromptSecureStorage
 import RepoPromptSettingsCore

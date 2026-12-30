@@ -1,6 +1,7 @@
 import Foundation
 import RepoPromptAIContracts
 @testable import RepoPromptApp
+import RepoPromptPiRuntime
 import XCTest
 
 final class PiModelRegistryTests: XCTestCase {

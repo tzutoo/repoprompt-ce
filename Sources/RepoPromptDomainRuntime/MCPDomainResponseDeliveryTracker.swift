@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptPlatform
 
 // swiftformat:disable:next redundantSendable
 package struct MCPDomainResponseDeliverySnapshot: Equatable, Sendable {
@@ -208,7 +209,7 @@ package final class MCPDomainResponseDeliveryTracker: @unchecked Sendable {
         case let string as String:
             return "s:\(string)"
         case let number as NSNumber:
-            guard CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+            guard !PlatformJSON.isBoolean(number) else { return nil }
             return "n:\(number.stringValue)"
         default:
             return nil

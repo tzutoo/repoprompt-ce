@@ -45,9 +45,17 @@ BUNDLE_TARGETS = (
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
 )
+OPTIONAL_NON_MACOS_TARGETS = (
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+)
 TARGET_ARCHITECTURES = {
     "aarch64-apple-darwin": "arm64",
     "x86_64-apple-darwin": "x86_64",
+    "x86_64-unknown-linux-gnu": "x86_64",
+    "aarch64-unknown-linux-gnu": "arm64",
+    "x86_64-pc-windows-msvc": "x86_64",
 }
 EXPECTED_DIRECTORY_MODE = 0o755
 MACH_O_MAGICS = {
@@ -70,7 +78,7 @@ TARGET_PAGE_SIZES = {
     CPU_TYPE_ARM64: 0x4000,
 }
 STABLE_VERSION_PATTERN = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
-MANIFEST_SCHEMA_VERSION = 2
+MANIFEST_SCHEMA_VERSION = 3
 # Closed-world entitlement policy: these are the only entitlement keys any bundled
 # Codex Mach-O may ever carry. Growing this set is an intentionally reviewable
 # privilege change; verification rejects every key outside this allowlist.
@@ -123,6 +131,17 @@ def load_manifest(
         raise ContractError(f"could not read pinned manifest {path}: {exc}") from exc
     if manifest.get("schemaVersion") != MANIFEST_SCHEMA_VERSION:
         raise ContractError("unsupported Codex manifest schema")
+    platform_support = manifest.get("platformSupport")
+    if not isinstance(platform_support, dict):
+        raise ContractError("pinned Codex manifest v3 must declare platformSupport")
+    if tuple(platform_support.get("bundledTargets", [])) != BUNDLE_TARGETS:
+        raise ContractError("pinned Codex manifest v3 bundledTargets must match macOS bundle targets")
+    external_platforms = platform_support.get("externalFallbackPlatforms")
+    if not isinstance(external_platforms, list) or not set(external_platforms).issubset({"linux", "windows"}):
+        raise ContractError("pinned Codex manifest v3 externalFallbackPlatforms contains unsupported entries")
+    optional_targets = platform_support.get("optionalTargets")
+    if not isinstance(optional_targets, list) or not set(optional_targets).issubset(set(OPTIONAL_NON_MACOS_TARGETS)):
+        raise ContractError("pinned Codex manifest v3 optionalTargets contains unsupported targets")
     if manifest.get("version") != effective_version or manifest.get("tag") != effective_tag:
         raise ContractError(f"pinned manifest must describe Codex {effective_version} / {effective_tag}")
     if manifest.get("releaseURL") != effective_release_url:
@@ -262,10 +281,18 @@ def selected_targets(value: str) -> list[str]:
 
 def normalize_target(value: str) -> str:
     if value == "host":
-        machine = platform.machine()
+        machine = platform.machine().lower()
+        if sys.platform.startswith("linux"):
+            if machine in {"arm64", "aarch64"}:
+                return "aarch64-unknown-linux-gnu"
+            if machine in {"x86_64", "amd64"}:
+                return "x86_64-unknown-linux-gnu"
+        if sys.platform in {"win32", "cygwin", "msys"}:
+            if machine in {"x86_64", "amd64"}:
+                return "x86_64-pc-windows-msvc"
         if machine in {"arm64", "aarch64"}:
             return "aarch64-apple-darwin"
-        if machine == "x86_64":
+        if machine in {"x86_64", "amd64"}:
             return "x86_64-apple-darwin"
         raise ContractError(f"unsupported host architecture: {machine}")
     aliases = {
@@ -274,6 +301,9 @@ def normalize_target(value: str) -> str:
         "aarch64-apple-darwin": "aarch64-apple-darwin",
         "x86_64": "x86_64-apple-darwin",
         "x86_64-apple-darwin": "x86_64-apple-darwin",
+        "x86_64-unknown-linux-gnu": "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu": "aarch64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc": "x86_64-pc-windows-msvc",
     }
     try:
         return aliases[value]

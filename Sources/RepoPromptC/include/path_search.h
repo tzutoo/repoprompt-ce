@@ -101,6 +101,16 @@ char* path_reverse(const char* path);
 int path_compare(const void* a, const void* b);
 bool path_matches_regex(const char* path, const char* regex_pattern);
 
+// Optional pluggable regex backend for platforms without POSIX <regex.h> (e.g., Windows).
+typedef void* (*rpce_path_regex_compile_fn)(const char* pattern);
+typedef bool (*rpce_path_regex_match_fn)(void* compiled, const char* text);
+typedef void (*rpce_path_regex_destroy_fn)(void* compiled);
+void rpce_path_search_register_regex_backend(
+    rpce_path_regex_compile_fn compile_fn,
+    rpce_path_regex_match_fn match_fn,
+    rpce_path_regex_destroy_fn destroy_fn
+);
+
 #ifdef __cplusplus
 }
 #endif

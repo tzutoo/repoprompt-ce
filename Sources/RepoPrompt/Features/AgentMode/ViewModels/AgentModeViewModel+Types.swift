@@ -3,6 +3,7 @@ import RepoPromptAgentRuntime
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptFoundation
+import RepoPromptSettingsCore
 import RepoPromptWorkspaceCore
 
 enum AgentSidebarThreadKey: Hashable, Equatable {

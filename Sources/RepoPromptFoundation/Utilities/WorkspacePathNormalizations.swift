@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptPlatform
 @_exported import RepoPromptWorkspaceCore
 
 package enum StoredSelectionPathNormalization {
@@ -127,7 +128,12 @@ package enum GitDiffPathNormalization {
 
         for rawPath in paths {
             guard !rawPath.isEmpty, !StandardizedPath.containsNUL(rawPath) else { continue }
-            guard rawPath.hasPrefix("/") else {
+            // A rooted pathspec (`/outside/...`) is not absolute by
+            // FilePath semantics on Windows (no drive volume), but Git
+            // still rejects it as an invalid absolute path; classify it
+            // with the absolute inputs so it is dropped, not spawned.
+            let isRootedPathspec = rawPath.hasPrefix("/") || rawPath.hasPrefix("\\")
+            guard PlatformPath.isAbsoluteNativePath(rawPath) || isRootedPathspec else {
                 results.append(NormalizedGitPathspec(plain: rawPath, requiresLiteralMagic: false))
                 continue
             }

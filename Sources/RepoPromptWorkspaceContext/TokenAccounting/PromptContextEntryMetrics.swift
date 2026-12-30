@@ -1,5 +1,5 @@
 import Foundation
-import OSLog
+import RepoPromptPlatform
 
 /// Tracks prompt-accounting record identity by model UUID and standardized path string.
 /// This is not filesystem inode or symlink identity. The first accepted record wins;
@@ -57,7 +57,7 @@ package struct PromptContextEntryMetric: Equatable {
 
 package struct PromptContextEntryMetricsSnapshot: Equatable {
     #if DEBUG
-        private static let identityLogger = Logger(
+        private static let identityLogger = PlatformLogger(
             subsystem: "com.repoprompt.prompt",
             category: "ContextAccountingIdentity"
         )
@@ -88,7 +88,7 @@ package struct PromptContextEntryMetricsSnapshot: Equatable {
             ) else {
                 #if DEBUG
                     Self.identityLogger.fault(
-                        "Dropped conflicting per-file metric while preserving authoritative totalSelectedDisplayTokens=\(totalSelectedDisplayTokens, privacy: .public)"
+                        "Dropped conflicting per-file metric while preserving authoritative totalSelectedDisplayTokens=\(totalSelectedDisplayTokens)"
                     )
                 #endif
                 continue

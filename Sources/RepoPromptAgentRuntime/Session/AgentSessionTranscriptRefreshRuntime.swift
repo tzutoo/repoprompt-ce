@@ -277,7 +277,7 @@ package enum AgentSessionTranscriptRefreshRuntime {
         session.pendingSourceItemsMutationSummary = nil
         session.pendingDerivedTranscriptRefreshReason = nil
         #if DEBUG || EDIT_FLOW_PERF
-            let refreshStartedAt = CFAbsoluteTimeGetCurrent()
+            let refreshStartedAt = Date.timeIntervalSinceReferenceDate
         #endif
         let refreshSignpost = EditFlowPerf.begin(
             EditFlowPerf.Stage.Transcript.refreshTotal,
@@ -346,7 +346,7 @@ package enum AgentSessionTranscriptRefreshRuntime {
             "[AgentModeVM][TranscriptOrder] refreshDerived tab=\(session.tabID) selectedAgent=\(session.selectedAgent.rawValue) sourceTail=\(Self.transcriptRowDebugWindow(workingItemsSnapshot))"
         )
         #if DEBUG || EDIT_FLOW_PERF
-            let importStartedAt = CFAbsoluteTimeGetCurrent()
+            let importStartedAt = Date.timeIntervalSinceReferenceDate
         #endif
         let importSignpost = EditFlowPerf.begin(
             EditFlowPerf.Stage.Transcript.importTranscript,
@@ -361,7 +361,7 @@ package enum AgentSessionTranscriptRefreshRuntime {
            mutationSummary.allowsIncrementalFinalTurnRebuild
         {
             #if DEBUG || EDIT_FLOW_PERF
-                let incrementalImportStartedAt = CFAbsoluteTimeGetCurrent()
+                let incrementalImportStartedAt = Date.timeIntervalSinceReferenceDate
                 var incrementalImportOutcome = "fallback"
             #endif
             let incrementalImportSignpost = EditFlowPerf.begin(
@@ -437,7 +437,7 @@ package enum AgentSessionTranscriptRefreshRuntime {
                         sourceItemCount: workingItemsSnapshot.count
                     )
                 )
-                let incrementalImportDurationMS = max(0, (CFAbsoluteTimeGetCurrent() - incrementalImportStartedAt) * 1000)
+                let incrementalImportDurationMS = max(0, (Date.timeIntervalSinceReferenceDate - incrementalImportStartedAt) * 1000)
                 performanceSnapshot.lastIncrementalImportDurationMS = incrementalImportDurationMS
                 performanceSnapshot.maxIncrementalImportDurationMS = max(
                     performanceSnapshot.maxIncrementalImportDurationMS ?? 0,
@@ -489,7 +489,7 @@ package enum AgentSessionTranscriptRefreshRuntime {
             EditFlowPerf.Dimensions(status: reason.rawValue, sourceItemCount: workingItemsSnapshot.count)
         )
         #if DEBUG || EDIT_FLOW_PERF
-            let importDurationMS = max(0, (CFAbsoluteTimeGetCurrent() - importStartedAt) * 1000)
+            let importDurationMS = max(0, (Date.timeIntervalSinceReferenceDate - importStartedAt) * 1000)
             performanceSnapshot.lastImportDurationMS = importDurationMS
             performanceSnapshot.maxImportDurationMS = max(
                 performanceSnapshot.maxImportDurationMS ?? 0,
@@ -630,7 +630,7 @@ package enum AgentSessionTranscriptRefreshRuntime {
         }
         #if DEBUG || EDIT_FLOW_PERF
             var finalPerformanceSnapshot = session.transcriptPerformanceSnapshot
-            let refreshDurationMS = max(0, (CFAbsoluteTimeGetCurrent() - refreshStartedAt) * 1000)
+            let refreshDurationMS = max(0, (Date.timeIntervalSinceReferenceDate - refreshStartedAt) * 1000)
             finalPerformanceSnapshot.lastRefreshTotalDurationMS = refreshDurationMS
             finalPerformanceSnapshot.maxRefreshTotalDurationMS = max(
                 finalPerformanceSnapshot.maxRefreshTotalDurationMS ?? 0,

@@ -399,6 +399,7 @@ final class AgentSelfMCPToolServiceTests: XCTestCase {
                 let host = AgentSessionRuntimeHost(
                     route: route, codexCoordinator: codex,
                     claudeCoordinator: .init(windowID: route.identity.routeID, workspacePathProvider: { _ in directory.path }),
+                    piCoordinator: .init(windowID: route.identity.routeID, workspacePathProvider: { _ in directory.path }),
                     providerResources: .live(), runRoutingCleaner: { _, _, _ in }, runToolCanceller: { _, _ in 0 }
                 )
 

@@ -70,7 +70,8 @@ final class ClaudeNativeApprovalAndResumeTests: XCTestCase {
         XCTAssertEqual(ProviderQuotaSettingsTarget(agent: .codexExec), .codex)
         XCTAssertEqual(ProviderQuotaSettingsTarget(agent: .claudeCode), .claude)
         XCTAssertEqual(ProviderQuotaSettingsTarget(agent: .antigravity), .antigravity)
-        for agent in AgentProviderKind.allCases where ![.codexExec, .claudeCode, .antigravity].contains(agent) {
+        XCTAssertEqual(ProviderQuotaSettingsTarget(agent: .museCode), .museCode)
+        for agent in AgentProviderKind.allCases where ![.codexExec, .claudeCode, .antigravity, .museCode].contains(agent) {
             XCTAssertNil(ProviderQuotaSettingsTarget(agent: agent), agent.rawValue)
         }
     }

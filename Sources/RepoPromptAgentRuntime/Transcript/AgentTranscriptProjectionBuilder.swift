@@ -1,9 +1,8 @@
-import CryptoKit
 import Foundation
-import OSLog
 import RepoPromptAIContracts
 import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
+import RepoPromptPlatform
 
 package enum AgentTranscriptReplyClassifier {
     package enum State {
@@ -941,7 +940,10 @@ package enum AgentTranscriptProjectionBuilder {
         #if DEBUG
             let workingRowTail = Array(workingRows.suffix(8)).map(debugRowSummary).joined(separator: ", ")
             let workingBlockTail = Array(workingBlocks.suffix(8)).map(debugBlockSummary).joined(separator: " | ")
-            if UserDefaults.standard.bool(forKey: "enableCodexDebugLogging") {
+            if PlatformDebugFlags.bool(
+                environmentKey: "RPCE_CODEX_DEBUG_LOGGING",
+                macOSDefaultsKey: "enableCodexDebugLogging"
+            ) {
                 print(
                     "[AgentTranscriptProjection] build turns=\(transcript.turns.count) workingRows=\(workingRows.count) workingBlocks=\(workingBlocks.count) reusedPrefixTurns=\(reusablePrefix?.turnCount ?? 0) cacheHits=\(cacheHitCount) workingRowTail=[\(workingRowTail)] workingBlockTail=[\(workingBlockTail)]"
                 )

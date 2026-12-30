@@ -1,6 +1,15 @@
 import Foundation
-import ImageIO
-import UniformTypeIdentifiers
+import RepoPromptC
+import RepoPromptPlatform
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
+#if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+    import ImageIO
+    import UniformTypeIdentifiers
+#endif
 
 /// Session-lifetime storage for images sent in Agent Mode turns.
 ///
@@ -414,13 +423,13 @@ package struct AgentSessionAttachmentStore {
         for file: AgentFileAttachment,
         temporaryRoot: URL = AgentAttachmentStore.managedStorageRootURL(for: FileManager.default.temporaryDirectory)
     ) -> String? {
-        guard case let .localFile(path) = file.source, path.hasPrefix("/") else { return nil }
+        guard case let .localFile(path) = file.source, PlatformPath.isAbsoluteNativePath(path) else { return nil }
         let url = URL(fileURLWithPath: path)
         let name = url.lastPathComponent
         guard !name.isEmpty, !name.hasPrefix("."), url.deletingLastPathComponent().path == temporaryRoot.path,
               url.standardizedFileURL.path == temporaryRoot.appendingPathComponent(name).standardizedFileURL.path,
               safeIntakeRoot(temporaryRoot),
-              (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+              !isSymbolicLink(url),
               let copy = try? AgentAttachmentStore().admit(sourceURL: url),
               file.byteCount == 0 || file.byteCount == copy.byteCount,
               FileManager.default.isReadableFile(atPath: path) else { return nil }
@@ -432,7 +441,7 @@ package struct AgentSessionAttachmentStore {
         return kind.isDirectory == true && kind.isSymbolicLink == false
     }
 
-    // The session filename includes its UUID, but different stores can contain the same session.
+    /// The session filename includes its UUID, but different stores can contain the same session.
     package static func queuedFileMarker(for sessionURL: URL, temporaryRoot: URL) -> URL {
         let folder = sessionURL.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
         let owner = folder.appendingPathComponent(sessionURL.lastPathComponent).path
@@ -495,8 +504,9 @@ package struct AgentSessionAttachmentStore {
     }
 
     private static func queuedNames(at marker: URL) throws -> Set<String> {
-        let metadata = try marker.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-        guard metadata.isRegularFile == true, metadata.isSymbolicLink == false else {
+        // corelibs leaves .isSymbolicLinkKey nil; lstat mode bits decide on every platform.
+        var info = rpce_stat_t()
+        guard rpce_lstat_path(marker.path, &info) == 0, info.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG) else {
             throw CocoaError(.fileReadUnknown)
         }
         return try JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: marker))
@@ -556,8 +566,11 @@ package struct AgentSessionAttachmentStore {
                 queued.formUnion(names)
             }
             for entry in entries {
+                // corelibs reports dotfiles as not hidden; the leading dot is
+                // the portable hidden marker (queue markers rely on it).
                 guard !queued.contains(entry.lastPathComponent),
-                      (try? entry.resourceValues(forKeys: [.isHiddenKey]).isHidden) == false else { continue }
+                      !entry.lastPathComponent.hasPrefix("."),
+                      (try? entry.resourceValues(forKeys: [.isHiddenKey]).isHidden) != true else { continue }
                 let path = temporaryRoot.appendingPathComponent(entry.lastPathComponent).path
                 guard !protected.contains(path) else { continue }
                 let values = try? entry.resourceValues(forKeys: Set(fileKeys))
@@ -580,7 +593,12 @@ package struct AgentSessionAttachmentStore {
 
     /// A per-session link cannot delegate one session's image authority to another folder.
     private func isSymbolicLink(_ url: URL) -> Bool {
-        (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
+        Self.isSymbolicLink(url)
+    }
+
+    private static func isSymbolicLink(_ url: URL) -> Bool {
+        var info = rpce_stat_t()
+        return rpce_lstat_path(url.path, &info) == 0 && info.st_mode & UInt32(S_IFMT) == UInt32(S_IFLNK)
     }
 
     private func isRegularFile(_ candidate: URL, directlyIn folder: URL) -> Bool {
@@ -624,37 +642,41 @@ package struct AgentSessionAttachmentStore {
     }
 
     private func writeDownscaledCopy(of source: URL, attachmentID: UUID, in folder: URL) -> URL? {
-        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let imageSource = CGImageSourceCreateWithURL(source as CFURL, sourceOptions) else { return nil }
-        let thumbnailOptions = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(1, limits.downscaledLongEdgePixels)
-        ] as CFDictionary
-        guard let image = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, thumbnailOptions) else { return nil }
+        #if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+            let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+            guard let imageSource = CGImageSourceCreateWithURL(source as CFURL, sourceOptions) else { return nil }
+            let thumbnailOptions = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(1, limits.downscaledLongEdgePixels)
+            ] as CFDictionary
+            guard let image = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, thumbnailOptions) else { return nil }
 
-        let opaqueAlphaInfos: [CGImageAlphaInfo] = [.none, .noneSkipFirst, .noneSkipLast]
-        let hasAlpha = !opaqueAlphaInfos.contains(image.alphaInfo)
-        let type: UTType = hasAlpha ? .png : .jpeg
-        let destination = folder
-            .appendingPathComponent(attachmentID.uuidString)
-            .appendingPathExtension(hasAlpha ? "png" : "jpg")
-        try? FileManager.default.removeItem(at: destination)
-        guard let imageDestination = CGImageDestinationCreateWithURL(
-            destination as CFURL,
-            type.identifier as CFString,
-            1,
-            nil
-        ) else { return nil }
-        let properties: CFDictionary? = hasAlpha
-            ? nil
-            : [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary
-        CGImageDestinationAddImage(imageDestination, image, properties)
-        guard CGImageDestinationFinalize(imageDestination) else {
+            let opaqueAlphaInfos: [CGImageAlphaInfo] = [.none, .noneSkipFirst, .noneSkipLast]
+            let hasAlpha = !opaqueAlphaInfos.contains(image.alphaInfo)
+            let type: UTType = hasAlpha ? .png : .jpeg
+            let destination = folder
+                .appendingPathComponent(attachmentID.uuidString)
+                .appendingPathExtension(hasAlpha ? "png" : "jpg")
             try? FileManager.default.removeItem(at: destination)
+            guard let imageDestination = CGImageDestinationCreateWithURL(
+                destination as CFURL,
+                type.identifier as CFString,
+                1,
+                nil
+            ) else { return nil }
+            let properties: CFDictionary? = hasAlpha
+                ? nil
+                : [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary
+            CGImageDestinationAddImage(imageDestination, image, properties)
+            guard CGImageDestinationFinalize(imageDestination) else {
+                try? FileManager.default.removeItem(at: destination)
+                return nil
+            }
+            return destination
+        #else
             return nil
-        }
-        return destination
+        #endif
     }
 }

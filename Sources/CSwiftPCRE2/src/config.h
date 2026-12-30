@@ -129,7 +129,9 @@ surrounded by #ifndef/#endif lines so that the value can be overridden by -D. */
 #define HAVE_STDLIB_H 1
 
 /* Define to 1 if you have the <strings.h> header file. */
+#if !defined(_WIN32)
 #define HAVE_STRINGS_H 1
+#endif
 
 /* Define to 1 if you have the <string.h> header file. */
 #define HAVE_STRING_H 1
@@ -144,7 +146,9 @@ surrounded by #ifndef/#endif lines so that the value can be overridden by -D. */
 /* #undef HAVE_SYS_WAIT_H */
 
 /* Define to 1 if you have the <unistd.h> header file. */
+#if !defined(_WIN32)
 #define HAVE_UNISTD_H 1
+#endif
 
 /* Define to 1 if the compiler supports GCC compatible visibility
    declarations. */
@@ -154,7 +158,9 @@ surrounded by #ifndef/#endif lines so that the value can be overridden by -D. */
 #define HAVE_WCHAR_H 1
 
 /* Define to 1 if you have the <windows.h> header file. */
-/* #undef HAVE_WINDOWS_H */
+#if defined(_WIN32)
+#define HAVE_WINDOWS_H 1
+#endif
 
 /* Define to 1 if you have the <zlib.h> header file. */
 /* #undef HAVE_ZLIB_H */
@@ -340,8 +346,12 @@ surrounded by #ifndef/#endif lines so that the value can be overridden by -D. */
 /* Define to any value to enable differential fuzzing support. */
 /* #undef SUPPORT_DIFF_FUZZ */
 
-/* Define to any value to enable support for Just-In-Time compiling. */
+/* Define to any value to enable support for Just-In-Time compiling.
+   Enabled on POSIX x86_64/arm64/i386 where vendored SLJIT allocators are present;
+   Windows uses PCRE2's portable interpreter until Windows SLJIT allocators are vendored. */
+#if !defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64) || defined(__aarch64__) || defined(_M_ARM64) || defined(__i386__))
 #define SUPPORT_JIT 1
+#endif
 
 /* Define to any value to allow pcre2grep to be linked with libbz2, so that it
    is able to handle .bz2 files. */

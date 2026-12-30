@@ -1,5 +1,6 @@
 import Foundation
 import RepoPromptFileSystem
+import RepoPromptPlatform
 import RepoPromptShared
 
 package extension GitService {
@@ -342,7 +343,7 @@ package extension GitService {
             let rawPath = result.0.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !rawPath.isEmpty else { continue }
 
-            let candidate = if rawPath.hasPrefix("/") {
+            let candidate = if PlatformPath.isAbsoluteNativePath(rawPath) {
                 URL(fileURLWithPath: rawPath).standardizedFileURL
             } else {
                 layout.commonDir.appendingPathComponent(rawPath).standardizedFileURL
@@ -380,7 +381,7 @@ package extension GitService {
             aliasResolution = try GitWorktreePorcelainParser.collapseEquivalentWorktreeAliases(normalizedRecords)
         } catch let conflict as GitWorktreeAliasConflict {
             Self.worktreeListLogger.error(
-                "git worktree standardized-path alias conflict kind=\(conflict.rawValue, privacy: .public) record_count=\(normalizedRecords.count, privacy: .public)"
+                "git worktree standardized-path alias conflict kind=\(conflict.rawValue) record_count=\(normalizedRecords.count)"
             )
             throw GitError(
                 message: "git worktree list returned conflicting \(conflict.rawValue) for one standardized checkout path"
@@ -389,7 +390,7 @@ package extension GitService {
 
         if aliasResolution.collapsedAliasCount > 0 {
             Self.worktreeListLogger.notice(
-                "git worktree standardized-path aliases collapsed record_count=\(normalizedRecords.count, privacy: .public) unique_count=\(aliasResolution.records.count, privacy: .public) collapsed_count=\(aliasResolution.collapsedAliasCount, privacy: .public)"
+                "git worktree standardized-path aliases collapsed record_count=\(normalizedRecords.count) unique_count=\(aliasResolution.records.count) collapsed_count=\(aliasResolution.collapsedAliasCount)"
             )
         }
 
@@ -465,16 +466,30 @@ package extension GitService {
         #if DEBUG
             untrackedStatsReadCount += 1
         #endif
-        let openedFingerprint = try? FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor)
+        let openedFingerprint: FileContentFingerprint?
+        #if os(Windows)
+            // FileHandle exposes no fd on Windows; fingerprint by path
+            // (the defer below re-checks the path at close time).
+            openedFingerprint = try? FileContentFingerprintReader.fingerprint(atPath: fileURL.path)
+        #else
+            openedFingerprint = try? FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor)
+        #endif
         var stats: (additions: Int?, deletions: Int?) = (nil, nil)
         var cacheable = false
         defer {
             // Never retain partial reads, non-regular files, or content changed/replaced during reading.
-            if cacheable, untrackedStatsCache.count < untrackedStatsCacheLimit,
-               let fingerprint, openedFingerprint == fingerprint,
-               (try? FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor)) == fingerprint,
-               (try? FileContentFingerprintReader.fingerprint(atPath: fileURL.path)) == fingerprint
-            {
+            let canCache: Bool
+            #if os(Windows)
+                canCache = cacheable && untrackedStatsCache.count < untrackedStatsCacheLimit
+                    && openedFingerprint == fingerprint && fingerprint != nil
+                    && (try? FileContentFingerprintReader.fingerprint(atPath: fileURL.path)) == fingerprint
+            #else
+                canCache = cacheable && untrackedStatsCache.count < untrackedStatsCacheLimit
+                    && openedFingerprint == fingerprint && fingerprint != nil
+                    && (try? FileContentFingerprintReader.fingerprint(fileDescriptor: handle.fileDescriptor)) == fingerprint
+                    && (try? FileContentFingerprintReader.fingerprint(atPath: fileURL.path)) == fingerprint
+            #endif
+            if canCache, let fingerprint {
                 untrackedStatsCache[key] = CachedUntrackedStats(
                     fingerprint: fingerprint, additions: stats.additions, deletions: stats.deletions, lastUsed: Date()
                 )

@@ -1,6 +1,7 @@
 import Foundation
 import RepoPromptDomainRuntime
 import RepoPromptFileSystem
+import RepoPromptPlatform
 import RepoPromptShared
 import RepoPromptWorkspaceCore
 
@@ -666,7 +667,7 @@ package enum StoreBackedWorkspaceSearch {
                     requiresFullFreshnessScope = true
                 }
             case let .legacyPrefix(candidateLower):
-                if candidateLower.hasPrefix("/") {
+                if PlatformPath.isAbsoluteNativePath(candidateLower) {
                     if let root = scopedRoots
                         .filter({ StandardizedPath.isDescendant(candidateLower, of: $0.standardizedFullPath.lowercased()) })
                         .max(by: { $0.standardizedFullPath.count < $1.standardizedFullPath.count })
@@ -686,7 +687,7 @@ package enum StoreBackedWorkspaceSearch {
         }
 
         func appendWildcardClause(for normalized: String) {
-            if normalized.hasPrefix("/"),
+            if PlatformPath.isAbsoluteNativePath(normalized),
                let root = scopedRoots
                .filter({ normalized == $0.standardizedFullPath || normalized.hasPrefix($0.standardizedFullPath.hasSuffix("/") ? $0.standardizedFullPath : $0.standardizedFullPath + "/") })
                .max(by: { $0.standardizedFullPath.count < $1.standardizedFullPath.count })
@@ -974,7 +975,7 @@ package enum StoreBackedWorkspaceSearch {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return trimmed }
         let expanded = (trimmed as NSString).expandingTildeInPath
-        if expanded.hasPrefix("/") {
+        if PlatformPath.isAbsoluteNativePath(expanded) {
             return StandardizedPath.absolute(expanded)
         }
         return StandardizedPath.relative(expanded)

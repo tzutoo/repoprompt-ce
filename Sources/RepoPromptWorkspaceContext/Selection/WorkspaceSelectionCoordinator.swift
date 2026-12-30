@@ -1,6 +1,8 @@
-import Combine
+#if canImport(Combine)
+    import Combine
+#endif
 import Foundation
-import OSLog
+import RepoPromptPlatform
 
 package struct WorkspaceSelectionIdentity: Hashable {
     package let workspaceID: UUID
@@ -173,7 +175,7 @@ package final class WorkspaceSelectionCoordinator {
         case slices
     }
 
-    private static let logger = Logger(
+    private static let logger = PlatformLogger(
         subsystem: "com.repoprompt.workspace",
         category: "SelectionPersistence"
     )
@@ -783,18 +785,18 @@ package final class WorkspaceSelectionCoordinator {
         case let .conflict(current):
             Self.logger.debug(
                 """
-                Selection mutation conflict kind=\(kind.rawValue, privacy: .public) \
-                workspaceID=\(identity.workspaceID.uuidString, privacy: .public) \
-                tabID=\(identity.tabID.uuidString, privacy: .public)
+                Selection mutation conflict kind=\(kind.rawValue) \
+                workspaceID=\(identity.workspaceID.uuidString) \
+                tabID=\(identity.tabID.uuidString)
                 """
             )
             return (current, false)
         case .targetUnavailable:
             Self.logger.debug(
                 """
-                Selection mutation target unavailable kind=\(kind.rawValue, privacy: .public) \
-                workspaceID=\(identity.workspaceID.uuidString, privacy: .public) \
-                tabID=\(identity.tabID.uuidString, privacy: .public)
+                Selection mutation target unavailable kind=\(kind.rawValue) \
+                workspaceID=\(identity.workspaceID.uuidString) \
+                tabID=\(identity.tabID.uuidString)
                 """
             )
             return (sourceSelection, false)

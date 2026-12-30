@@ -1,6 +1,9 @@
 // swiftformat:disable redundantSendable
 import Foundation
-import os
+import RepoPromptPlatform
+#if canImport(os)
+    import os
+#endif
 
 /// Bounded, cancellable FIFO admission gate used to pace concurrent verified Antigravity
 /// `tools/list` refreshes so parallel CLI helpers do not collide on local MCP schema writes.

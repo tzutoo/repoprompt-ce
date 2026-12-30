@@ -114,14 +114,14 @@ package enum AgentSessionTranscriptBuilder {
     ) -> AgentBuiltTranscriptPresentation {
         let processingContext = AgentToolResultProcessingContext()
         #if DEBUG || EDIT_FLOW_PERF
-            let buildStartedAt = CFAbsoluteTimeGetCurrent()
+            let buildStartedAt = Date.timeIntervalSinceReferenceDate
         #endif
         let projectionSignpost = EditFlowPerf.begin(
             EditFlowPerf.Stage.Transcript.projectionBuild,
             EditFlowPerf.Dimensions(sourceItemCount: sourceItems.count)
         )
         #if DEBUG || EDIT_FLOW_PERF
-            let payloadCaptureStartedAt = CFAbsoluteTimeGetCurrent()
+            let payloadCaptureStartedAt = Date.timeIntervalSinceReferenceDate
         #endif
         let payloadSignpost = EditFlowPerf.begin(
             EditFlowPerf.Stage.Transcript.payloadMap,
@@ -162,9 +162,9 @@ package enum AgentSessionTranscriptBuilder {
             )
         )
         #if DEBUG || EDIT_FLOW_PERF
-            let payloadCaptureDurationMS = max(0, (CFAbsoluteTimeGetCurrent() - payloadCaptureStartedAt) * 1000)
+            let payloadCaptureDurationMS = max(0, (Date.timeIntervalSinceReferenceDate - payloadCaptureStartedAt) * 1000)
             var performanceSnapshot = previousPerformanceSnapshot
-            let sanitizeStartedAt = CFAbsoluteTimeGetCurrent()
+            let sanitizeStartedAt = Date.timeIntervalSinceReferenceDate
         #else
             var performanceSnapshot = AgentTranscriptPerformanceSnapshot.empty
         #endif
@@ -228,7 +228,7 @@ package enum AgentSessionTranscriptBuilder {
             } else {
                 performanceSnapshot.lastSanitizeReusedTurnCount = nil
             }
-            let sanitizeDurationMS = max(0, (CFAbsoluteTimeGetCurrent() - sanitizeStartedAt) * 1000)
+            let sanitizeDurationMS = max(0, (Date.timeIntervalSinceReferenceDate - sanitizeStartedAt) * 1000)
         #endif
         EditFlowPerf.end(
             EditFlowPerf.Stage.Transcript.sanitize,
@@ -442,7 +442,7 @@ package enum AgentSessionTranscriptBuilder {
             }
         #endif
         #if DEBUG || EDIT_FLOW_PERF
-            let buildDurationMS = max(0, (CFAbsoluteTimeGetCurrent() - buildStartedAt) * 1000)
+            let buildDurationMS = max(0, (Date.timeIntervalSinceReferenceDate - buildStartedAt) * 1000)
             performanceSnapshot.projectionBuildCount += 1
             performanceSnapshot.lastProjectionBuildDurationMS = buildDurationMS
             performanceSnapshot.lastPayloadCaptureDurationMS = payloadCaptureDurationMS

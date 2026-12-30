@@ -1,7 +1,12 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import RepoPromptAgentProviderContracts
 import RepoPromptAIContracts
+import RepoPromptProcess
 
 package protocol ClaudeNativeConfigLease: Sendable {
     var url: URL { get }

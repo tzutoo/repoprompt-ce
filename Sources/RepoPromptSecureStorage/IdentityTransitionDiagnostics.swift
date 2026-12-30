@@ -1,4 +1,7 @@
 import Foundation
+#if !os(macOS)
+    import RepoPromptPlatform
+#endif
 
 package struct IdentityTransitionDiagnosticEvent: Codable, Equatable {
     package enum Subsystem: String, Codable {
@@ -168,16 +171,24 @@ package final class IdentityTransitionDiagnostics: @unchecked Sendable {
     }
 
     private static func defaultFileURL(fileManager: FileManager = .default) -> URL? {
-        guard let supportURL = fileManager.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first else {
-            return nil
-        }
-        return supportURL
-            .appendingPathComponent("RepoPrompt CE", isDirectory: true)
-            .appendingPathComponent("Diagnostics", isDirectory: true)
-            .appendingPathComponent("identity-transition-v1.json", isDirectory: false)
+        #if os(macOS)
+            guard let supportURL = fileManager.urls(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask
+            ).first else {
+                return nil
+            }
+            return supportURL
+                .appendingPathComponent("RepoPrompt CE", isDirectory: true)
+                .appendingPathComponent("Diagnostics", isDirectory: true)
+                .appendingPathComponent("identity-transition-v1.json", isDirectory: false)
+        #else
+            _ = fileManager
+            return PlatformProfileDirectories.resolve(isDebug: false)
+                .dataRoot
+                .appendingPathComponent("Diagnostics", isDirectory: true)
+                .appendingPathComponent("identity-transition-v1.json", isDirectory: false)
+        #endif
     }
 }
 

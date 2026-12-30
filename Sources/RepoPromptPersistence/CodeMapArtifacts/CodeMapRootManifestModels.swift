@@ -1,6 +1,6 @@
-import CryptoKit
 import Foundation
 import RepoPromptCodeMapCore
+import RepoPromptPlatform
 import RepoPromptVCS
 
 package enum CodeMapRootManifestModelError: Error, Equatable {
@@ -148,7 +148,7 @@ package struct CodeMapRootManifestNamespace: Hashable {
     }
 
     package var storageDigestHex: String {
-        Data(SHA256.hash(data: canonicalBytes)).lowercaseHex
+        PlatformCrypto.sha256Hex(canonicalBytes)
     }
 
     package var shard: String {
@@ -282,7 +282,7 @@ package struct CodeMapRootManifestAuthority: Hashable {
     }
 
     package var digest: CodeMapSHA256Digest {
-        try! CodeMapSHA256Digest(bytes: Data(SHA256.hash(data: canonicalBytes)))
+        try! CodeMapSHA256Digest(bytes: PlatformCrypto.sha256(canonicalBytes))
     }
 }
 
@@ -770,7 +770,7 @@ package enum CodeMapRootManifestCodec {
             writer.append(record.sourceAuthorityDigest.bytes)
         }
         var data = writer.data
-        data.append(Data(SHA256.hash(data: data)))
+        data.append(PlatformCrypto.sha256(data))
         guard data.count <= maximumEncodedByteCount else {
             throw CodeMapRootManifestModelError.inputTooLarge
         }
@@ -915,7 +915,7 @@ package enum CodeMapRootManifestCodec {
         }
         let payloadEnd = data.count - checksumByteCount
         let checksum = Data(data.suffix(checksumByteCount))
-        guard Data(SHA256.hash(data: data.prefix(payloadEnd))) == checksum else {
+        guard PlatformCrypto.sha256(data.prefix(payloadEnd)) == checksum else {
             throw CodeMapRootManifestDecodeFailure.checksumMismatch
         }
         return checksum

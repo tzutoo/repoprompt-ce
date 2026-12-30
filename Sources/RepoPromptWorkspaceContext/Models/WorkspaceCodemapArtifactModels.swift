@@ -1,6 +1,7 @@
 import Foundation
 import RepoPromptCodeMapCore
 import RepoPromptPersistence
+import RepoPromptPlatform
 import RepoPromptVCS
 import RepoPromptWorkspaceCore
 
@@ -33,7 +34,8 @@ struct WorkspaceCodemapArtifactBindingIdentity: Hashable {
         standardizedRelativePath relativePath: String,
         standardizedFullPath fullPath: String
     ) {
-        guard rootPath.hasPrefix("/"), fullPath.hasPrefix("/"), !relativePath.hasPrefix("/"),
+        guard PlatformPath.isAbsoluteNativePath(rootPath), PlatformPath.isAbsoluteNativePath(fullPath),
+              !PlatformPath.isAbsoluteNativePath(relativePath),
               !StandardizedPath.containsNUL(rootPath),
               !StandardizedPath.containsNUL(relativePath),
               !StandardizedPath.containsNUL(fullPath)

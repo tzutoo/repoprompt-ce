@@ -1,5 +1,7 @@
 import Foundation
 import RepoPromptAIContracts
+import RepoPromptPiRuntime
+import RepoPromptSettingsCore
 
 /// Source of effective provider permissions for Agent Mode runs.
 ///

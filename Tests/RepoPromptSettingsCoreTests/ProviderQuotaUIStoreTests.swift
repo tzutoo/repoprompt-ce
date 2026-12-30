@@ -1,4 +1,8 @@
-import Combine
+#if canImport(Combine)
+    import Combine
+#else
+    import RepoPromptPlatform
+#endif
 import Foundation
 @testable import RepoPromptProviderQuota
 @testable import RepoPromptSettingsCore
@@ -64,6 +68,7 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
             return current
         }
 
+        @MainActor
         func advance(by interval: TimeInterval) {
             lock.lock()
             current = current.addingTimeInterval(interval)
@@ -84,6 +89,7 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
             return value
         }
 
+        @MainActor
         func set(_ newValue: Bool) {
             lock.lock()
             value = newValue
@@ -93,6 +99,7 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
 
     private let start = Date(timeIntervalSince1970: 1_700_000_000)
 
+    @MainActor
     private func readResponse(usedPercent: Int, windowDurationMins: Int = 300) -> [String: CodexJSONValue] {
         [
             "accountId": .string("acct-123"),
@@ -104,6 +111,7 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
         ]
     }
 
+    @MainActor
     private func makeStore(
         enabled: Bool,
         clock: MutableClock,
@@ -127,6 +135,7 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
         return (store, service)
     }
 
+    @MainActor
     private func waitUntil(
         timeout: TimeInterval = 3,
         _ condition: @MainActor () async -> Bool
@@ -170,7 +179,8 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
         store.activate()
         try? await Task.sleep(nanoseconds: 150_000_000)
 
-        XCTAssertEqual(store.state, .hidden)
+        let hoistedProp1 = store.state
+        XCTAssertEqual(hoistedProp1, .hidden)
         let subscribers = await service.test_subscriberCount()
         XCTAssertEqual(subscribers, 0, "an opted-out surface never subscribes")
         let reads = await client.readCount()
@@ -189,7 +199,8 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
         let enabled = await waitUntil { await service.test_status() == .idle }
         XCTAssertTrue(enabled)
 
-        XCTAssertEqual(store.state, .hidden)
+        let hoistedProp2 = store.state
+        XCTAssertEqual(hoistedProp2, .hidden)
         let subscribers = await service.test_subscriberCount()
         let hasTransport = await service.test_hasTransport()
         let reads = await client.readCount()
@@ -255,7 +266,8 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
         flag.set(false)
         store.setEnabled(false)
 
-        XCTAssertEqual(store.state, .hidden)
+        let hoistedProp3 = store.state
+        XCTAssertEqual(hoistedProp3, .hidden)
         let tornDown = await waitUntil { await service.test_hasTransport() == false }
         XCTAssertTrue(tornDown, "disabling stops the process without waiting for the pane to close")
         let released = await waitUntil { await service.test_subscriberCount() == 0 }
@@ -369,8 +381,9 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
         clock.advance(by: 3 * 3600)
         try? await Task.sleep(nanoseconds: 250_000_000)
 
+        let hoistedStateValue1 = store.state
         XCTAssertEqual(
-            store.state,
+            hoistedStateValue1,
             stateAtDeactivate,
             "no view-lifetime work survives disappear"
         )
@@ -387,7 +400,8 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
         store.activate()
         store.refresh()
 
-        XCTAssertFalse(store.isRefreshing, "a hidden surface never latches")
+        let hoistedProp4 = store.isRefreshing
+        XCTAssertFalse(hoistedProp4, "a hidden surface never latches")
         try? await Task.sleep(nanoseconds: 150_000_000)
         let reads = await client.readCount()
         XCTAssertEqual(reads, 0)
@@ -407,11 +421,13 @@ final class ProviderQuotaUIStoreTests: XCTestCase {
         XCTAssertTrue(loaded)
 
         store.refresh()
-        XCTAssertTrue(store.isRefreshing, "a manual refresh latches the spinner")
+        let hoistedProp5 = store.isRefreshing
+        XCTAssertTrue(hoistedProp5, "a manual refresh latches the spinner")
 
         store.deactivate()
+        let hoistedStateValue2 = store.isRefreshing
         XCTAssertFalse(
-            store.isRefreshing,
+            hoistedStateValue2,
             "a surface that disappears mid-refresh must not come back stuck in a spinner"
         )
     }

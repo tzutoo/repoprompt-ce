@@ -1,5 +1,5 @@
-import CryptoKit
 import Foundation
+import RepoPromptPlatform
 
 package enum MCPDomainToolRegistryError: Error, Equatable {
     case emptyRegistration
@@ -440,9 +440,7 @@ package actor MCPDomainToolRegistry {
             fingerprintsByName[definition.name].map { (definition.name, $0) }
         })
         let catalogBytes = definitions.compactMap { fingerprints[$0.name]?.digest }.joined(separator: "\n")
-        let catalogFingerprint = SHA256.hash(data: Data(catalogBytes.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
+        let catalogFingerprint = PlatformCrypto.sha256Hex(Data(catalogBytes.utf8))
         return MCPDomainToolCatalogSnapshot(
             revision: revision,
             definitions: definitions,

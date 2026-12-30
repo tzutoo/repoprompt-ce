@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptC
 import RepoPromptShared
 
 package extension GitService {
@@ -487,15 +488,15 @@ private enum GitWorktreeMergeAdvisoryLock {
             .appendingPathComponent("repoprompt-mutex", isDirectory: true)
         try fileManager.createDirectory(at: mutexDir, withIntermediateDirectories: true)
         let lockPath = mutexDir.appendingPathComponent("worktree.lock").path
-        let fd = open(lockPath, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+        let fd = rpce_open_at(AT_FDCWD, lockPath, O_CREAT | O_RDWR, UInt32(S_IRUSR | S_IWUSR))
         guard fd >= 0 else {
             throw GitError(message: "Unable to open Git worktree merge lock at \(lockPath): errno \(errno)")
         }
-        defer { close(fd) }
-        guard flock(fd, LOCK_EX) == 0 else {
+        defer { rpce_close_fd(fd) }
+        guard rpce_flock_fd(fd, LOCK_EX) == 0 else {
             throw GitError(message: "Unable to acquire Git worktree merge lock at \(lockPath): errno \(errno)")
         }
-        defer { _ = flock(fd, LOCK_UN) }
+        defer { _ = rpce_flock_fd(fd, LOCK_UN) }
         return try await operation()
     }
 }

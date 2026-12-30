@@ -1,5 +1,8 @@
-import OSLog
+#if canImport(OSLog)
+    import OSLog
+#endif
 import RepoPromptInstrumentation
+import RepoPromptPlatform
 
 /// Privacy-safe spawn-attempt diagnostics for git children.
 ///
@@ -14,33 +17,44 @@ import RepoPromptInstrumentation
 /// spawn duration, and outcome are recorded. Never includes command arguments,
 /// paths, repository identifiers, environment, or stdin.
 package enum GitProcessSpawnDiagnostics {
-    private static let signposter = OSSignposter(subsystem: "com.repoprompt.git", category: "process-spawn")
-    private static let logger = Logger(subsystem: "com.repoprompt.git", category: "process-spawn")
+    #if canImport(OSLog)
+        private static let signposter = OSSignposter(subsystem: "com.repoprompt.git", category: "process-spawn")
+        package typealias IntervalState = OSSignpostIntervalState
+    #else
+        package struct IntervalState {}
+    #endif
+    private static let logger = PlatformLogger(subsystem: "com.repoprompt.git", category: "process-spawn")
     private static let slowSpawnThresholdMicroseconds = 100_000
 
     package static func beginSpawnInterval(
         family: GitProcessCommandFamily,
         priority: GitProcessAdmissionPriority
-    ) -> OSSignpostIntervalState {
-        signposter.beginInterval(
-            "git-spawn",
-            id: signposter.makeSignpostID(),
-            "family=\(family.rawValue, privacy: .public) priority=\(priority.rawValue, privacy: .public)"
-        )
+    ) -> IntervalState {
+        #if canImport(OSLog)
+            signposter.beginInterval(
+                "git-spawn",
+                id: signposter.makeSignpostID(),
+                "family=\(family.rawValue, privacy: .public) priority=\(priority.rawValue, privacy: .public)"
+            )
+        #else
+            IntervalState()
+        #endif
     }
 
     package static func endSpawnInterval(
-        _ state: OSSignpostIntervalState,
+        _ state: IntervalState,
         family: GitProcessCommandFamily,
         priority: GitProcessAdmissionPriority,
         spawnMicroseconds: Int,
         success: Bool
     ) {
-        signposter.endInterval("git-spawn", state)
+        #if canImport(OSLog)
+            signposter.endInterval("git-spawn", state)
+        #endif
         guard !success || spawnMicroseconds >= slowSpawnThresholdMicroseconds else { return }
         let outcome = success ? "slow" : "failed"
         logger.info(
-            "git spawn \(outcome, privacy: .public) family=\(family.rawValue, privacy: .public) priority=\(priority.rawValue, privacy: .public) micros=\(spawnMicroseconds, privacy: .public)"
+            "git spawn \(outcome) family=\(family.rawValue) priority=\(priority.rawValue) micros=\(spawnMicroseconds)"
         )
     }
 }

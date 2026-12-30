@@ -1,6 +1,7 @@
 import Foundation
 import RepoPromptDomainRuntime
 import RepoPromptFileSystem
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
 
 package enum FileManagerError: Error, LocalizedError {
@@ -343,7 +344,7 @@ package struct WorkspaceFileMutationService {
         for standardizedInput: String,
         roots: [WorkspaceRootRef]
     ) -> FileCreationResult? {
-        guard standardizedInput.hasPrefix("/"),
+        guard PlatformPath.isAbsoluteNativePath(standardizedInput),
               let root = roots
               .filter({ StandardizedPath.isDescendant(standardizedInput, of: $0.standardizedFullPath) })
               .max(by: { $0.standardizedFullPath.count < $1.standardizedFullPath.count })

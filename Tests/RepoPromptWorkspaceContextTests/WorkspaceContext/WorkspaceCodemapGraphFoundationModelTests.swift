@@ -462,13 +462,20 @@ final class WorkspaceCodemapGraphFoundationModelTests: XCTestCase {
         fileID: UUID,
         path: String
     ) throws -> WorkspaceCodemapArtifactBindingIdentity {
-        try XCTUnwrap(WorkspaceCodemapArtifactBindingIdentity(
+        // The binding identity requires a native-absolute root; a bare
+        // "/workspace" is rooted-but-volumeless and rejected on Windows.
+        #if os(Windows)
+            let fakeRoot = "C:/workspace"
+        #else
+            let fakeRoot = "/workspace"
+        #endif
+        return try XCTUnwrap(WorkspaceCodemapArtifactBindingIdentity(
             rootID: rootEpoch.rootID,
             rootLifetimeID: rootEpoch.rootLifetimeID,
             fileID: fileID,
-            standardizedRootPath: "/workspace",
+            standardizedRootPath: fakeRoot,
             standardizedRelativePath: path,
-            standardizedFullPath: "/workspace/\(path)"
+            standardizedFullPath: "\(fakeRoot)/\(path)"
         ))
     }
 

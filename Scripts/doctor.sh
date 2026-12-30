@@ -46,6 +46,43 @@ phase(){
 run(){ (( quiet )) || { printf '+ '; printf '%q ' "$@"; printf '\n'; }; "$@"; }
 fail(){ echo "ERROR: $*" >&2; exit 1; }
 require(){ command -v "$1" >/dev/null 2>&1 || fail "Missing required tool: $1. Install Xcode command line tools or ensure it is on PATH."; }
+
+HOST_OS="$(uname -s)"
+if [[ "$HOST_OS" == "Linux" ]]; then
+    phase "Checking required Linux toolchain tools"
+    for tool in swift clang git python3; do
+        command -v "$tool" >/dev/null 2>&1 || fail "Missing required Linux tool: $tool."
+    done
+    phase "Swift toolchain"
+    (( quiet )) || run swift --version
+    phase "Native C / SQLite development libraries"
+    if [[ -f /usr/include/sqlite3.h ]] || [[ -f /usr/local/include/sqlite3.h ]]; then
+        log "Found sqlite3.h"
+    else
+        fail "Missing sqlite3.h. Install libsqlite3-dev (Debian/Ubuntu) or sqlite-devel (Fedora/RHEL)."
+    fi
+    if (( install_format_tools )); then
+        phase "Installing Swift style tools"
+        run "$ROOT_DIR/Scripts/install_format_tools.sh" install
+    elif (( check_format_tools )); then
+        phase "Checking Swift style tools"
+        run "$ROOT_DIR/Scripts/install_format_tools.sh" check
+    elif (( ! quiet )); then
+        phase "Swift style tool status"
+        "$ROOT_DIR/Scripts/install_format_tools.sh" status || true
+    fi
+    phase "Built Linux CLI/daemon status"
+    if [[ -x "$ROOT_DIR/.build/debug/repoprompt-mcp" ]]; then
+        log "Debug CLI/daemon binary: $ROOT_DIR/.build/debug/repoprompt-mcp"
+    fi
+    if [[ -x "$ROOT_DIR/.build/release/repoprompt-mcp" ]]; then
+        log "Release CLI/daemon binary: $ROOT_DIR/.build/release/repoprompt-mcp"
+    fi
+    log ""
+    log "OK: Linux doctor checks passed."
+    exit 0
+fi
+
 phase "Checking required tools"
 for tool in swift xcrun codesign security plutil otool install_name_tool; do require "$tool"; done
 if (( install_format_tools )); then

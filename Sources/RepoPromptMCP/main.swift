@@ -1,20 +1,30 @@
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Dispatch
 import Foundation
 import Logging
 import MCP
+import RepoPromptDaemonCore
 import RepoPromptDomainRuntime
 import RepoPromptMCPCore
+import RepoPromptPlatform
 import RepoPromptShared
 import ServiceLifecycle
 import SystemPackage
 
 // MARK: - Entry Point
 
+_ = PlatformHostMetrics.configureStdioBinaryMode()
 bootstrapMCPCLIProcess()
 
-// Ignore SIGPIPE to prevent crashes when stdout pipe breaks.
-// We detect broken pipes via write() errors instead.
-signal(SIGPIPE, SIG_IGN)
+#if !os(Windows)
+    // Ignore SIGPIPE to prevent crashes when stdout pipe breaks.
+    // We detect broken pipes via write() errors instead.
+    signal(SIGPIPE, SIG_IGN)
+#endif
 
 /// Parse CLI mode
 let mode = parseCLIMode()
@@ -31,12 +41,23 @@ if case let .policyAdministration(arguments) = mode {
     await exit(RuntimePolicyAdministration.run(arguments: arguments))
 }
 
+if case let .daemon(arguments) = mode {
+    do {
+        let options = try DaemonRunOptions.parse(arguments: arguments, defaultBuildVersion: CLI_VERSION)
+        try await RepoPromptDaemonRunner.run(options: options, logger: log)
+        exit(MCPCLIExitCode.ok.rawValue)
+    } catch {
+        FileHandle.standardError.write(Data("RepoPrompt MCP daemon: \(error)\n".utf8))
+        exit(MCPCLIExitCode.unknownError.rawValue)
+    }
+}
+
 if DirectHeadlessChildBridge.isRequested() {
     do {
         try await DirectHeadlessChildBridge.run()
         exit(MCPCLIExitCode.ok.rawValue)
     } catch {
-        fputs("RepoPrompt MCP private child bridge: \(error)\n", stderr)
+        FileHandle.standardError.write(Data("RepoPrompt MCP private child bridge: \(error)\n".utf8))
         exit(MCPCLIExitCode.connectionFailed.rawValue)
     }
 }
@@ -62,7 +83,7 @@ if case .proxy = mode {
           __RPCE_CLI__ --help                # Full help
 
         """.replacingOccurrences(of: "__RPCE_CLI__", with: cliDisplayCommand())
-        fputs(usage, stderr)
+        FileHandle.standardError.write(Data(usage.utf8))
         exit(0)
     }
 }
@@ -134,7 +155,7 @@ case let .interactive(options):
     service = InteractiveMCPService(options: options, logger: log)
 case let .exec(options):
     service = ExecMCPService(options: options, logger: log)
-case .policyAdministration, .agentsMapSend, .externalClientSend:
+case .policyAdministration, .daemon, .agentsMapSend, .externalClientSend:
     fatalError("Dedicated commands exit before service composition")
 }
 

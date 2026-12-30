@@ -1,9 +1,22 @@
-import CryptoKit
-import Darwin
+#if canImport(CryptoKit)
+    import CryptoKit
+#else
+    import Crypto
+#endif
+#if canImport(Darwin)
+    import Darwin
+#endif
 import Foundation
-import OSLog
+import RepoPromptC
+
+#if canImport(OSLog)
+    #if canImport(OSLog)
+        import OSLog
+    #endif
+#endif
 import RepoPromptDomainRuntime
 import RepoPromptFileSystem
+import RepoPromptPlatform
 import RepoPromptProcess
 import RepoPromptShared
 
@@ -72,7 +85,7 @@ package actor GitService {
     package static let gitCheckAttrOutputByteLimit = 4 * 1024 * 1024
     package static let gitBlobSizeOutputByteLimit = 64
     package static let gitBlobDiagnosticOutputByteLimit = 64 * 1024
-    package static let worktreeListLogger = Logger(subsystem: "com.repoprompt.git", category: "worktree-list")
+    package static let worktreeListLogger = PlatformLogger(subsystem: "com.repoprompt.git", category: "worktree-list")
     /// Root/search startup snapshots and receipts are process-local. A process-local salt
     /// provides one path-free repository namespace shared by all GitService instances while
     /// intentionally making restart/receipt loss fall back to the full crawler.
@@ -279,7 +292,7 @@ package actor GitService {
         package var drainCreationFailureForTesting: (any Error)?
         package var trackedCheckoutCloneSyscallForTesting: GitWorktreeFileCloner.CloneSyscall?
     #endif
-    package static let worktreeCloneLogger = Logger(subsystem: "com.repoprompt.git", category: "worktree-clone")
+    package static let worktreeCloneLogger = PlatformLogger(subsystem: "com.repoprompt.git", category: "worktree-clone")
 
     /// Spawns one git child. Injectable for deterministic launch-failure and
     /// launch-blocking tests; production always uses `ProcessLauncher`.
@@ -301,7 +314,16 @@ package actor GitService {
     }
 
     package init(
-        gitExecutableURL: URL = URL(fileURLWithPath: "/usr/bin/git"),
+        gitExecutableURL: URL = {
+            #if os(Windows)
+                // Bare name so CreateProcess searches PATH (the C spawn layer
+                // passes it as the command line). fileURLWithPath would
+                // absolutize against the process cwd and defeat the search.
+                URL(string: "git")!
+            #else
+                URL(fileURLWithPath: "/usr/bin/git")
+            #endif
+        }(),
         processAdmissionController: GitProcessAdmissionController = .shared,
         mutationLifecycleObserver: (any GitMutationLifecycleObserver)? = nil,
         processTerminationGrace: Duration = GitService.gitProcessTerminationGrace,
@@ -343,6 +365,16 @@ package actor GitService {
         /// Replaces `fclonefileat` for tracked-checkout materialization in tests.
         package func setTrackedCheckoutCloneSyscallForTesting(_ clone: GitWorktreeFileCloner.CloneSyscall?) {
             trackedCheckoutCloneSyscallForTesting = clone
+        }
+
+        static func defaultProcessSpawnerCapturingOutputHandles(
+            _ onSpawn: @escaping @Sendable (_ stdout: FileHandle, _ stderr: FileHandle) -> Void
+        ) -> ProcessSpawner {
+            { executablePath, arguments, environment, workingDirectoryPath in
+                let spawned = try defaultProcessSpawner(executablePath, arguments, environment, workingDirectoryPath)
+                onSpawn(spawned.stdout, spawned.stderr)
+                return spawned
+            }
         }
 
         package func setTargetEvidenceDidSealBeforeCommandHandlerForTesting(
@@ -494,9 +526,9 @@ package actor GitService {
     package nonisolated static func hasGitControlEntry(inOrAbove path: URL) -> Bool {
         var directory = path.resolvingSymlinksInPath().standardizedFileURL
         for _ in 0 ..< 512 {
-            var value = stat()
+            var value = rpce_stat_t()
             let controlPath = directory.appendingPathComponent(".git").path
-            if lstat(controlPath, &value) == 0 || errno == EACCES || errno == EPERM {
+            if rpce_lstat_path(controlPath, &value) == 0 || errno == EACCES || errno == EPERM {
                 return true
             }
             let parent = directory.deletingLastPathComponent()
@@ -649,7 +681,7 @@ package actor GitService {
             ).withEligibilityMilliseconds(eligibilityMilliseconds)
         }
         Self.worktreeCloneLogger.debug(
-            "worktree checkout strategy=\(checkoutReport.strategy.rawValue, privacy: .public) ineligible=\(checkoutReport.ineligibilityReason ?? "-", privacy: .public) files=\(checkoutReport.clonedFileCount, privacy: .public) links=\(checkoutReport.symbolicLinkCount, privacy: .public) bytes=\(checkoutReport.clonedByteCount, privacy: .public) fallback=\(checkoutReport.fallbackReason ?? "-", privacy: .private)"
+            "worktree checkout strategy=\(checkoutReport.strategy.rawValue) ineligible=\(checkoutReport.ineligibilityReason ?? "-") files=\(checkoutReport.clonedFileCount) links=\(checkoutReport.symbolicLinkCount) bytes=\(checkoutReport.clonedByteCount) fallback=\(checkoutReport.fallbackReason ?? "-")"
         )
         let mutationFinishedUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
 

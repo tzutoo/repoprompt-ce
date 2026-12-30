@@ -1,9 +1,9 @@
 import Foundation
-import OSLog
 import RepoPromptCodeMapCore
 import RepoPromptFileSystem
 import RepoPromptFoundation
 import RepoPromptPersistence
+import RepoPromptPlatform
 import RepoPromptShared
 import RepoPromptVCS
 import RepoPromptWorkspaceCore
@@ -562,7 +562,7 @@ extension WorkspaceCodemapBindingEngine {
         }
     }
 
-    static let graphIndexLogger = Logger(
+    static let graphIndexLogger = PlatformLogger(
         subsystem: "com.repoprompt.workspace",
         category: "CodemapGraphIndex"
     )

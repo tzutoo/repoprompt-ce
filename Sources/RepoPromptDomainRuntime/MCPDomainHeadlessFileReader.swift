@@ -1,5 +1,11 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
+import RepoPromptC
+import RepoPromptPlatform
 
 /// Bounded physical reads for standalone hosts. Permits stay owned by the worker until it
 /// settles; cancellation never frees capacity while a filesystem call is still running.
@@ -60,7 +66,7 @@ package enum MCPDomainHeadlessFileReader {
                                 checkCancellation: cancellation.check, didWait: didWaitForSlot,
                                 warning: onAdmissionWarning
                             )
-                            defer { if let slot { close(slot) } }
+                            defer { if let slot { _ = rpce_close_fd(slot) } }
                             for attempt in 0 ... 1 {
                                 do {
                                     return try readBlocking(
@@ -104,12 +110,11 @@ package enum MCPDomainHeadlessFileReader {
     ) throws -> String {
         precondition(chunkSize > 0)
         let fd = try openWithoutSymlinks(path)
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? handle.close() }
-        var before = stat()
-        guard fstat(fd, &before) == 0 else { throw ReadError.changedDuringRead }
-        guard before.st_mode & S_IFMT == S_IFREG else { throw ReadError.notRegularFile }
-        guard before.st_size <= maximumBytes else { throw ReadError.tooLarge }
+        defer { _ = rpce_close_fd(fd) }
+        var before = rpce_stat_t()
+        guard rpce_fstat_fd(fd, &before) == 0 else { throw ReadError.changedDuringRead }
+        guard before.st_mode & UInt32(S_IFMT) == UInt32(S_IFREG) else { throw ReadError.notRegularFile }
+        guard before.st_size <= Int64(maximumBytes) else { throw ReadError.tooLarge }
         var selection = Lines(startLine: startLine, limit: limit)
         var line = Data()
         var bytesRead = 0
@@ -117,7 +122,19 @@ package enum MCPDomainHeadlessFileReader {
         var finished = false
         while !finished {
             try cancellation.check()
-            let chunk = try handle.read(upToCount: min(chunkSize, maximumBytes - bytesRead + 1)) ?? Data()
+            // Read via the fd shim instead of FileHandle: on Windows the
+            // traversal leaf fd carries FILE_FLAG_OPEN_REPARSE_POINT
+            // (O_NOFOLLOW) and corelibs FileHandle.read kills the bundle
+            // on it, while rpce_pread_fd (used by slot admission) works.
+            let want = min(chunkSize, maximumBytes - bytesRead + 1)
+            var buffer = [UInt8](repeating: 0, count: want)
+            let readCount = buffer.withUnsafeMutableBufferPointer {
+                rpce_pread_fd(fd, $0.baseAddress, want, Int64(bytesRead))
+            }
+            guard readCount >= 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO, userInfo: [NSFilePathErrorKey: path])
+            }
+            let chunk = Data(buffer.prefix(Int(readCount)))
             bytesRead += chunk.count
             guard bytesRead <= maximumBytes else { throw ReadError.tooLarge }
             didReadChunk(bytesRead)
@@ -150,15 +167,16 @@ package enum MCPDomainHeadlessFileReader {
             }
         }
         try cancellation.check()
-        var after = stat()
-        var pathMetadata = stat()
-        guard fstat(fd, &after) == 0, stat(path, &pathMetadata) == 0,
+        var after = rpce_stat_t()
+        var pathMetadata = rpce_stat_t()
+        guard rpce_fstat_fd(fd, &after) == 0, rpce_stat_path(path, &pathMetadata) == 0,
               before.st_size == after.st_size,
-              before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
-              before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
-              before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec,
-              before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec,
               before.st_ino == pathMetadata.st_ino, before.st_dev == pathMetadata.st_dev
+        else { throw ReadError.changedDuringRead }
+        guard before.st_mtim.tv_sec == after.st_mtim.tv_sec,
+              before.st_mtim.tv_nsec == after.st_mtim.tv_nsec,
+              before.st_ctim.tv_sec == after.st_ctim.tv_sec,
+              before.st_ctim.tv_nsec == after.st_ctim.tv_nsec
         else { throw ReadError.changedDuringRead }
         return selection.result
     }
@@ -167,33 +185,75 @@ package enum MCPDomainHeadlessFileReader {
     /// root-owned aliases. Resolve only that trusted top-level alias before admission;
     /// never resolve user-controlled parent components after the authorization boundary.
     private static func physicalPath(_ url: URL) throws -> String {
-        let path = url.path
-        guard let first = path.split(separator: "/").first else { return path }
-        let anchor = "/" + first
-        var metadata = stat()
-        guard lstat(anchor, &metadata) == 0 else { throw POSIXError(.ENOENT) }
-        guard metadata.st_mode & S_IFMT == S_IFLNK, metadata.st_uid == 0 else { return path }
-        guard let resolved = realpath(anchor, nil) else { throw POSIXError(.EIO) }
-        defer { free(resolved) }
-        return String(cString: resolved) + path.dropFirst(anchor.count)
+        #if os(Windows)
+            // The trusted-alias canonicalization below is macOS-specific
+            // (/private/var). Windows paths are drive-qualified already;
+            // treating the drive component as a POSIX anchor made the
+            // anchor lstat fail with ENOENT for every fixture path.
+            return url.path
+        #else
+            let path = url.path
+            guard let first = path.split(separator: "/").first else { return path }
+            let anchor = "/" + first
+            var metadata = rpce_stat_t()
+            guard rpce_lstat_path(anchor, &metadata) == 0 else { throw POSIXError(.ENOENT) }
+            guard metadata.st_mode & UInt32(S_IFMT) == UInt32(S_IFLNK), metadata.st_uid == 0 else { return path }
+            guard let resolved = realpath(anchor, nil) else { throw POSIXError(.EIO) }
+            defer { free(resolved) }
+            return String(cString: resolved) + path.dropFirst(anchor.count)
+        #endif
     }
 
     /// The resolver returns a canonical authorized path. Walk it from a trusted descriptor
     /// without following any new symlink, including parent components replaced during admission.
     private static func openWithoutSymlinks(_ path: String) throws -> Int32 {
-        let parts = path.split(separator: "/").map(String.init)
-        var directory = open("/", O_SEARCH | O_NOFOLLOW | O_CLOEXEC)
-        guard directory >= 0 else { throw POSIXError(.EIO) }
-        defer { close(directory) }
+        let parts: [String]
+        let anchor: String
+        #if os(Windows)
+            // Split on both separators and anchor at the drive/UNC root
+            // explicitly; a drive component resolved through the process
+            // current directory is not stable.
+            let splitParts = path.split { $0 == "/" || $0 == "\\" }.map(String.init)
+            if let first = splitParts.first, first.count == 2, first.hasSuffix(":") {
+                anchor = first + "\\"
+                parts = Array(splitParts.dropFirst())
+            } else if path.hasPrefix("\\\\"), splitParts.count >= 2 {
+                anchor = "\\\\\(splitParts[0])\\\(splitParts[1])\\"
+                parts = Array(splitParts.dropFirst(2))
+            } else {
+                anchor = "/"
+                parts = splitParts
+            }
+        #else
+            anchor = "/"
+            parts = path.split(separator: "/").map(String.init)
+        #endif
+        var directory = rpce_open_at(AT_FDCWD, anchor, PlatformFileIO.directorySearchOpenFlags | O_NOFOLLOW | O_CLOEXEC, 0)
+        guard directory >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO, userInfo: [NSFilePathErrorKey: path, "component": anchor])
+        }
+        defer { _ = rpce_close_fd(directory) }
         for (index, part) in parts.enumerated() {
             let isLeaf = index == parts.count - 1
-            let flags = O_NOFOLLOW | O_CLOEXEC | (isLeaf ? O_RDONLY | O_NONBLOCK : O_SEARCH)
-            let next = openat(directory, part, flags)
+            let flags = O_NOFOLLOW | O_CLOEXEC | (isLeaf ? O_RDONLY | O_NONBLOCK : PlatformFileIO.directorySearchOpenFlags)
+            let next = rpce_open_at(directory, part, flags, 0)
             guard next >= 0 else {
+                // Opening a directory leaf succeeds on POSIX (fstat then
+                // rejects it as non-regular) but fails with EACCES on
+                // Windows, where CreateFileW needs BACKUP_SEMANTICS for
+                // directories. Map that case to the same domain error.
+                if isLeaf {
+                    var info = rpce_stat_t()
+                    if rpce_fstatat_fd(directory, part, 0, &info) == 0,
+                       info.st_mode & UInt32(S_IFMT) == UInt32(S_IFDIR)
+                    {
+                        throw ReadError.notRegularFile
+                    }
+                }
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO, userInfo: [NSFilePathErrorKey: path, "component": part])
             }
             if isLeaf { return next }
-            close(directory)
+            _ = rpce_close_fd(directory)
             directory = next
         }
         throw ReadError.notRegularFile

@@ -1,6 +1,7 @@
 import Foundation
 import MCP
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 
 actor DirectHeadlessGlobalBackend: DomainGlobalControlBackend {
     private let runtime: MCPDomainRuntime
@@ -494,8 +495,8 @@ actor DirectHeadlessGlobalBackend: DomainGlobalControlBackend {
     private func validatedDirectory(_ path: String) throws -> URL {
         let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
         var isDirectory: ObjCBool = false
-        guard path.hasPrefix("/"),
-              FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+        guard PlatformPath.isAbsoluteNativePath(path),
+              FileManager.default.fileExists(atPath: PlatformPath.fileSystemPath(from: url), isDirectory: &isDirectory),
               isDirectory.boolValue
         else {
             throw MCPError.invalidParams("folder_path must be an existing absolute directory")

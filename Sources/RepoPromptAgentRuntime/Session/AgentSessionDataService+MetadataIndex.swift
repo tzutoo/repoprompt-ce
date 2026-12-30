@@ -9,7 +9,10 @@ package extension AgentSessionDataService {
     // MARK: - Metadata Index Helpers
 
     func canonicalMetadataFolderKey(_ folder: URL) -> URL {
-        folder.standardizedFileURL
+        // corelibs keeps a trailing slash in directory URLs, which would
+        // split one folder across two dictionary keys; rebuild from the
+        // path so every call site lands on the identical key.
+        URL(fileURLWithPath: folder.standardizedFileURL.path)
     }
 
     func metadataIndexFileURL(forAgentSessionsFolder folder: URL) -> URL {

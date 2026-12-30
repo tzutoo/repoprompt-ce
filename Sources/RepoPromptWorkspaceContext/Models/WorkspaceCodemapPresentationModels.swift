@@ -1,5 +1,6 @@
 import Foundation
 import RepoPromptCodeMapCore
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
 
 package struct WorkspaceCodemapLogicalPresentationPath: Hashable {
@@ -18,7 +19,7 @@ package struct WorkspaceCodemapLogicalPresentationPath: Hashable {
               !rootDisplayName.contains("/"),
               !StandardizedPath.containsNUL(rootDisplayName),
               !standardizedRelativePath.isEmpty,
-              !standardizedRelativePath.hasPrefix("/"),
+              !PlatformPath.isAbsoluteNativePath(standardizedRelativePath),
               !StandardizedPath.containsNUL(standardizedRelativePath),
               StandardizedPath.relative(standardizedRelativePath) == standardizedRelativePath,
               standardizedRelativePath != "..",

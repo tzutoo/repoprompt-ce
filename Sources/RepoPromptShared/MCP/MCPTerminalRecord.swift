@@ -1,5 +1,5 @@
-import CryptoKit
 import Foundation
+import RepoPromptPlatform
 
 public enum MCPTerminalLayer: String, Codable, Sendable {
     case appAcceptedSocket = "app_accepted_socket"
@@ -222,7 +222,7 @@ public struct MCPTerminalFingerprint: Codable, CustomStringConvertible, Equatabl
 
     public static func session(_ sessionToken: String?) -> MCPTerminalFingerprint? {
         guard let sessionToken, !sessionToken.isEmpty else { return nil }
-        let digest = SHA256.hash(data: Data((salt + sessionToken).utf8))
+        let digest = PlatformCrypto.sha256(Data((salt + sessionToken).utf8))
         return MCPTerminalFingerprint(
             value: "sha256:" + digest.prefix(8).map { String(format: "%02x", $0) }.joined()
         )

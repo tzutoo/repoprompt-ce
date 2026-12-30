@@ -111,6 +111,7 @@ private final class FakeClaudeCoordinatorSession: ClaudeCoordinatorSession {
         self.tabID = tabID
     }
 
+    @MainActor
     func persistentBindingTransitionToken() -> AgentPersistentBindingTransitionToken {
         AgentPersistentBindingTransitionToken(
             tabID: tabID,
@@ -121,6 +122,7 @@ private final class FakeClaudeCoordinatorSession: ClaudeCoordinatorSession {
         )
     }
 
+    @MainActor
     func isCurrentRunAttemptForCurrentBinding(
         _ ownership: AgentRunOwnership,
         expectedRunID: UUID?
@@ -131,208 +133,222 @@ private final class FakeClaudeCoordinatorSession: ClaudeCoordinatorSession {
 
 final class ClaudeCoordinatorRuntimeTests: XCTestCase {
     func testOverflowRecoveryPolicyBoundaries() {
-        XCTAssertFalse(ClaudeOverflowRecoveryPolicy.historyIsNearLimit(used: nil, window: 1_000_000))
-        XCTAssertFalse(ClaudeOverflowRecoveryPolicy.historyIsNearLimit(used: 0, window: 1_000_000))
-        XCTAssertFalse(ClaudeOverflowRecoveryPolicy.historyIsNearLimit(used: 899_999, window: 1_000_000))
-        XCTAssertTrue(ClaudeOverflowRecoveryPolicy.historyIsNearLimit(used: 900_000, window: 1_000_000))
-        XCTAssertTrue(ClaudeOverflowRecoveryPolicy.historyIsNearLimit(used: 977_902, window: 1_000_000))
+        MainActor.assumeIsolated {
+            XCTAssertFalse(ClaudeOverflowRecoveryPolicy.historyIsNearLimit(used: nil, window: 1_000_000))
+            XCTAssertFalse(ClaudeOverflowRecoveryPolicy.historyIsNearLimit(used: 0, window: 1_000_000))
+            XCTAssertFalse(ClaudeOverflowRecoveryPolicy.historyIsNearLimit(used: 899_999, window: 1_000_000))
+            XCTAssertTrue(ClaudeOverflowRecoveryPolicy.historyIsNearLimit(used: 900_000, window: 1_000_000))
+            XCTAssertTrue(ClaudeOverflowRecoveryPolicy.historyIsNearLimit(used: 977_902, window: 1_000_000))
 
-        XCTAssertFalse(ClaudeOverflowRecoveryPolicy.hasHeadroom(postTokens: 12329, window: nil))
-        XCTAssertFalse(ClaudeOverflowRecoveryPolicy.hasHeadroom(postTokens: 0, window: 1_000_000))
-        XCTAssertFalse(ClaudeOverflowRecoveryPolicy.hasHeadroom(postTokens: 800_001, window: 1_000_000))
-        XCTAssertTrue(ClaudeOverflowRecoveryPolicy.hasHeadroom(postTokens: 800_000, window: 1_000_000))
-        XCTAssertTrue(ClaudeOverflowRecoveryPolicy.hasHeadroom(postTokens: 12329, window: 1_000_000))
+            XCTAssertFalse(ClaudeOverflowRecoveryPolicy.hasHeadroom(postTokens: 12329, window: nil))
+            XCTAssertFalse(ClaudeOverflowRecoveryPolicy.hasHeadroom(postTokens: 0, window: 1_000_000))
+            XCTAssertFalse(ClaudeOverflowRecoveryPolicy.hasHeadroom(postTokens: 800_001, window: 1_000_000))
+            XCTAssertTrue(ClaudeOverflowRecoveryPolicy.hasHeadroom(postTokens: 800_000, window: 1_000_000))
+            XCTAssertTrue(ClaudeOverflowRecoveryPolicy.hasHeadroom(postTokens: 12329, window: 1_000_000))
+        }
     }
 
     func testTurnSizeFailurePresentationMappingsAndMessages() {
-        let inputReported = ClaudeTurnSizeFailure(
-            kind: .inputContextRejected,
-            source: .apiError,
-            inputTokens: 210_000,
-            limitTokens: 200_000,
-            conversationID: "conv-1"
-        )
-        XCTAssertEqual(inputReported.failureReason, .contextExhausted)
-        let reportedMessage = inputReported.terminalMessage(
-            vouchedContextCount: 150_000,
-            vouchedContextWindow: 200_000,
-            pausesAutoWake: true
-        )
-        XCTAssertTrue(reportedMessage.contains("210,000"))
-        XCTAssertTrue(reportedMessage.contains("200,000"))
-        XCTAssertTrue(reportedMessage.contains("Auto-wake is paused for this conversation."))
+        MainActor.assumeIsolated {
+            let inputReported = ClaudeTurnSizeFailure(
+                kind: .inputContextRejected,
+                source: .apiError,
+                inputTokens: 210_000,
+                limitTokens: 200_000,
+                conversationID: "conv-1"
+            )
+            XCTAssertEqual(inputReported.failureReason, .contextExhausted)
+            let reportedMessage = inputReported.terminalMessage(
+                vouchedContextCount: 150_000,
+                vouchedContextWindow: 200_000,
+                pausesAutoWake: true
+            )
+            XCTAssertTrue(reportedMessage.contains("210,000"))
+            XCTAssertTrue(reportedMessage.contains("200,000"))
+            XCTAssertTrue(reportedMessage.contains("Auto-wake is paused for this conversation."))
 
-        let inputVouchedFallback = ClaudeTurnSizeFailure(
-            kind: .inputContextRejected,
-            source: .localCLIRejection,
-            conversationID: "conv-1"
-        )
-        let vouchedMessage = inputVouchedFallback.terminalMessage(
-            vouchedContextCount: 185_000,
-            vouchedContextWindow: 200_000,
-            pausesAutoWake: false
-        )
-        XCTAssertTrue(vouchedMessage.contains("Last known context usage: 185,000 of 200,000 tokens."))
-        XCTAssertFalse(vouchedMessage.contains("Auto-wake is paused"))
+            let inputVouchedFallback = ClaudeTurnSizeFailure(
+                kind: .inputContextRejected,
+                source: .localCLIRejection,
+                conversationID: "conv-1"
+            )
+            let vouchedMessage = inputVouchedFallback.terminalMessage(
+                vouchedContextCount: 185_000,
+                vouchedContextWindow: 200_000,
+                pausesAutoWake: false
+            )
+            XCTAssertTrue(vouchedMessage.contains("Last known context usage: 185,000 of 200,000 tokens."))
+            XCTAssertFalse(vouchedMessage.contains("Auto-wake is paused"))
 
-        XCTAssertEqual(
-            ClaudeTurnSizeFailure(kind: .generationContextLimit, source: .resultStopReason, conversationID: nil).failureReason,
-            .contextExhausted
-        )
-        XCTAssertEqual(
-            ClaudeTurnSizeFailure(kind: .outputLimit, source: .resultStopReason, conversationID: nil).failureReason,
-            .outputLimitReached
-        )
-        XCTAssertEqual(
-            ClaudeTurnSizeFailure(kind: .requestTooLarge, source: .apiError, conversationID: nil).failureReason,
-            .requestTooLarge
-        )
-        XCTAssertEqual(
-            ClaudeTurnSizeFailure(kind: .unknownSizeLimit, source: .apiError, conversationID: nil).failureReason,
-            .requestTooLarge
-        )
+            XCTAssertEqual(
+                ClaudeTurnSizeFailure(kind: .generationContextLimit, source: .resultStopReason, conversationID: nil).failureReason,
+                .contextExhausted
+            )
+            XCTAssertEqual(
+                ClaudeTurnSizeFailure(kind: .outputLimit, source: .resultStopReason, conversationID: nil).failureReason,
+                .outputLimitReached
+            )
+            XCTAssertEqual(
+                ClaudeTurnSizeFailure(kind: .requestTooLarge, source: .apiError, conversationID: nil).failureReason,
+                .requestTooLarge
+            )
+            XCTAssertEqual(
+                ClaudeTurnSizeFailure(kind: .unknownSizeLimit, source: .apiError, conversationID: nil).failureReason,
+                .requestTooLarge
+            )
+        }
     }
 
     func testControllerLaunchPolicyResolution() {
-        var evaluatedBash = false
-        var evaluatedStrict = false
-        let safe = ClaudeControllerLaunchPolicy.resolve(
-            permissionMode: "default",
-            isSafeDefaults: true,
-            bashToolEnabled: {
-                evaluatedBash = true
-                return true
-            },
-            mcpStrictModeEnabled: {
-                evaluatedStrict = true
-                return false
-            }
-        )
-        XCTAssertEqual(
-            safe,
-            ClaudeControllerLaunchPolicy(
+        MainActor.assumeIsolated {
+            var evaluatedBash = false
+            var evaluatedStrict = false
+            let safe = ClaudeControllerLaunchPolicy.resolve(
                 permissionMode: "default",
-                allowNativeBashTool: false,
-                mcpStrictMode: true
+                isSafeDefaults: true,
+                bashToolEnabled: {
+                    evaluatedBash = true
+                    return true
+                },
+                mcpStrictModeEnabled: {
+                    evaluatedStrict = true
+                    return false
+                }
             )
-        )
-        XCTAssertFalse(evaluatedBash)
-        XCTAssertFalse(evaluatedStrict)
+            XCTAssertEqual(
+                safe,
+                ClaudeControllerLaunchPolicy(
+                    permissionMode: "default",
+                    allowNativeBashTool: false,
+                    mcpStrictMode: true
+                )
+            )
+            XCTAssertFalse(evaluatedBash)
+            XCTAssertFalse(evaluatedStrict)
 
-        let configured = ClaudeControllerLaunchPolicy.resolve(
-            permissionMode: "bypassPermissions",
-            isSafeDefaults: false,
-            bashToolEnabled: { true },
-            mcpStrictModeEnabled: { false }
-        )
-        XCTAssertEqual(
-            configured,
-            ClaudeControllerLaunchPolicy(
+            let configured = ClaudeControllerLaunchPolicy.resolve(
                 permissionMode: "bypassPermissions",
-                allowNativeBashTool: true,
-                mcpStrictMode: false
+                isSafeDefaults: false,
+                bashToolEnabled: { true },
+                mcpStrictModeEnabled: { false }
             )
-        )
+            XCTAssertEqual(
+                configured,
+                ClaudeControllerLaunchPolicy(
+                    permissionMode: "bypassPermissions",
+                    allowNativeBashTool: true,
+                    mcpStrictMode: false
+                )
+            )
+        }
     }
 
     func testCoordinatorPolicyRetryModelAndEffortRules() {
-        XCTAssertTrue(
-            ClaudeCoordinatorPolicy.shouldRetryFreshStartWithoutResume(
-                after: NativeAgentRuntimeControllerError.processNotRunning,
-                existingSessionID: "sess-1"
+        MainActor.assumeIsolated {
+            XCTAssertTrue(
+                ClaudeCoordinatorPolicy.shouldRetryFreshStartWithoutResume(
+                    after: NativeAgentRuntimeControllerError.processNotRunning,
+                    existingSessionID: "sess-1"
+                )
             )
-        )
-        XCTAssertTrue(
-            ClaudeCoordinatorPolicy.shouldRetryFreshStartWithoutResume(
-                after: NativeAgentRuntimeControllerError.controlRequestTimedOut(requestID: "req-1"),
-                existingSessionID: "sess-1"
+            XCTAssertTrue(
+                ClaudeCoordinatorPolicy.shouldRetryFreshStartWithoutResume(
+                    after: NativeAgentRuntimeControllerError.controlRequestTimedOut(requestID: "req-1"),
+                    existingSessionID: "sess-1"
+                )
             )
-        )
-        XCTAssertFalse(
-            ClaudeCoordinatorPolicy.shouldRetryFreshStartWithoutResume(
-                after: NativeAgentRuntimeControllerError.liveModelSwitchRequiresRestart,
-                existingSessionID: "sess-1"
+            XCTAssertFalse(
+                ClaudeCoordinatorPolicy.shouldRetryFreshStartWithoutResume(
+                    after: NativeAgentRuntimeControllerError.liveModelSwitchRequiresRestart,
+                    existingSessionID: "sess-1"
+                )
             )
-        )
-        XCTAssertFalse(
-            ClaudeCoordinatorPolicy.shouldRetryFreshStartWithoutResume(
-                after: NativeAgentRuntimeControllerError.configurationNotCurrent,
-                existingSessionID: "sess-1"
+            XCTAssertFalse(
+                ClaudeCoordinatorPolicy.shouldRetryFreshStartWithoutResume(
+                    after: NativeAgentRuntimeControllerError.configurationNotCurrent,
+                    existingSessionID: "sess-1"
+                )
             )
-        )
-        XCTAssertFalse(
-            ClaudeCoordinatorPolicy.shouldRetryFreshStartWithoutResume(
-                after: NativeAgentRuntimeControllerError.cancelledBeforeWrite,
-                existingSessionID: "sess-1"
+            XCTAssertFalse(
+                ClaudeCoordinatorPolicy.shouldRetryFreshStartWithoutResume(
+                    after: NativeAgentRuntimeControllerError.cancelledBeforeWrite,
+                    existingSessionID: "sess-1"
+                )
             )
-        )
-        XCTAssertFalse(
-            ClaudeCoordinatorPolicy.shouldRetryFreshStartWithoutResume(
-                after: NativeAgentRuntimeControllerError.processNotRunning,
-                existingSessionID: "   "
+            XCTAssertFalse(
+                ClaudeCoordinatorPolicy.shouldRetryFreshStartWithoutResume(
+                    after: NativeAgentRuntimeControllerError.processNotRunning,
+                    existingSessionID: "   "
+                )
             )
-        )
-        XCTAssertFalse(
-            ClaudeCoordinatorPolicy.shouldRetryFreshStartWithoutResume(
-                after: CancellationError(),
-                existingSessionID: "sess-1"
+            XCTAssertFalse(
+                ClaudeCoordinatorPolicy.shouldRetryFreshStartWithoutResume(
+                    after: CancellationError(),
+                    existingSessionID: "sess-1"
+                )
             )
-        )
 
-        XCTAssertNil(ClaudeCoordinatorPolicy.effectiveClaudeModel(selectedModelRaw: "   "))
-        XCTAssertNil(ClaudeCoordinatorPolicy.effectiveClaudeModel(selectedModelRaw: "default"))
-        XCTAssertEqual(
-            ClaudeCoordinatorPolicy.effectiveClaudeModel(selectedModelRaw: " claude-sonnet-4-6 "),
-            "claude-sonnet-4-6"
-        )
-
-        XCTAssertTrue(ClaudeCoordinatorPolicy.isRouteVerificationFailure("failed [route:unavailable]"))
-        XCTAssertFalse(ClaudeCoordinatorPolicy.isRouteVerificationFailure("ordinary failure"))
-        XCTAssertEqual(
-            ClaudeCoordinatorPolicy.mcpInitializationFailureMessage(sessionID: nil),
-            "RepoPrompt MCP failed to initialize for Claude (session unknown)."
-        )
-
-        let supported: [ClaudeCodeEffortLevel] = [.low, .medium, .high]
-        XCTAssertNil(
-            ClaudeCoordinatorPolicy.validatedMCPPinnedEffort(
-                pinnedEffortRaw: "high",
-                isMCPOriginated: false,
-                supportedEfforts: supported
+            XCTAssertNil(ClaudeCoordinatorPolicy.effectiveClaudeModel(selectedModelRaw: "   "))
+            XCTAssertNil(ClaudeCoordinatorPolicy.effectiveClaudeModel(selectedModelRaw: "default"))
+            XCTAssertEqual(
+                ClaudeCoordinatorPolicy.effectiveClaudeModel(selectedModelRaw: " claude-sonnet-4-6 "),
+                "claude-sonnet-4-6"
             )
-        )
-        XCTAssertEqual(
-            ClaudeCoordinatorPolicy.validatedMCPPinnedEffort(
-                pinnedEffortRaw: "high",
-                isMCPOriginated: true,
-                supportedEfforts: supported
-            ),
-            .high
-        )
-        XCTAssertEqual(
-            ClaudeCoordinatorPolicy.resolvedMCPPinnedEffort(
-                pinnedEffortRaw: nil,
-                explicitModelEffortRaw: "medium",
-                isMCPOriginated: false,
-                supportedEfforts: supported,
-                stored: .low
-            ),
-            .medium
-        )
-        XCTAssertEqual(
-            ClaudeCoordinatorPolicy.resolvedMCPPinnedEffort(
-                pinnedEffortRaw: "unsupported",
-                explicitModelEffortRaw: nil,
-                isMCPOriginated: true,
-                supportedEfforts: supported,
-                stored: .low
-            ),
-            .low
-        )
+
+            XCTAssertTrue(ClaudeCoordinatorPolicy.isRouteVerificationFailure("failed [route:unavailable]"))
+            XCTAssertFalse(ClaudeCoordinatorPolicy.isRouteVerificationFailure("ordinary failure"))
+            XCTAssertEqual(
+                ClaudeCoordinatorPolicy.mcpInitializationFailureMessage(sessionID: nil),
+                "RepoPrompt MCP failed to initialize for Claude (session unknown)."
+            )
+
+            let supported: [ClaudeCodeEffortLevel] = [.low, .medium, .high]
+            XCTAssertNil(
+                ClaudeCoordinatorPolicy.validatedMCPPinnedEffort(
+                    pinnedEffortRaw: "high",
+                    isMCPOriginated: false,
+                    supportedEfforts: supported
+                )
+            )
+            XCTAssertEqual(
+                ClaudeCoordinatorPolicy.validatedMCPPinnedEffort(
+                    pinnedEffortRaw: "high",
+                    isMCPOriginated: true,
+                    supportedEfforts: supported
+                ),
+                .high
+            )
+            XCTAssertEqual(
+                ClaudeCoordinatorPolicy.resolvedMCPPinnedEffort(
+                    pinnedEffortRaw: nil,
+                    explicitModelEffortRaw: "medium",
+                    isMCPOriginated: false,
+                    supportedEfforts: supported,
+                    stored: .low
+                ),
+                .medium
+            )
+            XCTAssertEqual(
+                ClaudeCoordinatorPolicy.resolvedMCPPinnedEffort(
+                    pinnedEffortRaw: "unsupported",
+                    explicitModelEffortRaw: nil,
+                    isMCPOriginated: true,
+                    supportedEfforts: supported,
+                    stored: .low
+                ),
+                .low
+            )
+        }
     }
 
-    @MainActor
+    #if canImport(Darwin)
+        @MainActor
+    #endif
     func testControllerEventListenerHandoffReserveCloseAndInputPause() async {
+        await performtestControllerEventListenerHandoffReserveCloseAndInputPause()
+    }
+
+    @MainActor private func performtestControllerEventListenerHandoffReserveCloseAndInputPause() async {
         let listener = ClaudeControllerEventListener(isCurrent: { true })
         let token = DummyRoutingCleanupToken(id: UUID())
         listener.routingCleanup = token
@@ -423,8 +439,14 @@ final class ClaudeCoordinatorRuntimeTests: XCTestCase {
         XCTAssertNil(listener.pendingProviderTurnID)
     }
 
-    @MainActor
+    #if canImport(Darwin)
+        @MainActor
+    #endif
     func testControllerEventListenerStreamInstallAndEnd() async {
+        await performtestControllerEventListenerStreamInstallAndEnd()
+    }
+
+    @MainActor private func performtestControllerEventListenerStreamInstallAndEnd() async {
         let controller = StubNativeController()
         let listener = ClaudeControllerEventListener(isCurrent: { true })
         let streamEnded = expectation(description: "onStreamEnd called")
@@ -444,12 +466,22 @@ final class ClaudeCoordinatorRuntimeTests: XCTestCase {
         XCTAssertEqual(listener.installationWitness, witness)
 
         await controller.finishStream()
-        await fulfillment(of: [streamEnded], timeout: 2.0)
+        #if os(Linux)
+            await waitForFulfillment(of: [streamEnded], timeout: 2.0)
+        #else
+            await fulfillment(of: [streamEnded], timeout: 2.0)
+        #endif
         XCTAssertEqual(endedInstallation, witness)
     }
 
-    @MainActor
+    #if canImport(Darwin)
+        @MainActor
+    #endif
     func testNativeSessionIntentAndLifecycleStateEpochFencing() async {
+        await performtestNativeSessionIntentAndLifecycleStateEpochFencing()
+    }
+
+    @MainActor private func performtestNativeSessionIntentAndLifecycleStateEpochFencing() async {
         let session = FakeClaudeCoordinatorSession()
         let runID = UUID()
         let binding = AgentRunBindingIdentity(tabID: session.tabID, persistentSessionID: UUID())
@@ -519,3 +551,31 @@ final class ClaudeCoordinatorRuntimeTests: XCTestCase {
         XCTAssertFalse(lifecycle.completeControllerRetirement(gen, for: session.tabID))
     }
 }
+
+#if os(Linux)
+    /// corelibs XCTest's `fulfillment(of:timeout:)` is nonisolated, so it
+    /// cannot be called from @MainActor test contexts without sending `self`.
+    /// Wait on a global dispatch queue instead (a synchronous context where
+    /// `XCTWaiter.wait` is available); the fulfilling work runs on the
+    /// main-actor executor and is not blocked by this wait.
+    private final class FulfillmentWaiterResultBox: @unchecked Sendable {
+        var result: XCTWaiter.Result = .incorrectOrder
+    }
+
+    @MainActor
+    private func waitForFulfillment(of expectations: [XCTestExpectation], timeout: TimeInterval) async {
+        let box = FulfillmentWaiterResultBox()
+        let semaphore = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            box.result = XCTWaiter().wait(for: expectations, timeout: timeout)
+            semaphore.signal()
+        }
+        let result = await withCheckedContinuation { (continuation: CheckedContinuation<XCTWaiter.Result, Never>) in
+            DispatchQueue.global().async {
+                semaphore.wait()
+                continuation.resume(returning: box.result)
+            }
+        }
+        XCTAssertEqual(result, .completed, "Expectations not fulfilled within \(timeout)s")
+    }
+#endif

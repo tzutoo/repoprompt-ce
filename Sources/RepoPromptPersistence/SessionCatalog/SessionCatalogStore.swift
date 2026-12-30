@@ -1,16 +1,44 @@
 import Foundation
-import os
+import RepoPromptPlatform
 
 /// Indexed reads use an actor-owned, read-only WAL connection. The writer is lock-owned so a
 /// MainActor session owner can revalidate and durably accept a small metadata delta without an
 /// executor hop. No connection, statement, decoder, or mutable core escapes its actor/lock owner.
 package actor SessionCatalogStore {
-    private nonisolated let connection: OSAllocatedUnfairLock<SessionCatalogConnection>
-    private let reader: SessionCatalogConnection
+    private let databaseURL: URL
+    private nonisolated let connection: PlatformUncheckedLockedState<SessionCatalogConnection>
+    private var reader: SessionCatalogConnection?
+    private var archivedReadCounters = SessionCatalogReadCounters()
 
     package init(databaseURL: URL) throws {
-        connection = try OSAllocatedUnfairLock(uncheckedState: SessionCatalogConnection(databaseURL: databaseURL))
+        self.databaseURL = databaseURL
+        connection = try PlatformUncheckedLockedState(uncheckedState: SessionCatalogConnection(databaseURL: databaseURL))
         reader = try SessionCatalogConnection(databaseURL: databaseURL, readOnly: true)
+    }
+
+    private func activeReader() throws -> SessionCatalogConnection {
+        if let reader {
+            return reader
+        }
+        let reopened = try SessionCatalogConnection(databaseURL: databaseURL, readOnly: true)
+        reader = reopened
+        return reopened
+    }
+
+    /// Quiesces and closes the persistent read-only `reader` connection so SQLite can release its
+    /// WAL read mark before running `sqlite3_wal_checkpoint_v2`. Subsequent reads lazily reopen
+    /// the reader connection on demand.
+    package func checkpointWAL(truncate: Bool = true) throws -> Bool {
+        if let active = reader {
+            let current = active.readCounters()
+            archivedReadCounters.statements += current.statements
+            archivedReadCounters.returnedRows += current.returnedRows
+            active.close()
+            reader = nil
+        }
+        return try connection.withLockUnchecked {
+            try $0.checkpointWAL(truncate: truncate)
+        }
     }
 
     /// For reconciliation and already owner-accepted facts, never for cached authorization.
@@ -40,31 +68,31 @@ package actor SessionCatalogStore {
     }
 
     package func currentGeneration() throws -> Int64 {
-        try reader.currentGeneration()
+        try activeReader().currentGeneration()
     }
 
     package func workspace(id: UUID) throws -> SessionCatalogWorkspace? {
-        try reader.workspace(id: id)
+        try activeReader().workspace(id: id)
     }
 
     package func workspaces(named name: String) throws -> [SessionCatalogWorkspace] {
-        try reader.workspaces(named: name)
+        try activeReader().workspaces(named: name)
     }
 
     package func workspaces() throws -> [SessionCatalogWorkspace] {
-        try reader.workspaces()
+        try activeReader().workspaces()
     }
 
     package func session(id: UUID) throws -> SessionCatalogRecord? {
-        try reader.session(id: id)
+        try activeReader().session(id: id)
     }
 
     package func children(of parentID: UUID) throws -> [SessionCatalogRecord] {
-        try reader.children(of: parentID)
+        try activeReader().children(of: parentID)
     }
 
     package func sessions(workspaceID: UUID? = nil, limit: Int = 100, after cursor: SessionCatalogCursor? = nil) throws -> SessionCatalogPage {
-        try reader.sessions(workspaceID: workspaceID, limit: limit, after: cursor)
+        try activeReader().sessions(workspaceID: workspaceID, limit: limit, after: cursor)
     }
 
     package func classify(path: String, signature: String, classification: String, reconciliationGeneration: Int64) throws {
@@ -74,11 +102,11 @@ package actor SessionCatalogStore {
     }
 
     package func classification(path: String, signature: String) throws -> String? {
-        try reader.classification(path: path, signature: signature)
+        try activeReader().classification(path: path, signature: signature)
     }
 
     package func reconciliation() throws -> SessionCatalogReconciliation? {
-        try reader.reconciliation()
+        try activeReader().reconciliation()
     }
 
     package func saveReconciliation(_ progress: SessionCatalogReconciliation, expectedGeneration: Int64?) throws {
@@ -97,11 +125,16 @@ package actor SessionCatalogStore {
     }
 
     package func readCounters() -> SessionCatalogReadCounters {
-        reader.readCounters()
+        let live = reader?.readCounters() ?? SessionCatalogReadCounters()
+        return SessionCatalogReadCounters(
+            statements: archivedReadCounters.statements + live.statements,
+            returnedRows: archivedReadCounters.returnedRows + live.returnedRows
+        )
     }
 
     package func resetReadCounters() {
-        reader.resetReadCounters()
+        archivedReadCounters = SessionCatalogReadCounters()
+        reader?.resetReadCounters()
     }
 
     package func writeCounters() -> SessionCatalogReadCounters {

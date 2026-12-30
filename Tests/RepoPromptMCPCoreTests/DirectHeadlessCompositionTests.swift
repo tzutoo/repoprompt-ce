@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import MCP
 import RepoPromptDomainRuntime
@@ -21,8 +25,10 @@ final class DirectHeadlessCompositionTests: XCTestCase {
             XCTAssertTrue(error is ProviderProcessLaunchPolicy.Refusal, "Unexpected refusal: \(error)")
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
-        let output = try await DirectProcess.run("/usr/bin/printf", arguments: ["tool-ok"], isProvider: false)
-        XCTAssertEqual(output, "tool-ok")
+        #if !os(Windows)
+            let output = try await DirectProcess.run("/usr/bin/printf", arguments: ["tool-ok"], isProvider: false)
+            XCTAssertEqual(output, "tool-ok")
+        #endif
     }
 
     func testOverseerDescriptionsTeachBothModesWithoutRequiringRedundantCards() throws {
@@ -145,7 +151,16 @@ final class DirectHeadlessCompositionTests: XCTestCase {
             try generated.write(to: snapshotURL, options: .atomic)
             try FileManager.default.removeItem(at: updateMarker)
         }
-        XCTAssertEqual(try Data(contentsOf: snapshotURL), generated)
+        // Corelibs' JSONEncoder pretty printer emits a space before each
+        // key colon, so byte equality only holds on the canonical platform;
+        // compare parsed content there instead of formatting.
+        #if os(Windows)
+            let fileObject = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: snapshotURL)) as? NSDictionary)
+            let generatedObject = try XCTUnwrap(JSONSerialization.jsonObject(with: generated) as? NSDictionary)
+            XCTAssertEqual(fileObject, generatedObject)
+        #else
+            XCTAssertEqual(try Data(contentsOf: snapshotURL), generated)
+        #endif
     }
 
     func testHeadlessOracleDescriptionsScopeTheRunLimitToAppBackedAgentMode() throws {
@@ -177,6 +192,59 @@ final class DirectHeadlessCompositionTests: XCTestCase {
         let runProperties = try XCTUnwrap(runSchema["properties"]?.objectValue)
         let steerTimeoutDescription = try XCTUnwrap(runProperties["timeout_seconds"]?.objectValue?["description"]?.stringValue)
         XCTAssertEqual(steerTimeoutDescription, MCPTimeoutPolicy.agentControlSteerTimeoutPropertyDescription)
+        let waitDescription = try XCTUnwrap(runProperties["wait"]?.objectValue?["description"]?.stringValue)
+        XCTAssertTrue(waitDescription.contains("[steer, respond]"))
+        let sessionIDsDescription = try XCTUnwrap(runProperties["session_ids"]?.objectValue?["description"]?.stringValue)
+        XCTAssertTrue(sessionIDsDescription.contains("current snapshots for all requested sessions"))
+        XCTAssertTrue(runDefinition.description.contains("Pass `wait: true` (or `timeout_seconds`) to block until the run finishes or requests further input."))
+        let schemaDescription = try XCTUnwrap(runSchema["description"]?.stringValue)
+        XCTAssertTrue(schemaDescription.contains("**respond**:"))
+        XCTAssertTrue(schemaDescription.contains("meta?, wait?, timeout_seconds?"))
+    }
+
+    func testCLIInteractiveTimeoutExtendsForAgentRunRespondWithWait() async {
+        let session = InteractiveMCPClientSession(sessionToken: "test", clientName: "respond-wait-timeout")
+        let defaultTimeout = await session.test_resolvedToolCallTimeout(
+            toolName: "agent_run",
+            arguments: ["op": .string("respond")]
+        )
+        XCTAssertEqual(defaultTimeout, MCPTimeoutPolicy.cliDefaultToolCallTimeoutSeconds)
+        let implicitNone = await session.test_implicitBlockingLifecycleIntent(
+            toolName: "agent_run",
+            arguments: ["op": .string("respond")]
+        )
+        XCTAssertNil(implicitNone)
+
+        let implicitWait = await session.test_implicitBlockingLifecycleIntent(
+            toolName: "agent_run",
+            arguments: ["op": .string("respond"), "wait": .bool(true)]
+        )
+        XCTAssertEqual(implicitWait, "timeout_seconds")
+
+        let explicitWait = await session.test_resolvedToolCallTimeout(
+            toolName: "agent_run",
+            arguments: ["op": .string("respond"), "wait": .bool(true), "timeout_seconds": .int(600)]
+        )
+        XCTAssertEqual(
+            explicitWait,
+            600 + MCPTimeoutPolicy.agentLifecycleSetupAllowanceSeconds + MCPTimeoutPolicy.cliSemanticWaitResponseMarginSeconds
+        )
+        let inferredWait = await session.test_resolvedToolCallTimeout(
+            toolName: "agent_run",
+            arguments: ["op": .string("respond"), "timeout_seconds": .int(600)]
+        )
+        XCTAssertEqual(inferredWait, explicitWait)
+        let immediate = await session.test_resolvedToolCallTimeout(
+            toolName: "agent_run",
+            arguments: ["op": .string("respond"), "wait": .bool(true), "timeout_seconds": .int(0)]
+        )
+        XCTAssertEqual(immediate, MCPTimeoutPolicy.cliDefaultToolCallTimeoutSeconds)
+
+        let ignoredTimeout = await session.test_resolvedToolCallTimeout(
+            toolName: "agent_run",
+            arguments: ["op": .string("respond"), "wait": .bool(false), "timeout_seconds": .int(600)]
+        )
+        XCTAssertEqual(ignoredTimeout, MCPTimeoutPolicy.cliDefaultToolCallTimeoutSeconds)
     }
 
     func testCanonicalizeAgentControlWaitSemanticsIsIdempotent() throws {
@@ -407,30 +475,33 @@ final class DirectHeadlessCompositionTests: XCTestCase {
         )
     }
 
-    func testChildBridgeWriteTimeoutIsBoundedWhenDestinationStalls() throws {
-        var descriptors = [Int32](repeating: -1, count: 2)
-        XCTAssertEqual(Darwin.pipe(&descriptors), 0)
-        defer {
-            if descriptors[0] >= 0 { Darwin.close(descriptors[0]) }
-            if descriptors[1] >= 0 { Darwin.close(descriptors[1]) }
+    #if !os(Windows)
+        func testChildBridgeWriteTimeoutIsBoundedWhenDestinationStalls() throws {
+            var descriptors = [Int32](repeating: -1, count: 2)
+            XCTAssertEqual(pipe(&descriptors), 0)
+            defer {
+                if descriptors[0] >= 0 { close(descriptors[0]) }
+                if descriptors[1] >= 0 { close(descriptors[1]) }
+            }
+
+            let payload = Data(repeating: 0x41, count: 1_000_000)
+            let clock = ContinuousClock()
+            let started = clock.now
+            XCTAssertThrowsError(
+                try DirectHeadlessChildBridge.writeAll(
+                    payload,
+                    to: descriptors[1],
+                    stallTimeout: 0.05
+                )
+            ) { error in
+                guard case DirectHeadlessChildBridge.BridgeError.writeTimeout = error else {
+                    return XCTFail("Expected writeTimeout, got \(error)")
+                }
+            }
+            XCTAssertTrue(started.duration(to: clock.now) < .seconds(2))
         }
 
-        let payload = Data(repeating: 0x41, count: 1_000_000)
-        let clock = ContinuousClock()
-        let started = clock.now
-        XCTAssertThrowsError(
-            try DirectHeadlessChildBridge.writeAll(
-                payload,
-                to: descriptors[1],
-                stallTimeout: 0.05
-            )
-        ) { error in
-            guard case DirectHeadlessChildBridge.BridgeError.writeTimeout = error else {
-                return XCTFail("Expected writeTimeout, got \(error)")
-            }
-        }
-        XCTAssertTrue(started.duration(to: clock.now) < .seconds(2))
-    }
+    #endif
 
     func testManageWorktreeFencesAbsoluteSelectorsToBoundWorkspaceRoots() throws {
         let root = FileManager.default.temporaryDirectory
@@ -602,12 +673,16 @@ final class DirectHeadlessCompositionTests: XCTestCase {
 
         // Real Git accepts this checkout but warns during native discovery. Its
         // explicitly bound data command still reads the authorized working tree.
+        let gitPath = try Self.resolvedGitExecutablePath()
         let probe = try await DirectProcess.run(
-            "/usr/bin/git", arguments: ["-C", fixture.loadedRoot.path, "rev-parse", "--absolute-git-dir"],
+            gitPath, arguments: ["-C", fixture.loadedRoot.path, "rev-parse", "--absolute-git-dir"],
             isProvider: false
         )
         XCTAssertTrue(probe.contains("warning:"), probe)
-        XCTAssertTrue(probe.contains(fixture.loadedRoot.appendingPathComponent(".git").path), probe)
+        let expectedGitDir = String(
+            cString: (fixture.loadedRoot.appendingPathComponent(".git") as NSURL).fileSystemRepresentation
+        ).replacingOccurrences(of: "\\", with: "/")
+        XCTAssertTrue(probe.contains(expectedGitDir), probe)
 
         let outcome = try await Self.callTool(fixture.client, name: "git", arguments: ["op": .string("status")])
         XCTAssertFalse(outcome.isError, outcome.text)
@@ -847,9 +922,28 @@ final class DirectHeadlessCompositionTests: XCTestCase {
         }
     }
 
+    private static func resolvedGitExecutablePath() throws -> String {
+        #if os(Windows)
+            // No /usr/bin/git on Windows; resolve git.exe from PATH.
+            let pathEnv = ProcessInfo.processInfo.environment["PATH"] ?? ""
+            for entry in pathEnv.split(separator: ";") {
+                let candidate = URL(fileURLWithPath: String(entry), isDirectory: true)
+                    .appendingPathComponent("git.exe")
+                let nativePath = String(cString: (candidate as NSURL).fileSystemRepresentation)
+                if FileManager.default.fileExists(atPath: nativePath) {
+                    return nativePath
+                }
+            }
+            throw XCTSkip("git.exe not found on PATH")
+        #else
+            return "/usr/bin/git"
+        #endif
+    }
+
     private static func runGit(_ arguments: [String], at directory: URL) throws {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        let gitPath = try resolvedGitExecutablePath()
+        process.executableURL = URL(fileURLWithPath: gitPath)
         process.arguments = ["-C", directory.path] + arguments
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

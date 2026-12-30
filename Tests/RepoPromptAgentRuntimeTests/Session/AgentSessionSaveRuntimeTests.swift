@@ -4,9 +4,15 @@ import RepoPromptDomainRuntime
 import RepoPromptInstrumentation
 import XCTest
 
-@MainActor
+#if canImport(Darwin)
+    @MainActor
+#endif
 final class AgentSessionSaveRuntimeTests: XCTestCase {
     func testConfiguredFirstSaveAcknowledgesExactPayloadWithoutPresentation() async throws {
+        try await performtestConfiguredFirstSaveAcknowledgesExactPayloadWithoutPresentation()
+    }
+
+    @MainActor private func performtestConfiguredFirstSaveAcknowledgesExactPayloadWithoutPresentation() async throws {
         let f = try Fixture()
         defer { f.cleanUp() }
         let prepared = try await AgentSessionSaveRuntime.prepare(payload: f.payload, session: f.session, creation: .configured(f.creation))
@@ -35,6 +41,10 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
     }
 
     func testCreationAdmissionBecomesOrdinaryAdmissionOnlyAfterDurableAcknowledgement() async throws {
+        try await performtestCreationAdmissionBecomesOrdinaryAdmissionOnlyAfterDurableAcknowledgement()
+    }
+
+    @MainActor private func performtestCreationAdmissionBecomesOrdinaryAdmissionOnlyAfterDurableAcknowledgement() async throws {
         let f = try Fixture()
         defer { f.cleanUp() }
         XCTAssertEqual(try XCTUnwrap(f.writer.query()).commandRejection, .restorationUnavailable)
@@ -58,6 +68,10 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
     }
 
     func testHeldFirstSaveRejectsConfigurationAndIncarnationChangesAfterDiskWrite() async throws {
+        try await performtestHeldFirstSaveRejectsConfigurationAndIncarnationChangesAfterDiskWrite()
+    }
+
+    @MainActor private func performtestHeldFirstSaveRejectsConfigurationAndIncarnationChangesAfterDiskWrite() async throws {
         enum Change: CaseIterable { case configuration, model, name, rebind, request }
         for change in Change.allCases {
             let f = try Fixture()
@@ -77,7 +91,11 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
                     return try XCTUnwrap(savedURL)
                 }
             }
-            await fulfillment(of: [entered], timeout: 5)
+            #if os(Linux)
+                await waitForFulfillment(of: [entered], timeout: 5)
+            #else
+                await fulfillment(of: [entered], timeout: 5)
+            #endif
             switch change {
             case .configuration: f.session.autoEditEnabled.toggle()
             case .model: f.session.selectedModelRaw = "new-model-after-write"
@@ -99,6 +117,10 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
     }
 
     func testCancellationAfterWritePreservesCreatingAndDirtyState() async throws {
+        try await performtestCancellationAfterWritePreservesCreatingAndDirtyState()
+    }
+
+    @MainActor private func performtestCancellationAfterWritePreservesCreatingAndDirtyState() async throws {
         let f = try Fixture()
         defer { f.cleanUp() }
         let prepared = try await AgentSessionSaveRuntime.prepare(payload: f.payload, session: f.session, creation: .configured(f.creation))
@@ -120,6 +142,10 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
     }
 
     func testUserAttachmentPromotesQueuedInactiveTranscriptRefresh() async throws {
+        try await performtestUserAttachmentPromotesQueuedInactiveTranscriptRefresh()
+    }
+
+    @MainActor private func performtestUserAttachmentPromotesQueuedInactiveTranscriptRefresh() async throws {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let scope = store.makeScope()
         let session = scope.makeSession(tabID: UUID())
@@ -156,6 +182,10 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
     }
 
     func testIdleAssistantCompletionPromotesQueuedInactiveTranscriptRefresh() async throws {
+        try await performtestIdleAssistantCompletionPromotesQueuedInactiveTranscriptRefresh()
+    }
+
+    @MainActor private func performtestIdleAssistantCompletionPromotesQueuedInactiveTranscriptRefresh() async throws {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let scope = store.makeScope()
         let session = scope.makeSession(tabID: UUID())
@@ -191,6 +221,10 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
     }
 
     func testSaveQueueCoalescesAndDrainsIndependentlyOfPresentation() async {
+        await performtestSaveQueueCoalescesAndDrainsIndependentlyOfPresentation()
+    }
+
+    @MainActor private func performtestSaveQueueCoalescesAndDrainsIndependentlyOfPresentation() async {
         let store = AgentSessionRuntimeStore(deletionStatus: { _ in .live }, reconcileContextWindow: { _ in })
         let scope = store.makeScope()
         let queue = scope.saveQueue
@@ -207,7 +241,11 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
             await queue.waitForInFlightSave(sessionID: id)
             completed = true
         }
-        await fulfillment(of: [waiting], timeout: 5)
+        #if os(Linux)
+            await waitForFulfillment(of: [waiting], timeout: 5)
+        #else
+            await fulfillment(of: [waiting], timeout: 5)
+        #endif
         waiter.cancel()
         XCTAssertFalse(completed, "Cancellation is not a writer drain receipt")
         XCTAssertFalse(queue.finish(sessionID: other))
@@ -225,6 +263,10 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
     }
 
     func testOffMainConfigurationStampAcknowledgesFirstSave() async throws {
+        try await performtestOffMainConfigurationStampAcknowledgesFirstSave()
+    }
+
+    @MainActor private func performtestOffMainConfigurationStampAcknowledgesFirstSave() async throws {
         let f = try Fixture()
         defer { f.cleanUp() }
 
@@ -255,6 +297,10 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
     }
 
     func testPrepareSaveAsyncMatchesSyncSnapshotForInactiveAndActiveSessions() async throws {
+        try await performtestPrepareSaveAsyncMatchesSyncSnapshotForInactiveAndActiveSessions()
+    }
+
+    @MainActor private func performtestPrepareSaveAsyncMatchesSyncSnapshotForInactiveAndActiveSessions() async throws {
         let inactive = try Fixture()
         defer { inactive.cleanUp() }
         let syncInactive = AgentSessionTranscriptRefreshRuntime.prepareSave(
@@ -284,6 +330,10 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
     }
 
     func testRejectedInitialStorageValidationOffersRecoveryWithoutAStaleRetry() async throws {
+        try await performtestRejectedInitialStorageValidationOffersRecoveryWithoutAStaleRetry()
+    }
+
+    @MainActor private func performtestRejectedInitialStorageValidationOffersRecoveryWithoutAStaleRetry() async throws {
         let f = try Fixture()
         let persistence = f.scope.persistence
         defer {
@@ -367,6 +417,10 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
     }
 
     func testModelChangeDuringStorageValidationDoesNotPinOrWriteStaleConfiguration() async throws {
+        try await performtestModelChangeDuringStorageValidationDoesNotPinOrWriteStaleConfiguration()
+    }
+
+    @MainActor private func performtestModelChangeDuringStorageValidationDoesNotPinOrWriteStaleConfiguration() async throws {
         let f = try Fixture()
         defer { f.cleanUp() }
         let prepared = try await AgentSessionSaveRuntime.prepare(payload: f.payload, session: f.session, creation: .configured(f.creation))
@@ -388,6 +442,10 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
     }
 
     func testSaveRejectsRevokedMembershipBeforeInstallingProjection() async throws {
+        try await performtestSaveRejectsRevokedMembershipBeforeInstallingProjection()
+    }
+
+    @MainActor private func performtestSaveRejectsRevokedMembershipBeforeInstallingProjection() async throws {
         let f = try Fixture()
         defer { f.cleanUp() }
         let membership = try XCTUnwrap(f.scope.membership(of: f.session))
@@ -409,6 +467,10 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
     }
 
     func testSaveRetainsSequenceReservationMadeDuringBackgroundCompaction() async throws {
+        try await performtestSaveRetainsSequenceReservationMadeDuringBackgroundCompaction()
+    }
+
+    @MainActor private func performtestSaveRetainsSequenceReservationMadeDuringBackgroundCompaction() async throws {
         for active in [false, true] {
             let f = try Fixture()
             defer { f.cleanUp() }
@@ -436,6 +498,10 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
     }
 
     func testSaveRechecksProtectedViewportBeforeApplyingCompaction() async throws {
+        try await performtestSaveRechecksProtectedViewportBeforeApplyingCompaction()
+    }
+
+    @MainActor private func performtestSaveRechecksProtectedViewportBeforeApplyingCompaction() async throws {
         let f = try Fixture()
         defer { f.cleanUp() }
         let transcript = try XCTUnwrap(f.payload.transcript)
@@ -462,6 +528,10 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
     }
 
     func testBackgroundSaveDoesNotPublishToTabThatLostPresentation() async throws {
+        try await performtestBackgroundSaveDoesNotPublishToTabThatLostPresentation()
+    }
+
+    @MainActor private func performtestBackgroundSaveDoesNotPublishToTabThatLostPresentation() async throws {
         let f = try Fixture()
         defer { f.cleanUp() }
         var active = true
@@ -480,6 +550,10 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
     }
 
     func testCompetingStopSignalsAgreeForConcurrentAndLateWaiters() async {
+        await performtestCompetingStopSignalsAgreeForConcurrentAndLateWaiters()
+    }
+
+    @MainActor private func performtestCompetingStopSignalsAgreeForConcurrentAndLateWaiters() async {
         let signal = AgentSessionLinkStopSignal<Int>()
         let values = await withTaskGroup(of: Int.self, returning: [Int].self) { group in
             for _ in 0 ..< 8 {
@@ -504,6 +578,10 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
     }
 
     func testOracleDrainTimeoutLeavesTheWorkerOwnedUntilCompletion() async {
+        await performtestOracleDrainTimeoutLeavesTheWorkerOwnedUntilCompletion()
+    }
+
+    @MainActor private func performtestOracleDrainTimeoutLeavesTheWorkerOwnedUntilCompletion() async {
         let release = AgentSessionLinkStopSignal<Void>()
         let drain = Task { await release.value() }
         let expired = await OracleBackgroundInvocationRegistry.awaitDrain(drain, timeout: 0)
@@ -587,3 +665,30 @@ final class AgentSessionSaveRuntimeTests: XCTestCase {
         }
     }
 }
+
+#if os(Linux)
+    /// corelibs XCTest's `fulfillment(of:timeout:)` is nonisolated, so it
+    /// cannot be called from @MainActor test contexts without sending `self`.
+    /// Wait on a global dispatch queue instead (a synchronous context where
+    /// `XCTWaiter.wait` is available); the fulfilling work runs on the
+    /// main-actor executor and is not blocked by this wait.
+    private final class FulfillmentWaiterResultBox: @unchecked Sendable {
+        var result: XCTWaiter.Result = .incorrectOrder
+    }
+
+    private func waitForFulfillment(of expectations: [XCTestExpectation], timeout: TimeInterval) async {
+        let box = FulfillmentWaiterResultBox()
+        let semaphore = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            box.result = XCTWaiter().wait(for: expectations, timeout: timeout)
+            semaphore.signal()
+        }
+        let result = await withCheckedContinuation { (continuation: CheckedContinuation<XCTWaiter.Result, Never>) in
+            DispatchQueue.global().async {
+                semaphore.wait()
+                continuation.resume(returning: box.result)
+            }
+        }
+        XCTAssertEqual(result, .completed, "Expectations not fulfilled within \(timeout)s")
+    }
+#endif

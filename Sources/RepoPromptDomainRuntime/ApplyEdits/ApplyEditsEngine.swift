@@ -674,10 +674,10 @@ package struct DefaultDiffChunkGenerator: DiffChunkGenerator {
                     : message
                 throw ApplyEditsError.invalidParams(resolved)
             default:
-                throw ApplyEditsError.internalError("diff generation failed: \(err.localizedDescription)")
+                throw ApplyEditsError.internalError("diff generation failed: \((err as? LocalizedError)?.errorDescription ?? err.localizedDescription)")
             }
         } catch {
-            throw ApplyEditsError.internalError("diff generation failed: \(error.localizedDescription)")
+            throw ApplyEditsError.internalError("diff generation failed: \((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)")
         }
     }
 
@@ -709,7 +709,7 @@ package struct DefaultDiffChunkApplier: DiffChunkApplier {
         do {
             return try DiffChunkTextApplier.apply(chunks: chunks, to: originalText)
         } catch {
-            throw ApplyEditsError.internalError("diff application failed: \(error.localizedDescription)")
+            throw ApplyEditsError.internalError("diff application failed: \((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)")
         }
     }
 }

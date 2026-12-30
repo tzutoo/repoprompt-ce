@@ -1,5 +1,6 @@
 import Foundation
 import RepoPromptDomainRuntime
+import RepoPromptPlatform
 import RepoPromptShared
 
 struct DirectHeadlessRuntimeLocations: Equatable {
@@ -26,9 +27,7 @@ enum DirectHeadlessRuntimeLocationResolver {
         currentDirectory _: URL,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         temporaryDirectory: URL = FileManager.default.temporaryDirectory,
-        customWorkspaceStoragePath: String? = MCPFilesystemIdentity.current.buildFlavor == .debug
-            ? UserDefaults(suiteName: AppProfileLocations.current.preferencesDomain)?.string(forKey: "GlobalCustomStorageURL")
-            : UserDefaults.standard.string(forKey: "GlobalCustomStorageURL"),
+        customWorkspaceStoragePath: String? = DirectHeadlessRuntimeLocationResolver.defaultCustomWorkspaceStoragePath(),
         identity: MCPFilesystemIdentity = .current
     ) throws -> DirectHeadlessRuntimeLocations {
         let profile = sanitizedProfileIdentifier(environment["REPOPROMPT_MCP_HEADLESS_PROFILE"] ?? "default")
@@ -80,9 +79,19 @@ enum DirectHeadlessRuntimeLocationResolver {
         )
     }
 
+    private static func defaultCustomWorkspaceStoragePath() -> String? {
+        #if os(macOS)
+            return MCPFilesystemIdentity.current.buildFlavor == .debug
+                ? UserDefaults(suiteName: AppProfileLocations.current.preferencesDomain)?.string(forKey: "GlobalCustomStorageURL")
+                : UserDefaults.standard.string(forKey: "GlobalCustomStorageURL")
+        #else
+            return nil
+        #endif
+    }
+
     private static func resolvedWorkingDirectories(_ rawValue: String?) throws -> [URL] {
         guard let rawValue else { return [] }
-        let values = rawValue.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        let values = rawValue.split(separator: PlatformEnvironment.pathSeparator, omittingEmptySubsequences: false).map(String.init)
         return try validatedWorkingDirectories(values)
     }
 
@@ -93,7 +102,7 @@ enum DirectHeadlessRuntimeLocationResolver {
         var seen: Set<String> = []
         return try values.map { value in
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, trimmed.hasPrefix("/") else {
+            guard !trimmed.isEmpty, PlatformPath.isAbsoluteNativePath(trimmed) else {
                 throw DomainStandaloneScopeError.invalidWorkingDirectory(value)
             }
             let url = URL(fileURLWithPath: trimmed, isDirectory: true)

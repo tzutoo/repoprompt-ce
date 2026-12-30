@@ -1,5 +1,5 @@
-import CoreFoundation
 import Foundation
+import RepoPromptPlatform
 
 /// Statistics-only wire/cache shape. Never carries a token, transcript, or account identity.
 package struct ClaudeCLIUsageRecord: Codable, Equatable {
@@ -29,7 +29,7 @@ package struct ClaudeCLIUsageRecord: Codable, Equatable {
         else { return nil }
         let limits = payload["rate_limits"] as? [String: Any] ?? [:]
         func number(_ value: Any?) -> Double? {
-            guard let value = value as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(), value.doubleValue.isFinite else { return nil }
+            guard let value = value as? NSNumber, !PlatformJSON.isBoolean(value), value.doubleValue.isFinite else { return nil }
             return value.doubleValue
         }
         var windows: [String: Window] = [:]

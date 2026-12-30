@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptPlatform
 import RepoPromptWorkspaceCore
 
 /// Repository/worktree target queries with host-supplied I/O and no app singleton.
@@ -329,7 +330,7 @@ public struct GitRepoTargetResolver: Sendable {
 
         if looksLikePath {
             if allowBareWorktreeSelector,
-               !trimmed.hasPrefix("/"),
+               !PlatformPath.isAbsoluteNativePath(trimmed),
                !trimmed.hasPrefix("~"),
                !trimmed.hasPrefix("."),
                let worktree = try await resolveWorktreeSelector(
@@ -826,7 +827,7 @@ public struct GitRepoTargetResolver: Sendable {
         }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let resolvedGitdir: URL = if trimmed.hasPrefix("/") {
+        let resolvedGitdir: URL = if PlatformPath.isAbsoluteNativePath(trimmed) {
             URL(fileURLWithPath: trimmed)
         } else {
             entryURL.appendingPathComponent(trimmed)

@@ -1,4 +1,5 @@
 import Foundation
+import SystemPackage
 
 private let standardizedPathSlashTrim = CharacterSet(charactersIn: "/")
 
@@ -13,6 +14,30 @@ package enum StandardizedPath {
         return standardized
     }
 
+    /// Whether `path` is absolute in native terms. Beyond `FilePath` absolutes,
+    /// Windows accepts drive-letter forms (`C:/...`, `C:\...`) and bare rooted
+    /// paths (`/...`, `\...`), which FilePath reports as rooted-not-absolute.
+    package static func isAbsolute(_ path: String) -> Bool {
+        if FilePath(path).isAbsolute { return true }
+        #if os(Windows)
+            if path.hasPrefix("/") || path.hasPrefix("\\") { return true }
+            let prefix = Array(path.prefix(2))
+            return prefix.count == 2 && prefix[1] == ":" && prefix[0].isLetter
+        #else
+            return false
+        #endif
+    }
+
+    /// Returns the OS-native filesystem path for a file URL without Windows's
+    /// `URL.path` leading-slash quirk (`"/C:/..."`).
+    @inline(__always)
+    package static func fileSystemPath(from url: URL) -> String {
+        url.withUnsafeFileSystemRepresentation { pointer in
+            guard let pointer else { return url.path }
+            return String(cString: pointer)
+        }
+    }
+
     /// Canonical lexical path for a configured workspace root.
     /// Trims surrounding whitespace, rejects empty/NUL/`file://` values, expands leading `~`,
     /// standardizes separators, `.`, `..`, trailing `/`, and macOS `/private` aliases, and
@@ -25,7 +50,7 @@ package enum StandardizedPath {
         else { return nil }
         let expanded = (trimmed as NSString).expandingTildeInPath
         let standardized = absolute(expanded)
-        let resolved = URL(fileURLWithPath: standardized, isDirectory: true).standardizedFileURL.path
+        let resolved = fileSystemPath(from: URL(fileURLWithPath: standardized, isDirectory: true).standardizedFileURL)
         return absolute(resolved)
     }
 

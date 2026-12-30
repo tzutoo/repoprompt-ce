@@ -1,9 +1,15 @@
 import Foundation
-import OSLog
+
+#if canImport(OSLog)
+    #if canImport(OSLog)
+        import OSLog
+    #endif
+#endif
 import RepoPromptCodeMapCore
 import RepoPromptFileSystem
 import RepoPromptFoundation
 import RepoPromptPersistence
+import RepoPromptPlatform
 import RepoPromptShared
 import RepoPromptVCS
 import RepoPromptWorkspaceCore
@@ -722,7 +728,7 @@ extension WorkspaceCodemapBindingEngine {
     }
 
     func safeRelativePath(_ path: String) -> String? {
-        guard !path.isEmpty, !path.hasPrefix("/"), !path.contains("\0") else { return nil }
+        guard !path.isEmpty, !PlatformPath.isAbsoluteNativePath(path), !path.contains("\0") else { return nil }
         let standardized = StandardizedPath.relative(path)
         guard standardized == path,
               standardized != ".",

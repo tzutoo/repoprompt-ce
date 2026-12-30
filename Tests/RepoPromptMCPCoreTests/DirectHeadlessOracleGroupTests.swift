@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 import Foundation
 import MCP
 import RepoPromptDomainRuntime
@@ -1390,10 +1394,12 @@ final class DirectHeadlessOracleGroupTests: XCTestCase {
         XCTAssertEqual(cancelled["status"] as? String, "failed")
         let cancelledLanes = try XCTUnwrap(cancelled["oracle_results"] as? [[String: Any]])
         XCTAssertEqual(cancelledLanes.compactMap { $0["status"] as? String }, ["cancelled", "cancelled"])
-        for pid in pids {
-            XCTAssertEqual(kill(pid, 0), -1, "provider process still alive: \(pid)")
-            XCTAssertEqual(errno, ESRCH)
-        }
+        #if !os(Windows)
+            for pid in pids {
+                XCTAssertEqual(kill(pid, 0), -1, "provider process still alive: \(pid)")
+                XCTAssertEqual(errno, ESRCH)
+            }
+        #endif
         guard case let .group(group)? = try await prepared.oracleStore.loadMostRecentConversation(owner: owner) else {
             return XCTFail("Expected the cancelled Oracle group to remain durable")
         }
@@ -1885,6 +1891,10 @@ private struct Fixture {
     let profileName: String
 
     init(name: String) throws {
+        #if os(Windows)
+            // The fake provider below is a /bin/sh script; Windows cannot spawn it.
+            throw XCTSkip("POSIX shell provider fixture; no /bin/sh on Windows")
+        #endif
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("rp-headless-oracle-root-\(name)-\(UUID().uuidString)", isDirectory: true)
         profile = FileManager.default.temporaryDirectory

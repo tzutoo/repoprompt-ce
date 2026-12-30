@@ -1,4 +1,5 @@
 import Foundation
+import RepoPromptPlatform
 
 /// Canonical identity for comparing workspace roots, Git worktree paths, and checkout bindings.
 ///
@@ -25,8 +26,8 @@ package struct CheckoutPathIdentity: Hashable, CustomStringConvertible {
         else { return nil }
 
         let expanded = (trimmed as NSString).expandingTildeInPath
-        let standardized = if expanded.hasPrefix("/") {
-            URL(fileURLWithPath: expanded).standardizedFileURL.path
+        let standardized = if PlatformPath.isAbsoluteNativePath(expanded) {
+            PlatformPath.fileSystemPath(from: URL(fileURLWithPath: expanded).standardizedFileURL)
         } else {
             StandardizedPath.absolute(expanded)
         }
