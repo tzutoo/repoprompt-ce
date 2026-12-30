@@ -1246,15 +1246,30 @@ int rpce_poll_fd(int fd, int events, int timeout_ms, int *out_revents) {
     if (rpce_handle_is_socket(handle)) {
         WSAPOLLFD pfd;
         pfd.fd = (SOCKET)handle;
-        pfd.events = (short)events;
+        /* Translate POSIX/RPCE event bits to Winsock WSAPoll bits. */
+        pfd.events = 0;
+        if (events & RPCE_POLLIN) pfd.events |= POLLRDNORM | POLLIN;
+        if (events & RPCE_POLLOUT) pfd.events |= POLLOUT;
+        if (events & RPCE_POLLERR) pfd.events |= POLLERR;
+        if (events & RPCE_POLLHUP) pfd.events |= POLLHUP;
         pfd.revents = 0;
         int rc = WSAPoll(&pfd, 1, timeout_ms);
         if (rc == SOCKET_ERROR) {
             errno = rpce_map_wsa_error(WSAGetLastError());
             return -1;
         }
-        *out_revents = rc == 0 ? 0 : (int)pfd.revents;
-        return rc == 0 ? 0 : 1;
+        if (rc == 0) {
+            return 0;
+        }
+        /* Translate Winsock revents back to RPCE bits. */
+        int translated = 0;
+        if (pfd.revents & (POLLRDNORM | POLLIN)) translated |= RPCE_POLLIN;
+        if (pfd.revents & POLLOUT) translated |= RPCE_POLLOUT;
+        if (pfd.revents & POLLERR) translated |= RPCE_POLLERR;
+        if (pfd.revents & POLLHUP) translated |= RPCE_POLLHUP;
+        if (pfd.revents & POLLNVAL) translated |= RPCE_POLLNVAL;
+        *out_revents = translated;
+        return 1;
     }
     if (!(events & RPCE_POLLIN)) {
         /* Write-readiness cannot be probed on pipe handles; report ready
