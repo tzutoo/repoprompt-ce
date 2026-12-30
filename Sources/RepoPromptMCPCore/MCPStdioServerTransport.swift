@@ -124,11 +124,13 @@ actor MCPStdioServerTransport: Transport {
             let afterClientFramePublicationForTesting = afterClientFramePublicationForTesting
         #endif
         readTask = Task.detached(priority: .userInitiated) { [captured] in
+            DiagReaderProbe.log("reader.start initial=\(initialParentPID) current=\(parentPIDProvider()) stdinFD=\(stdinFD)")
             var pending = Data()
             var buffer = [UInt8](repeating: 0, count: 16 * 1024)
             while !Task.isCancelled {
                 let currentParentPID = parentPIDProvider()
                 guard currentParentPID == initialParentPID else {
+                    DiagReaderProbe.log("reader.parentChanged initial=\(initialParentPID) current=\(currentParentPID)")
                     let terminal = TerminalError.parentProcessChanged(
                         initial: initialParentPID,
                         current: currentParentPID
@@ -145,6 +147,7 @@ actor MCPStdioServerTransport: Transport {
                     if errno == EINTR {
                         continue
                     }
+                    DiagReaderProbe.log("poll<0 errno=\(errno)")
                     let terminal = TerminalError.stdinPoll(errno: errno)
                     terminalState.record(terminal, finishing: captured)
                     return
