@@ -1257,12 +1257,13 @@ int rpce_poll_fd(int fd, int events, int timeout_ms, int *out_revents) {
     if (rpce_handle_is_socket(handle)) {
         WSAPOLLFD pfd;
         pfd.fd = (SOCKET)handle;
-        /* Translate POSIX/RPCE event bits to Winsock WSAPoll bits. */
+        /* Translate POSIX/RPCE event bits to Winsock WSAPoll bits.
+           POLLERR/POLLHUP are revents-only in Winsock; requesting them in
+           events fails WSAPoll with WSAEINVAL, and they are always
+           reported when they occur. */
         pfd.events = 0;
         if (events & RPCE_POLLIN) pfd.events |= POLLRDNORM | POLLIN;
         if (events & RPCE_POLLOUT) pfd.events |= POLLOUT;
-        if (events & RPCE_POLLERR) pfd.events |= POLLERR;
-        if (events & RPCE_POLLHUP) pfd.events |= POLLHUP;
         pfd.revents = 0;
         int rc = WSAPoll(&pfd, 1, timeout_ms);
         if (rc == SOCKET_ERROR) {
