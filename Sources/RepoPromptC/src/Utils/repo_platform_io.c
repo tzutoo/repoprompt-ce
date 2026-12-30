@@ -1120,6 +1120,8 @@ static int rpce_map_wsa_error(int wsa_error) {
     }
 }
 
+static void rpce_diag_poll_log(const char *where, int fd, long code, long aux);
+
 int64_t rpce_write_fd(int fd, const void *buffer, size_t count) {
     HANDLE handle = (HANDLE)_get_osfhandle(fd);
     if (handle == INVALID_HANDLE_VALUE) {
