@@ -124,13 +124,11 @@ actor MCPStdioServerTransport: Transport {
             let afterClientFramePublicationForTesting = afterClientFramePublicationForTesting
         #endif
         readTask = Task.detached(priority: .userInitiated) { [captured] in
-            DiagReaderProbe.log("reader.start initial=\(initialParentPID) current=\(parentPIDProvider()) stdinFD=\(stdinFD)")
             var pending = Data()
             var buffer = [UInt8](repeating: 0, count: 16 * 1024)
             while !Task.isCancelled {
                 let currentParentPID = parentPIDProvider()
                 guard currentParentPID == initialParentPID else {
-                    DiagReaderProbe.log("reader.parentChanged initial=\(initialParentPID) current=\(currentParentPID)")
                     let terminal = TerminalError.parentProcessChanged(
                         initial: initialParentPID,
                         current: currentParentPID
@@ -147,12 +145,10 @@ actor MCPStdioServerTransport: Transport {
                     if errno == EINTR {
                         continue
                     }
-                    DiagReaderProbe.log("poll<0 errno=\(errno)")
                     let terminal = TerminalError.stdinPoll(errno: errno)
                     terminalState.record(terminal, finishing: captured)
                     return
                 }
-                DiagReaderProbe.log("poll>0 revents=\(descriptor.revents)")
                 #if os(Windows)
                     let capacity = buffer.count
                     let count = buffer.withUnsafeMutableBufferPointer {
@@ -161,7 +157,6 @@ actor MCPStdioServerTransport: Transport {
                 #else
                     let count = read(stdinFD, &buffer, buffer.count)
                 #endif
-                DiagReaderProbe.log("read count=\(count) errno=\(errno) revents=\(descriptor.revents)")
                 if count == 0 {
                     if pending.isEmpty {
                         terminalState.record(.stdinEOF, finishing: captured)
@@ -469,24 +464,5 @@ private final class MCPStdioTerminalState: @unchecked Sendable {
                 }
             }
         }
-    }
-}
-
-/// Temporary diag-lane probe: appends reader poll/read outcomes to
-/// `$RPCE_DIAG_LOG` so a hanging reader still reveals its last poll
-/// result after the runner kills the bundle. Inert unless env-gated.
-private enum DiagReaderProbe {
-    static func log(_ message: String) {
-        let environment = ProcessInfo.processInfo.environment
-        guard environment["RPCE_DIAG_PROBES"] == "1",
-              let logPath = environment["RPCE_DIAG_LOG"]
-        else { return }
-        if !FileManager.default.fileExists(atPath: logPath) {
-            FileManager.default.createFile(atPath: logPath, contents: nil)
-        }
-        guard let handle = try? FileHandle(forWritingTo: URL(fileURLWithPath: logPath)) else { return }
-        defer { try? handle.close() }
-        handle.seekToEndOfFile()
-        handle.write(Data("[diag-reader] \(message)\n".utf8))
     }
 }

@@ -1120,17 +1120,13 @@ static int rpce_map_wsa_error(int wsa_error) {
     }
 }
 
-static void rpce_diag_poll_log(const char *where, int fd, long code, long aux);
-
 int64_t rpce_write_fd(int fd, const void *buffer, size_t count) {
     if (fd < 0) {
-        rpce_diag_poll_log("write-negative-fd", fd, (long)count, 0);
         errno = EBADF;
         return -1;
     }
     HANDLE handle = (HANDLE)_get_osfhandle(fd);
     if (handle == INVALID_HANDLE_VALUE) {
-        rpce_diag_poll_log("write-invalid-handle", fd, (long)count, 0);
         errno = EBADF;
         return -1;
     }
@@ -1248,17 +1244,6 @@ int64_t rpce_read_fd_nb(int fd, void *buffer, size_t count) {
     return (int64_t)readCount;
 }
 
-/* Temporary diag-lane probe: env-gated append of raw poll error codes. */
-static void rpce_diag_poll_log(const char *where, int fd, long code, long aux) {
-    const char *enabled = getenv("RPCE_DIAG_PROBES");
-    const char *path = getenv("RPCE_DIAG_LOG");
-    if (!enabled || strcmp(enabled, "1") != 0 || !path) return;
-    FILE *file = fopen(path, "a");
-    if (!file) return;
-    fprintf(file, "[diag-cpoll] %s fd=%d code=%ld aux=%ld\n", where, fd, code, aux);
-    fclose(file);
-}
-
 int rpce_poll_fd(int fd, int events, int timeout_ms, int *out_revents) {
     if (!out_revents) {
         errno = EINVAL;
@@ -1287,7 +1272,6 @@ int rpce_poll_fd(int fd, int events, int timeout_ms, int *out_revents) {
         int rc = WSAPoll(&pfd, 1, timeout_ms);
         if (rc == SOCKET_ERROR) {
             int wsaError = WSAGetLastError();
-            rpce_diag_poll_log("wsapoll-error", fd, wsaError, pfd.events);
             errno = rpce_map_wsa_error(wsaError);
             return -1;
         }
@@ -1323,7 +1307,6 @@ int rpce_poll_fd(int fd, int events, int timeout_ms, int *out_revents) {
             if (error == ERROR_BROKEN_PIPE) {
                 revents |= RPCE_POLLHUP;
             } else if (error != ERROR_INVALID_FUNCTION) {
-                rpce_diag_poll_log("peek-error", fd, (long)error, 0);
                 errno = rpce_io_map_error(error);
                 return -1;
             } else {
