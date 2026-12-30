@@ -1232,6 +1232,17 @@ int64_t rpce_read_fd_nb(int fd, void *buffer, size_t count) {
     return (int64_t)readCount;
 }
 
+/* Temporary diag-lane probe: env-gated append of raw poll error codes. */
+static void rpce_diag_poll_log(const char *where, int fd, long code, long aux) {
+    const char *enabled = getenv("RPCE_DIAG_PROBES");
+    const char *path = getenv("RPCE_DIAG_LOG");
+    if (!enabled || strcmp(enabled, "1") != 0 || !path) return;
+    FILE *file = fopen(path, "a");
+    if (!file) return;
+    fprintf(file, "[diag-cpoll] %s fd=%d code=%ld aux=%ld\n", where, fd, code, aux);
+    fclose(file);
+}
+
 int rpce_poll_fd(int fd, int events, int timeout_ms, int *out_revents) {
     if (!out_revents) {
         errno = EINVAL;
